@@ -9,9 +9,27 @@ dependencies = [
     "beautifulsoup4",
     "lxml",
     "ebooklib",
+    # Imported at module level on the startup path, not lazily: audio_qc
+    # (numpy) is imported by web/server.py and lib/qc.py, and voice_acoustics
+    # (parselmouth) by lib/voice_generation.py. Missing either means the
+    # server raises ImportError before serving a single request, so they are
+    # hard startup dependencies rather than per-feature ones.
+    "numpy",
+    "praat-parselmouth",
     "nvidia-ml-py",
     "tqdm",
     "fastapi",
     "uvicorn[standard]",
     "python-multipart",
 ]
+
+# This project is an application run from source, not an importable package:
+# the server puts lib/ on sys.path and everything imports by bare module name
+# (`import narration`). Without this, setuptools' flat-layout auto-discovery
+# refuses to build at all -- "Multiple top-level packages discovered in a
+# flat-layout: ['lib', 'web', 'local', 'deploy', ...]" -- so `pip install -e .`
+# failed outright, before ever getting as far as installing a dependency.
+# Declaring no modules makes that command do the one thing the README asks of
+# it: put the dependencies in the venv.
+[tool.setuptools]
+py-modules = []
