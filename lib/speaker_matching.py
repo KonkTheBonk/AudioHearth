@@ -82,6 +82,28 @@ GENERIC_ALIASES = {
 MIN_SUBSTRING_ALIAS_LENGTH = 4
 
 
+# build_alias_index() runs many times per request -- once per chapter inside
+# resolve_chapter_units, again inside chapter_status, again per tally -- and
+# it used to print its collision report on every one of them. A single QC
+# pass over 61 chapters produced 2,486 lines of identical warnings out of
+# 2,584 total, burying every other message the pipeline emitted.
+#
+# The report itself is worth keeping: it names aliases that were dropped, and
+# a dropped alias is why some speaker later fails to resolve. So it is
+# deduplicated by content rather than silenced. A collision is reported the
+# first time it is seen and never again, and a genuinely NEW collision (the
+# cast changed) still prints, because the key includes what collided with
+# what. Bounded by the number of distinct collisions a cast can have.
+_reported_collisions = set()
+
+
+def _report_once(key: str, message: str) -> None:
+    if key in _reported_collisions:
+        return
+    _reported_collisions.add(key)
+    print(message)
+
+
 def _normalize(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
@@ -173,7 +195,8 @@ def build_alias_index(characters: list) -> dict:
             sources.setdefault(norm, c["name"])
     for norm, owners in name_owners.items():
         if len(owners) > 1:
-            print(f"  [alias index] name {norm!r} claimed by {sorted(owners)} -- real duplicate, needs manual review")
+            _report_once(f"name:{norm}:{sorted(owners)}",
+                         f"  [alias index] name {norm!r} claimed by {sorted(owners)} -- real duplicate, needs manual review")
             continue
         index[norm] = next(iter(owners))
 
@@ -190,7 +213,8 @@ def build_alias_index(characters: list) -> dict:
     ambiguous = {}
     for norm, owners in alias_claims.items():
         if len(owners) > 1:
-            print(f"  [alias index] alias {norm!r} claimed by {sorted(owners)} -- excluded, ambiguous")
+            _report_once(f"alias:{norm}:{sorted(owners)}",
+                         f"  [alias index] alias {norm!r} claimed by {sorted(owners)} -- excluded, ambiguous")
             ambiguous[norm] = sorted(owners)
             continue
         index[norm] = next(iter(owners))
