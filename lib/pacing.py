@@ -148,6 +148,35 @@ def gap_for(previous: dict, current: dict, settings: dict) -> tuple:
     return settings["gap_same_speaker_ms"], "same speaker"
 
 
+def chunk_offsets(clips: list, units: list, settings: dict = None) -> list:
+    """Where each chunk begins inside the assembled chapter, in seconds.
+
+    Reads the same clips and applies the same trim and gap rules as
+    assemble() without writing audio, so a caller can ask "how far into this
+    chapter does chunk N start" -- which is what places a chapter marker on
+    a boundary that falls in the middle of an extraction unit.
+
+    Must stay in lockstep with assemble(); both walk the clips through
+    trim_clip() and gap_for() in the same order, so a change to one that is
+    not made to the other would silently move every marker.
+    """
+    settings = {**DEFAULTS, **(settings or {})}
+    offsets, position, previous = [], 0.0, None
+    for path, unit in zip(clips, units):
+        audio, rate, _ = _read_wav(Path(path))
+        clip = trim_clip(audio, rate, settings)
+        if clip.size == 0:
+            offsets.append(None)
+            continue
+        gap_ms, _ = gap_for(previous, unit, settings)
+        if gap_ms > 0 and offsets:
+            position += gap_ms / 1000
+        offsets.append(position)
+        position += clip.size / rate
+        previous = unit
+    return offsets
+
+
 def assemble(clips: list, units: list, destination: Path, settings: dict = None) -> dict:
     """Trim, gap and concatenate one chapter into `destination`.
 
@@ -320,3 +349,26 @@ def save_settings(vault_path: Path, book_name: str, values: dict) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     fileio.atomic_write_text(path, json.dumps(merged, indent=2))
     return merged
+
+
+def locate_units(units: list, source_text: str) -> list:
+    """Each unit's character offset within `source_text`, or None.
+
+    Same anchored forward walk as annotate_paragraph_breaks: chunk text is
+    the author's wording in document order, so matching each chunk's opening
+    words near where the previous one ended resolves reliably even for very
+    short chunks that a global search could not place.
+    """
+    offsets, cursor = [], 0
+    for unit in units:
+        pattern = _probe_pattern((unit.get("text") or "").strip())
+        if pattern is None:
+            offsets.append(None)
+            continue
+        match = pattern.search(source_text, cursor, cursor + _SEARCH_WINDOW) or pattern.search(source_text, cursor)
+        if match is None:
+            offsets.append(None)
+            continue
+        offsets.append(match.start())
+        cursor = max(cursor, match.end())
+    return offsets

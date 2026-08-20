@@ -64,29 +64,112 @@ def _clean_heading(heading: str) -> str:
     return " + ".join(titles)
 
 
-def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list, volume: int) -> list:
-    """Every finished chapter wav in one volume, in reading order.
+def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list, volume: int,
+                    characters: list = None, by_source_chapter: bool = True) -> list:
+    """Every finished chapter wav in one volume, in reading order, with the
+    marker positions a player should show.
 
-    Returns [{label, title, path, seconds}]. A unit with no rendered wav is
-    omitted -- export packages what exists, and the QC pass is where missing
-    audio is meant to be noticed, not here.
+    Returns [{label, title, path, seconds, marks}] where `marks` is
+    [(offset_seconds_within_this_file, title)] -- usually one at 0, but more
+    when a file contains several of the book's own chapters.
+
+    Markers follow the BOOK's chapters, not our extraction units. Those are
+    not the same thing and the difference is visible to a listener: units
+    merge short chapters and split long ones, so book 2's audio came out as
+    31 markers for 38 real chapters, with names like "Chapter One (part 2) +
+    Chapter Two (part 1)". Jumping to "Chapter Two" landed wherever
+    processing happened to cut.
+
+    A chapter boundary that coincides with a unit boundary is free. One that
+    falls mid-unit is placed by locating the chapter's opening text among
+    that unit's chunks and asking pacing where that chunk starts in the
+    assembled audio -- the same anchored matching used for paragraph breaks.
+    If it cannot be placed, the marker falls back to the unit's own start
+    rather than guessing an offset.
     """
     import narration
     units = character_modeling.merge_short_chapters(chapters, text=text)
+    in_volume = [c for c in chapters if (c.get("volume") or 1) == volume]
     entries = []
+
     for unit in units:
         if (unit.get("volume") or 1) != volume:
             continue
         path = narration._chapter_wav_path(vault_path, book_name, unit["label"])
         if not path.is_file():
             continue
-        entries.append({
+        entry = {
             "label": unit["label"],
             "title": _clean_heading(unit.get("heading")) or f"Chapter {unit['label']}",
             "path": path,
             "seconds": _probe_seconds(path),
-        })
+            "marks": [],
+        }
+
+        starting_here = [c for c in in_volume if unit["start"] <= c["start"] < unit["end"]] if by_source_chapter else []
+        # What this file OPENS in the middle of, if anything -- the last
+        # chapter that began before it. A file that resumes a chapter still
+        # wants a marker at 0 so a player can seek to it, but naming it after
+        # that chapter again produces two identical entries in the contents.
+        carried = None
+        for chapter in in_volume:
+            if chapter["start"] < unit["start"]:
+                carried = chapter
+        carried_title = (_clean_heading(carried.get("heading")) if carried else "") or entry["title"]
+
+        if not starting_here:
+            entry["marks"] = [(0.0, f"{carried_title} (cont.)")]
+            entries.append(entry)
+            continue
+
+        offsets = _chapter_offsets_within(vault_path, book_name, unit, starting_here, text, characters)
+        for chapter, offset in zip(starting_here, offsets):
+            title = _clean_heading(chapter.get("heading")) or f"Chapter {chapter['index']}"
+            entry["marks"].append((offset, title))
+        if not entry["marks"] or entry["marks"][0][0] > 0.5:
+            entry["marks"].insert(0, (0.0, f"{carried_title} (cont.)"))
+        entries.append(entry)
     return entries
+
+
+def _chapter_offsets_within(vault_path: Path, book_name: str, unit: dict, starting_here: list,
+                            text: str, characters: list) -> list:
+    """Seconds into a unit's audio at which each of `starting_here` begins."""
+    import narration
+    import pacing
+    first_at_zero = [0.0 if c["start"] <= unit["start"] else None for c in starting_here]
+    if all(o is not None for o in first_at_zero):
+        return first_at_zero
+    if characters is None:
+        return [o if o is not None else 0.0 for o in first_at_zero]
+
+    try:
+        lines = narration._read_script(vault_path, book_name, unit["label"])
+        registered = narration._registered_voices()
+        chunks = narration.resolve_chapter_units(book_name, unit["label"], lines, characters, registered)["units"]
+        clips = narration.rendered_clip_paths(vault_path, book_name, unit["label"], chunks)
+        ordered = [c for c in chunks if c["index"] in clips]
+        if not ordered:
+            raise ValueError("no rendered clips")
+        normalized_dir = narration._local_output_dir(book_name, unit["label"]) / "normalized"
+        paths = [normalized_dir / clips[c["index"]].name for c in ordered]
+        paths = [p if p.is_file() else clips[c["index"]] for p, c in zip(paths, ordered)]
+        settings = pacing.load_settings(vault_path, book_name)
+        times = pacing.chunk_offsets(paths, ordered, settings)
+        positions = pacing.locate_units(ordered, text[unit["start"]:unit["end"]])
+    except Exception:
+        return [o if o is not None else 0.0 for o in first_at_zero]
+
+    out = []
+    for chapter, preset in zip(starting_here, first_at_zero):
+        if preset is not None:
+            out.append(preset)
+            continue
+        target = chapter["start"] - unit["start"]
+        index = next((i for i, pos in enumerate(positions)
+                      if pos is not None and pos >= target), None)
+        out.append(times[index] if index is not None and times[index] is not None else 0.0)
+    return out
 
 
 def _escape_metadata(value: str) -> str:
@@ -105,24 +188,35 @@ def build_ffmetadata(entries: list, tags: dict) -> str:
     for key, value in tags.items():
         if value:
             lines.append(f"{key}={_escape_metadata(value)}")
-    start_ms = 0
+
+    # Flatten every file's marks into one timeline. A marker's END is the
+    # next marker's START, so a file holding three of the book's chapters
+    # produces three markers rather than one -- which is the whole point.
+    marks = []
+    file_start_ms = 0
     for entry in entries:
-        end_ms = start_ms + int(round(entry["seconds"] * 1000))
+        for offset, title in (entry.get("marks") or [(0.0, entry["title"])]):
+            marks.append((file_start_ms + int(round(offset * 1000)), title))
+        file_start_ms += int(round(entry["seconds"] * 1000))
+
+    for i, (start_ms, title) in enumerate(marks):
+        end_ms = marks[i + 1][0] if i + 1 < len(marks) else file_start_ms
+        if end_ms <= start_ms:
+            continue  # a zero-length marker is worse than no marker
         lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={start_ms}", f"END={end_ms}",
-                  f"title={_escape_metadata(entry['title'])}"]
-        start_ms = end_ms
+                  f"title={_escape_metadata(title)}"]
     return "\n".join(lines) + "\n"
 
 
 def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, volume: int, *,
-                  destination: Path, tags: dict = None, cover: Path = None,
+                  destination: Path, tags: dict = None, cover: Path = None, characters: list = None,
                   bitrate: str = DEFAULT_BITRATE, progress_callback=None, cancel_event=None) -> dict:
     """Package one volume into a single .m4b. Returns a summary dict."""
     def report(message, **extra):
         if progress_callback:
             progress_callback({"message": message, **extra})
 
-    entries = volume_chapters(vault_path, book_name, text, chapters, volume)
+    entries = volume_chapters(vault_path, book_name, text, chapters, volume, characters=characters)
     if not entries:
         raise ExportError(f"Volume {volume} has no rendered chapter audio to export.")
 
@@ -192,9 +286,10 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     size = destination.stat().st_size
     report(f"Wrote {destination.name} -- {size / 1e6:.0f} MB, {len(entries)} chapter(s), "
            f"{total_seconds / 3600:.2f}h.", current=100, total=100)
+    markers = [title for e in entries for _, title in (e.get("marks") or [(0.0, e["title"])])]
     return {"volume": volume, "path": str(destination), "bytes": size,
-            "chapters": len(entries), "seconds": total_seconds,
-            "titles": [e["title"] for e in entries]}
+            "chapters": len(entries), "markers": len(markers), "seconds": total_seconds,
+            "titles": markers}
 
 
 # -- cover art ---------------------------------------------------------------

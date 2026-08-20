@@ -58,6 +58,12 @@ RULES:
    - Split mixed paragraphs by tracking quotation marks — inside quotes = CHARACTER, outside = NARRATOR:
      Source: '"We should leave," he said, pulling on his coat. "Now, before they notice."'
      → MARCUS: "We should leave." → NARRATOR: "Marcus pulled on his coat." → MARCUS: "Now, before they notice."
+   - A speech attribution tag is NARRATOR, never the character it names. "she growled.", "he whispered, eyes downcast.", "Oracle snapped quickly to me." are the narrator describing who spoke and how — they are outside the quotation marks, so they are narration even though they sit against that character's dialogue and even when they use the character's own name:
+     Source: '"Get back!" she growled, shoving him aside.'
+     WRONG: → ORACLE: "Get back!" → ORACLE: "she growled, shoving him aside."
+     RIGHT: → ORACLE: "Get back!" → NARRATOR: "She growled, shoving him aside."
+     This holds for a tag that names the speaker in the third person ("Oracle snapped quickly to me") — a character never refers to herself that way, so it is the narrator's voice.
+     It does NOT apply to dialogue that merely reports what someone said: '"He said the story about the lich is bullshit."' is a character quoting another, inside quotation marks, and stays CHARACTER.
    - First-person prose ("I", "my", "me") that is NOT inside quotation marks is still NARRATOR, not a character's spoken dialogue — even when written by a named in-story chronicler, and even directly after a scene where a character starts reading a document. Only text actually inside quotation marks, spoken aloud by someone present in the current scene, is CHARACTER dialogue.
 
 2. PRESERVE THE AUTHOR'S TEXT. Do not change tense, person, or wording.

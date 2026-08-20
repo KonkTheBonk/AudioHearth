@@ -611,6 +611,16 @@ def reassemble_endpoint(req: ReassembleRequest):
 # -- export (Step 6) -----------------------------------------------------------
 
 
+def _load_characters_or_none(name: str) -> list | None:
+    path = _characters_path(name)
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return None
+
+
 def _export_dir(name: str) -> Path:
     """Default destination: beside the narration it was made from."""
     return config.vault_path() / name / "export"
@@ -698,7 +708,8 @@ def export_status(name: str = None):
     volumes = []
     for entry in _read_volumes(name):
         number = entry.get("volume") or 1
-        rendered = export.volume_chapters(config.vault_path(), name, text, chapters, number)
+        rendered = export.volume_chapters(config.vault_path(), name, text, chapters, number,
+                                          characters=_load_characters_or_none(name))
         values = stored.get(str(number), {})
         cover = _ensure_cover(name, entry, values)
         target = out_dir / f"{export_filename(values, entry, name, number)}"
@@ -710,7 +721,7 @@ def export_status(name: str = None):
             "cover_source": "imported from the ebook" if cover and not values.get("cover") else None,
             "chapters": len(rendered),
             "seconds": sum(c["seconds"] for c in rendered),
-            "titles": [c["title"] for c in rendered],
+            "titles": [t for c in rendered for _, t in (c.get("marks") or [(0.0, c["title"])])],
             "exported": {"path": str(target), "bytes": target.stat().st_size,
                          "modified": target.stat().st_mtime} if target.is_file() else None,
         })
@@ -791,7 +802,8 @@ def export_volume_endpoint(req: ExportRequest):
     def run(progress_callback, cancel_event):
         return export.export_volume(
             vault, name, text, chapters, req.volume, destination=destination, tags=tags,
-            cover=cover, bitrate=req.bitrate or export.DEFAULT_BITRATE,
+            cover=cover, characters=_load_characters_or_none(name),
+            bitrate=req.bitrate or export.DEFAULT_BITRATE,
             progress_callback=progress_callback, cancel_event=cancel_event)
 
     job_id = _start_job(run, name, kind="export")
