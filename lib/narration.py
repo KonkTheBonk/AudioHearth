@@ -161,6 +161,86 @@ def resolve_chapter_audio_path(vault_path: Path, book_name: str, label: str) -> 
     return candidate
 
 
+_VOICE_FP_CACHE = {}
+
+
+def voice_fingerprint(voice_name: str) -> str:
+    """Identifies the CLIP a voice name currently points at, not just the name.
+
+    `_hash_chunk` covers text, voice name, seed and temperature -- everything
+    that decides what to ask the TTS server for, and nothing about what the
+    reference clip actually contains. Regenerating a character's emotion pack
+    writes new audio under the same registry name at the same seed, so every
+    hash input is unchanged and every rendered chunk is silently reused. The
+    chapter keeps the voice you just replaced, with no error, no status change
+    and no progress message.
+
+    Fingerprints the metadata sidecar's CONTENT rather than its mtime: the
+    sidecar records `generated_at` plus the conversion parameters (version,
+    diffusion_steps, cfg rates, f0 settings), so this changes when the clip is
+    regenerated AND when it is regenerated with different settings, while a
+    plain file copy or a backup restore leaves it alone. Falls back to the
+    wav's size+mtime when no sidecar exists, and to "" when the clip is
+    missing -- an unknown fingerprint must not invalidate anything, since the
+    voice being absent is already reported separately as a blocked chunk.
+
+    Cached per process: a chapter asks for the same handful of voices
+    hundreds of times, and the answer only changes when a voice is
+    regenerated, which cannot happen mid-render (the TTS model is unloaded
+    and reloaded around those stages).
+    """
+    if voice_name in _VOICE_FP_CACHE:
+        return _VOICE_FP_CACHE[voice_name]
+    fingerprint = ""
+    meta = voice_paths.VOICES_ROOT / f"{voice_name}.meta.json"
+    try:
+        if meta.is_file():
+            fingerprint = hashlib.sha256(meta.read_bytes()).hexdigest()[:16]
+        else:
+            wav = voice_paths.VOICES_ROOT / f"{voice_name}.wav"
+            if wav.is_file():
+                stat = wav.stat()
+                fingerprint = hashlib.sha256(f"{stat.st_size}:{int(stat.st_mtime)}".encode()).hexdigest()[:16]
+    except OSError:
+        fingerprint = ""
+    _VOICE_FP_CACHE[voice_name] = fingerprint
+    return fingerprint
+
+
+def reset_voice_fingerprints() -> None:
+    """Drop the cache -- call after regenerating voices in-process."""
+    _VOICE_FP_CACHE.clear()
+
+
+def reusable_prior(entries, units: list) -> dict:
+    """{chunk hash: rendered index} for prior manifest entries that may still
+    be reused, keyed by content hash.
+
+    Beyond "status is done", an entry is only reusable if the voice it was
+    rendered with still has the same fingerprint. An entry with NO recorded
+    fingerprint is grandfathered in: every chunk rendered before this existed
+    has none, and refusing to reuse them would invalidate the whole book's
+    audio to fix a bug that has not actually bitten it yet. The trade is
+    explicit -- old chunks keep the old (possibly wrong) behaviour, and
+    everything rendered from now on is checked properly.
+    """
+    current = {}
+    for unit in units:
+        name = unit.get("voice_name")
+        if name and name not in current:
+            current[name] = voice_fingerprint(name)
+
+    by_hash = {}
+    for entry in entries:
+        if entry.get("status") != "done" or not entry.get("hash"):
+            continue
+        recorded = entry.get("voice_fp")
+        if recorded and entry.get("voice_name") and current.get(entry["voice_name"], recorded) != recorded:
+            continue  # the voice has been regenerated since this clip was made
+        by_hash.setdefault(entry["hash"], entry["index"])
+    return by_hash
+
+
 def _hash_chunk(text: str, voice_name: str, seed, temperature: float) -> str:
     payload = f"{text}|{voice_name}|{seed}|{temperature}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -684,6 +764,7 @@ def _synthesize_batch_with_backoff(
     return [
         {
             "index": u["index"], "hash": _hash_chunk(u["text"], u["voice_name"], u["seed"], u["temperature"]),
+            "voice_name": u["voice_name"], "voice_fp": voice_fingerprint(u["voice_name"]),
             "status": "failed", "error": "every retry attempt failed (transient error)",
         }
         for u in batch
@@ -1144,10 +1225,7 @@ def rendered_clip_paths(vault_path: Path, book_name: str, label: str, units: lis
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
-    by_hash = {}
-    for entry in manifest.get("chunks", []):
-        if entry.get("status") == "done" and entry.get("hash"):
-            by_hash.setdefault(entry["hash"], entry["index"])
+    by_hash = reusable_prior(manifest.get("chunks", []), units)
 
     raw_dir = _local_output_dir(book_name, label) / "raw"
     root = raw_dir.resolve()
@@ -1277,10 +1355,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
             # exactly. Counting by index alone would under-report a chapter
             # whose boundaries shifted -- the panel would promise a re-render
             # the generator is not going to perform.
-            by_hash = {}
-            for entry in prior.values():
-                if entry.get("status") == "done" and entry.get("hash"):
-                    by_hash.setdefault(entry["hash"], entry["index"])
+            by_hash = reusable_prior(prior.values(), resolved["units"])
             for unit in resolved["units"]:
                 chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
                 source = by_hash.get(chunk_hash)
@@ -1425,10 +1500,7 @@ def generate_chapter_narration(
     # accepting a real rewrite: index-keyed reuse salvaged 5,921 of 8,667
     # chunks (68.3%), content-keyed salvages 8,134 (93.9%) -- 2,213 clips,
     # about 2.3 hours of GPU. Worst chapter went from 90/490 to 461/490.
-    prior_by_hash = {}
-    for entry in prior_chunks.values():
-        if entry.get("status") == "done" and entry.get("hash"):
-            prior_by_hash.setdefault(entry["hash"], entry["index"])
+    prior_by_hash = reusable_prior(prior_chunks.values(), units)
 
     chunks_manifest = []
     todo_units = []
@@ -1443,7 +1515,8 @@ def generate_chapter_narration(
         source = prior_by_hash.get(chunk_hash)
         if source is not None and source != unit["index"] and (raw_dir / f"{source:04d}.wav").is_file():
             relocate.append((source, unit["index"]))
-            chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None})
+            chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None,
+                                    "voice_name": unit["voice_name"], "voice_fp": voice_fingerprint(unit["voice_name"])})
             continue
         todo_units.append(unit)
 
@@ -1601,10 +1674,7 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
             prior_chunks = {c["index"]: c for c in json.loads(manifest_path.read_text(encoding="utf-8")).get("chunks", [])}
         except (json.JSONDecodeError, OSError):
             pass
-    prior_by_hash = {}
-    for entry in prior_chunks.values():
-        if entry.get("status") == "done" and entry.get("hash"):
-            prior_by_hash.setdefault(entry["hash"], entry["index"])
+    prior_by_hash = reusable_prior(prior_chunks.values(), units)
 
     local_dir = _local_output_dir(book_name, label)
     raw_dir = local_dir / "raw"
@@ -1621,7 +1691,8 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
         source = prior_by_hash.get(chunk_hash)
         if source is not None and source != unit["index"] and (raw_dir / f"{source:04d}.wav").is_file():
             relocate.append((source, unit["index"]))
-            chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None})
+            chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None,
+                                    "voice_name": unit["voice_name"], "voice_fp": voice_fingerprint(unit["voice_name"])})
             continue
         todo_units.append({**unit, "hash": chunk_hash})
 
