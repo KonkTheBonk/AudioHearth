@@ -311,7 +311,18 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     command += ["-map", "0:a", "-map_metadata", "1"]
     if cover is not None:
         command += ["-map", "2:v", "-disposition:v", "attached_pic", "-c:v", "copy"]
-    command += ["-c:a", "aac", "-b:a", bitrate, "-movflags", "+faststart",
+    command += ["-c:a", "aac", "-b:a", bitrate,
+                # Force a millisecond movie timescale. Without it the muxer
+                # inherits the audio's sample rate (24000 here) for the movie
+                # header AND the chapter track, and a player that assumes
+                # chapter marks are in milliseconds reads every timestamp 24x
+                # too small. Cozy does exactly that: a 40-minute chapter shows
+                # as 1:41 and the final marker swallows the remaining 17 hours.
+                # ffprobe and VLC read the same file correctly, so this is
+                # interop rather than corruption -- but a file only some
+                # players can navigate is not a finished audiobook.
+                "-movie_timescale", "1000",
+                "-movflags", "+faststart",
                 "-f", "ipod", "-progress", "pipe:1", "-loglevel", "error", str(destination)]
 
     # stderr goes to a FILE, not a pipe. Reading stdout in a loop while
