@@ -76,6 +76,21 @@ def _check_skipped_lines(status: dict) -> dict | None:
 # changed chunk window is a documented, deliberate trade (see narration.py's
 # MIN_CHUNK_CHARS note), not a defect -- but it is invisible everywhere else,
 # because the chapter still legitimately reports "done".
+def _check_stale_accept(status: dict) -> dict | None:
+    """A finished flag whose chapter has changed since it was set.
+
+    The flag hides a chapter from generation AND from QC. Left unguarded, a
+    re-chunk or an accepted rewrite means it is hiding DIFFERENT content than
+    the one that was judged -- permanently, with no way to notice. Reported
+    so the decision can be remade rather than silently inherited.
+    """
+    if not status.get("accepted_stale"):
+        return None
+    return {"detail": "marked finished, but the script has changed since -- the chapter is being "
+                      "judged as done against content nobody looked at. Re-confirm or unmark it.",
+            "count": 1}
+
+
 def _check_stale_patch(status: dict) -> dict | None:
     """Accepted rewrite entries the chapter can no longer apply.
 
@@ -107,6 +122,8 @@ GATE_CHECKS = [
     {"id": "skipped_lines", "label": "Skipped lines", "severity": "warn", "blocks_audio_checks": False, "run": _check_skipped_lines},
     {"id": "stale_patch", "label": "Rewrite edits no longer applied", "severity": "warn",
      "blocks_audio_checks": False, "run": _check_stale_patch},
+    {"id": "stale_accept", "label": "Finished flag out of date", "severity": "warn",
+     "blocks_audio_checks": False, "run": _check_stale_accept},
 ]
 
 
@@ -171,7 +188,7 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
         if progress_callback:
             progress_callback({"message": message, **extra})
 
-    finished = narration.read_accepted(vault_path, book_name)
+    # read from chapter_status below, which already resolves staleness
     statuses = narration.book_narration_status(text, chapters, characters, vault_path, book_name)
     report(f"Checking {len(statuses)} chapter(s)...", current=0, total=len(statuses))
 
@@ -184,7 +201,7 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
                 problems.append({"check": check["id"], "label": check["label"],
                                  "severity": check["severity"], **found})
                 blocked = blocked or check["blocks_audio_checks"]
-        is_finished = status["label"] in finished
+        is_finished = status.get("accepted", False)
         entry = {"label": status["label"], "status": status["status"], "finished": is_finished,
                  "done_chunks": status.get("done_chunks", 0), "total_chunks": status.get("total_chunks", 0),
                  "problems": [] if is_finished else problems, "checked_audio": False, "clips_resolved": 0}

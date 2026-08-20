@@ -1204,43 +1204,108 @@ def _accepted_path(vault_path: Path, book_name: str) -> Path:
     return _narration_dir(vault_path, book_name) / ".accepted.json"
 
 
-def read_accepted(vault_path: Path, book_name: str) -> set:
-    """Chapters the user has explicitly accepted as finished despite not
-    being 100% -- see set_accepted."""
+def read_accepted_map(vault_path: Path, book_name: str) -> dict:
+    """{label: script_hash or None} for every chapter marked finished.
+
+    Two on-disk shapes are read. The current one is a mapping, recording WHAT
+    each decision was about. The original was a bare list of labels, which
+    reads as "finished, but we do not know against which script" -- those are
+    grandfathered rather than invalidated, for the same reason legacy chunks
+    keep their audio: refusing them would un-finish a book retroactively to
+    fix a problem that has not yet bitten it. They gain a hash the next time
+    the toggle is used.
+    """
     path = _accepted_path(vault_path, book_name)
     if not path.is_file():
-        return set()
+        return {}
     try:
-        return set(json.loads(path.read_text(encoding="utf-8")))
-    except (json.JSONDecodeError, OSError, TypeError):
-        return set()
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    if isinstance(stored, list):
+        return {label: None for label in stored if isinstance(label, str)}
+    if isinstance(stored, dict):
+        return {k: v for k, v in stored.items() if isinstance(k, str)}
+    return {}
+
+
+def read_accepted(vault_path: Path, book_name: str) -> set:
+    """Labels marked finished, whether or not their script still matches.
+
+    Callers deciding whether to DO something to a chapter should use
+    accepted_state() instead -- a chapter whose script has changed since it
+    was accepted is not finished any more, it just still carries the flag.
+    """
+    return set(read_accepted_map(vault_path, book_name))
+
+
+ACCEPTED_NO = "no"
+ACCEPTED_YES = "yes"
+ACCEPTED_STALE = "stale"
+
+
+def accepted_state(vault_path: Path, book_name: str, label: str, lines: list = None) -> str:
+    """'no' | 'yes' | 'stale' for one chapter's finished flag.
+
+    'stale' means the flag is set but the chapter's script has changed since
+    -- a re-chunk, an accepted rewrite, a different chunk window. The chapter
+    now holds different content, so the decision no longer describes it.
+
+    This is the last human decision in the codebase with no link back to what
+    it was a decision ABOUT; everywhere else now resolves by content
+    (script_enhancement guards each edit by base_sha, rendered_clip_paths
+    resolves clips by hash, _hash_chunk folds in the voice fingerprint). An
+    unguarded flag hides a chapter from generation AND from QC, permanently,
+    with no way to notice.
+    """
+    stored = read_accepted_map(vault_path, book_name)
+    if label not in stored:
+        return ACCEPTED_NO
+    recorded = stored[label]
+    if not recorded:
+        return ACCEPTED_YES          # grandfathered: accepted before hashes were stored
+    try:
+        if lines is None:
+            lines = _read_script(vault_path, book_name, label)
+    except ChapterNotReadyError:
+        return ACCEPTED_YES          # cannot judge; do not silently un-finish
+    return ACCEPTED_YES if _script_content_hash(lines) == recorded else ACCEPTED_STALE
 
 
 def set_accepted(vault_path: Path, book_name: str, label: str, accepted: bool) -> set:
     """Mark a chapter as done-as-far-as-it-goes, so "Generate all" stops
-    retrying it.
+    retrying it, and every bulk action skips it.
 
     Some chunks genuinely cannot be narrated and never will be: this book's
     final chapter carries the author's back matter, five chunks of which are
-    bare URLs (amazon.co.uk/gp/product/..., facebook.com/groups/...). Read
-    aloud they are a minute of letter-by-letter noise, they hit the runaway
-    cap every time, and no retry or reseed changes that. Without a way to
-    say "this is finished", the chapter sits at 285/290 forever and every
-    whole-book run pays for those five failures again.
+    bare URLs. Read aloud they are a minute of letter-by-letter noise, they
+    hit the runaway cap every time, and no retry or reseed changes that.
+    Without a way to say "this is finished", the chapter sits at 285/290
+    forever and every whole-book run pays for those five failures again.
+
+    Stores the script hash alongside the label, so the decision stays tied to
+    what it was made about. A later re-chunk or accepted rewrite makes the
+    entry stale rather than silently applying to different content -- which
+    preserves the intent below better than a bare label did: the decision is
+    not destroyed by a regeneration, it is re-surfaced when its subject
+    changes.
 
     Deliberately a separate file rather than a manifest field: the manifest
     is derived state, rewritten wholesale on every run, and a human decision
     shouldn't be destroyed by a regeneration.
     """
-    current = read_accepted(vault_path, book_name)
+    current = read_accepted_map(vault_path, book_name)
     if accepted:
-        current.add(label)
+        try:
+            current[label] = _script_content_hash(_read_script(vault_path, book_name, label))
+        except ChapterNotReadyError:
+            current[label] = None
     else:
-        current.discard(label)
+        current.pop(label, None)
     path = _accepted_path(vault_path, book_name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fileio.atomic_write_text(path, json.dumps(sorted(current), indent=2))
-    return current
+    fileio.atomic_write_text(path, json.dumps(current, indent=2, sort_keys=True))
+    return set(current)
 
 
 def rendered_clip_paths(vault_path: Path, book_name: str, label: str, units: list) -> dict:
@@ -1332,7 +1397,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     """
     base = {"label": label, "total_chunks": 0, "done_chunks": 0, "failed_chunks": [],
             "unmatched": {}, "blocked": {}, "stale_patch": [], "has_audio": _chapter_wav_path(vault_path, book_name, label).is_file(),
-            "accepted": label in read_accepted(vault_path, book_name)}
+            "accepted": False, "accepted_stale": False}
     try:
         lines = _read_script(vault_path, book_name, label)
     except ChapterNotReadyError as e:
@@ -1347,6 +1412,9 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     # screen suggests anything is missing.
     base["unmatched"] = unmatched_speakers(lines, characters, alias_index)
     base["stale_patch"] = _STALE_PATCHES.get((str(vault_path), book_name, label), [])
+    state = accepted_state(vault_path, book_name, label, lines)
+    base["accepted"] = state == ACCEPTED_YES
+    base["accepted_stale"] = state == ACCEPTED_STALE
 
     if manifest_path.is_file():
         try:
@@ -1828,7 +1896,7 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
             progress_callback({"message": message, **extra})
 
     settings = pacing.load_settings(vault_path, book_name)
-    finished = read_accepted(vault_path, book_name)
+    finished = {l for l in labels if accepted_state(vault_path, book_name, l) == ACCEPTED_YES}
     try:
         registered = _registered_voices()
     except tts.TTSError as e:
@@ -1986,7 +2054,7 @@ def generate_all_chapters_narration(
     # pending units (it only skipped one with nothing to do), so the flag
     # held only for chapters that needed no work -- exactly the ones where
     # it did not matter.
-    finished = read_accepted(vault_path, book_name)
+    finished = {l for l in labels if accepted_state(vault_path, book_name, l) == ACCEPTED_YES}
     skipped_finished = [l for l in labels if l in finished]
     labels = [l for l in labels if l not in finished]
     if skipped_finished and progress_callback:
