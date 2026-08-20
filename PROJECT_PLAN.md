@@ -570,6 +570,18 @@ Deliberately unchanged: a request with **no** `Origin` header still passes, beca
 
 **Tests.** The project had none before this pass; it now has four files run directly with no test dependency (`.venv/bin/python tests/<file>.py`): `test_speaker_matching.py` (23), `test_origin_gate.py` (17), `test_series_migration.py` (11), `test_voice_fingerprint.py` (7). Every case is a real label, a real route or a real reproduced failure rather than a synthetic one.
 
+### Idea parked — projects as first-class, with Open / Save / Import
+
+Raised while starting the export work. Today the app has exactly one active book: `web/config.json` names it, and everything else is derived from that name. That is fine while producing one book and wrong as soon as a second exists in parallel.
+
+The wanted shape: a **generation is a project**, saved to disk with its cache, so you can put one down and pick another up. The motivating case is concrete — listening to a finished book, noticing something that needs repair, and wanting to save the current work, reopen the older project, fix and regenerate it, then return to where you were. That is currently impossible without editing config by hand and hoping nothing collides.
+
+**Open / Save** is mostly a scoping problem rather than a new mechanism. The pieces are already file-backed and already keyed by book name: the vault tree, `web/data/<name>.*`, the narration manifests, the accepted/finished set, the enhancement prompts. What is *not* per-book is the part that would bite — the seed registry, the archetype seed overrides and the TTS voice registry are deliberately project-wide, and the emotion pool is per book but lives under the shared voices root. Switching projects has to decide, for each of those, whether it travels with the project or stays global.
+
+**Import** is the more interesting half and the reason not to model this as "just switch the config pointer": reusing *parts* of an old project. The generic emotion pool and archetype clips are expensive to build and entirely book-independent. Rewrite prompts are often reusable verbatim. A cast is not. So import wants to be selective and explicit about what it copies versus references, and copying is probably right — a shared reference would mean regenerating a pool for one project silently changes another, which is the same class of bug as §18's voice invalidation.
+
+Worth doing after export, and worth designing against the seed registry first, since that is the one piece where two projects genuinely contend.
+
 ### Idea parked — per-alias emotion constraints
 
 Raised while folding `System` into the Narrator: an adopted alias keeps the parent's *voice* but might want its own **restricted emotion set** — e.g. every `SYSTEM` line narrated in the Narrator's voice but locked to one tag, so LitRPG interface text reads consistently instead of inheriting whatever emotion the chunker inferred per line. Not designed or scheduled; recorded so the reasoning isn't lost.

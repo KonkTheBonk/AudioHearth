@@ -466,11 +466,52 @@
     </div>
 
     <!-- Step 6: Export (placeholder) -->
-    <div class="card elev-md ab-disabled-panel" style="padding:var(--space-6);display:none" data-panel="5">
+    <div class="card elev-md" style="padding:var(--space-6);display:none" data-panel="5">
       <div class="card-kicker">Step 6</div>
       <div class="card-title">Mastering &amp; export</div>
-      <div class="card-body">Loudness normalization, cross-chapter assembly, export format, cover art.</div>
-      <div style="margin-top:var(--space-5)"><span class="tag tag-warn">Not built yet -- future plan</span></div>
+      <div class="card-body">
+        Package each book into a single .m4b &mdash; AAC audio with embedded chapter markers and cover art, which is
+        what audiobook players expect. Chapters were loudness-normalized when they were assembled, so this only
+        packages; it never re-renders anything.
+      </div>
+
+      <div style="margin-top:var(--space-4);display:flex;gap:var(--space-4);flex-wrap:wrap;align-items:flex-end">
+        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+          export folder
+          <input class="input" id="export-dir" style="min-width:420px" placeholder="default: <vault>/<book>/export">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+          bitrate
+          <select class="input" id="export-bitrate" style="padding:6px 8px">
+            <option value="32k">32 kbps</option>
+            <option value="64k" selected>64 kbps</option>
+            <option value="96k">96 kbps</option>
+            <option value="128k">128 kbps</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="export-list" style="display:flex;flex-direction:column;gap:var(--space-4);margin-top:var(--space-5)"></div>
+
+      <!-- The job plumbing (attachJob) disables one named button while a job
+           runs. Export has one button PER VOLUME, so it gets a hidden anchor
+           to own that role and the real buttons are managed together. -->
+      <button id="export-job-anchor" style="display:none"></button>
+      <div id="export-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="export-progress" value="0" max="100"></progress>
+      </div>
+      <div id="export-summary"></div>
+      <button class="btn btn-secondary" id="export-cancel-btn" style="display:none;margin-top:var(--space-3)">Cancel</button>
+
+      <div class="ab-help" id="help-6">
+        <div class="ab-help-title">What happens in this step? <span>?</span></div>
+        <div id="help-6-body" style="display:none;margin-top:8px">
+          Every finished chapter wav for a book is concatenated and encoded to AAC in an MP4 container (.m4b), with one
+          chapter marker per unit taken from the book's own detected headings. Chapter boundaries are measured from the
+          audio files themselves, so a marker can never point somewhere the audio doesn't. Metadata is edited here rather
+          than inherited from the source filename, which is usually not something you'd want on a finished product.
+        </div>
+      </div>
     </div>
 
   </div>

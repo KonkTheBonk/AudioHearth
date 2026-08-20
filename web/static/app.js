@@ -25,6 +25,7 @@ function showStep(i) {
   if (i === 2 && !state.archetypePoolLoaded) loadArchetypePool();
   if (i === 3 && !state.emotionPackLoaded) loadEmotionPackStatus();
   if (i === 4 && !state.narrationLoaded) loadNarrationStatus();
+  if (i === 5 && !state.exportLoaded) loadExportStatus();
 }
 document.querySelectorAll(".ab-step-btn").forEach(btn => {
   btn.addEventListener("click", () => showStep(Number(btn.dataset.step)));
@@ -217,6 +218,129 @@ async function showPromptsModal() {
 }
 
 document.getElementById("advanced-prompts-btn").addEventListener("click", showPromptsModal);
+
+// -- export (Step 6) ---------------------------------------------------------
+
+async function loadExportStatus() {
+  const list = document.getElementById("export-list");
+  if (!list) return;
+  let data;
+  try {
+    data = await api("/api/export/status");
+  } catch (e) {
+    list.innerHTML = `<div class="ab-summary">Couldn't load: ${e.message}</div>`;
+    return;
+  }
+  state.exportLoaded = true;
+  const dirEl = document.getElementById("export-dir");
+  if (!dirEl.value) dirEl.placeholder = data.default_dir;
+
+  if (!data.volumes.length) {
+    list.innerHTML = `<div class="ab-summary">Nothing to export yet &mdash; no book loaded.</div>`;
+    return;
+  }
+
+  list.innerHTML = data.volumes.map(v => {
+    const m = v.metadata || {};
+    const hours = (v.seconds / 3600).toFixed(2);
+    const done = v.exported
+      ? `<span class="tag tag-accent-2">exported ${(v.exported.bytes / 1e6).toFixed(0)} MB</span>`
+      : `<span class="tag tag-neutral">not exported</span>`;
+    return `
+      <div class="ab-char-card" style="display:block;cursor:default">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="font-weight:700;flex:1">Book ${v.volume}</div>
+          <span style="font-size:12px;color:var(--color-neutral-700)">${v.chapters} chapter(s), ${hours}h</span>
+          ${done}
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-700);margin-top:2px">
+          from ingest: ${escapeHtml(v.source_title || "")}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:10px">
+          ${[["title", "Title", m.title || ""], ["author", "Author", m.author || ""],
+             ["series", "Series", m.series || ""], ["series_index", "Book # in series", m.series_index || ""],
+             ["year", "Year", m.year || ""]].map(([field, label, value]) => `
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+              ${label}
+              <input class="input" data-export-field="${field}" data-volume="${v.volume}"
+                     value="${escapeHtml(value)}" placeholder="${field === "title" ? escapeHtml(v.source_title || "") : ""}">
+            </label>`).join("")}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+          <button class="btn btn-primary" data-export-run="${v.volume}">Export book ${v.volume}</button>
+          <button class="btn btn-secondary" data-export-cover="${v.volume}">Cover art</button>
+          <input type="file" accept="image/jpeg,image/png" data-export-cover-input="${v.volume}" style="display:none">
+          ${v.exported ? `<a class="btn btn-secondary" href="/api/export/download?volume=${v.volume}" download>Download</a>` : ""}
+          <span style="font-size:12px;color:var(--color-neutral-700)" data-export-note="${v.volume}">
+            ${m.cover ? "cover set" : ""}</span>
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-700);margin-top:8px">
+          chapter markers: ${v.titles.slice(0, 3).map(escapeHtml).join(" &middot; ")}${v.titles.length > 3 ? " &middot; ..." : ""}
+        </div>
+      </div>`;
+  }).join("");
+
+  // Metadata saves on blur -- one field at a time, so a half-typed title is
+  // never written and there is no save button to forget.
+  for (const input of list.querySelectorAll("[data-export-field]")) {
+    input.addEventListener("blur", async () => {
+      try {
+        await api("/api/export/metadata", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ volume: Number(input.dataset.volume), [input.dataset.exportField]: input.value }),
+        });
+      } catch (e) {
+        consoleLog(`Couldn't save ${input.dataset.exportField}: ${e.message}`);
+      }
+    });
+  }
+
+  for (const btn of list.querySelectorAll("[data-export-cover]")) {
+    btn.addEventListener("click", () =>
+      list.querySelector(`[data-export-cover-input="${btn.dataset.exportCover}"]`).click());
+  }
+  for (const input of list.querySelectorAll("[data-export-cover-input]")) {
+    input.addEventListener("change", async () => {
+      if (!input.files.length) return;
+      const form = new FormData();
+      form.append("volume", input.dataset.exportCoverInput);
+      form.append("file", input.files[0]);
+      try {
+        await api("/api/export/cover", { method: "POST", body: form });
+        state.exportLoaded = false;
+        await loadExportStatus();
+      } catch (e) {
+        alert(`Cover upload failed: ${e.message}`);
+      }
+    });
+  }
+
+  for (const btn of list.querySelectorAll("[data-export-run]")) {
+    btn.addEventListener("click", async () => {
+      // Blur first so an edit still focused is saved before the encode reads it.
+      if (document.activeElement && document.activeElement.dataset.exportField) document.activeElement.blur();
+      await new Promise(r => setTimeout(r, 120));
+      for (const b of list.querySelectorAll("[data-export-run]")) b.disabled = true;
+      try {
+        const { job_id, destination } = await api("/api/export/volume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            volume: Number(btn.dataset.exportRun),
+            destination: document.getElementById("export-dir").value || null,
+            bitrate: document.getElementById("export-bitrate").value,
+          }),
+        });
+        consoleLog(`Exporting to ${destination}`);
+        attachJob("export", job_id);
+      } catch (e) {
+        document.getElementById("export-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+        for (const b of list.querySelectorAll("[data-export-run]")) b.disabled = false;
+      }
+    });
+  }
+}
 
 // -- text hygiene --------------------------------------------------------------
 // Everything the converter left in the text that the TTS model would read
@@ -1712,6 +1836,24 @@ const JOB_UI = {
     summary: "chunk-summary",
     cancel: "chunk-cancel-btn",
     onDone: () => {},
+  },
+  export: {
+    button: "export-job-anchor",
+    progressWrap: "export-progress-wrap",
+    progress: "export-progress",
+    summary: "export-summary",
+    cancel: "export-cancel-btn",
+    onDone: async (payload) => {
+      if (payload.status !== "failed" && payload.result) {
+        const r = payload.result;
+        document.getElementById("export-summary").innerHTML =
+          `<div class="ab-summary">Wrote ${r.path.split("/").pop()} &mdash; ${(r.bytes / 1e6).toFixed(0)} MB, ` +
+          `${r.chapters} chapter(s), ${(r.seconds / 3600).toFixed(2)}h.</div>`;
+      }
+      for (const b of document.querySelectorAll("[data-export-run]")) b.disabled = false;
+      state.exportLoaded = false;
+      await loadExportStatus();
+    },
   },
   qc_pass: {
     button: "qc-pass-btn",

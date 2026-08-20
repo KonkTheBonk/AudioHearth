@@ -35,6 +35,7 @@ import characters_store
 import config
 import emotion_conversion
 import endpoints
+import export
 import fileio
 import generic_cast
 import generic_pool
@@ -538,6 +539,154 @@ def list_prompts():
     return {"prompts": out, "editable": False,
             "note": "Read-only: these are loaded into module constants at import time, so an "
                     "edit wouldn't take effect until the server restarts."}
+
+
+# -- export (Step 6) -----------------------------------------------------------
+
+
+def _export_dir(name: str) -> Path:
+    """Default destination: beside the narration it was made from."""
+    return config.vault_path() / name / "export"
+
+
+def _resolve_destination(name: str, custom: str = None) -> Path:
+    """Where a volume's .m4b is written. A custom path is validated against
+    the same allowlist as the vault, because this is a user-supplied
+    absolute path that the server then writes to."""
+    if not custom:
+        return _export_dir(name)
+    try:
+        return Path(access.check_path(custom, "export_dir"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/export/status")
+def export_status(name: str = None):
+    """Per-volume: what would be packaged, the editable metadata, and
+    whatever has already been exported."""
+    name = name or config.book_name()
+    text_path = _book_text_path(name)
+    if not text_path.is_file():
+        return {"book_name": name, "volumes": []}
+    text = text_path.read_text(encoding="utf-8")
+    chapters = _read_chapters(name)
+    stored = export.read_metadata(config.output_dir(), name)
+    out_dir = _export_dir(name)
+
+    volumes = []
+    for entry in _read_volumes(name):
+        number = entry.get("volume") or 1
+        rendered = export.volume_chapters(config.vault_path(), name, text, chapters, number)
+        values = stored.get(str(number), {})
+        target = out_dir / f"{export_filename(values, entry, name, number)}"
+        volumes.append({
+            "volume": number,
+            "source_title": entry.get("title"),
+            "metadata": values,
+            "chapters": len(rendered),
+            "seconds": sum(c["seconds"] for c in rendered),
+            "titles": [c["title"] for c in rendered],
+            "exported": {"path": str(target), "bytes": target.stat().st_size,
+                         "modified": target.stat().st_mtime} if target.is_file() else None,
+        })
+    return {"book_name": name, "volumes": volumes, "default_dir": str(out_dir),
+            "bitrate": export.DEFAULT_BITRATE}
+
+
+def export_filename(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
+    title = (values.get("title") or "").strip() or (volume_entry.get("title") or f"{book_name} {number}")
+    safe = "".join(ch for ch in title if ch.isalnum() or ch in " -_.,'()").strip() or f"Volume {number}"
+    return f"{safe}.m4b"
+
+
+class ExportMetadata(BaseModel):
+    volume: int
+    title: str = None
+    author: str = None
+    series: str = None
+    series_index: str = None
+    year: str = None
+    comment: str = None
+
+
+@app.patch("/api/export/metadata")
+def update_export_metadata(req: ExportMetadata):
+    """Edit one volume's finished-product metadata.
+
+    Kept apart from volumes.json, which records how the book was INGESTED --
+    its title there is derived from the source filename and reads like
+    "The Forgotten Faithful (Jez Cajiao) (z-library.sk, 1lib.sk, z-lib.sk)".
+    Useful as provenance, unusable on a deliverable.
+    """
+    name = config.book_name()
+    values = {k: v for k, v in req.model_dump().items() if k != "volume" and v is not None}
+    stored = export.write_metadata(config.output_dir(), name, req.volume, values)
+    return {"volume": req.volume, "metadata": stored.get(str(req.volume), {})}
+
+
+@app.post("/api/export/cover")
+def upload_export_cover(volume: int = Form(...), file: UploadFile = File(...)):
+    """Cover art for one volume, embedded on the next export."""
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in export.COVER_SUFFIXES:
+        raise HTTPException(400, f"Cover must be one of {', '.join(sorted(export.COVER_SUFFIXES))}.")
+    name = config.book_name()
+    dest = _export_dir(name) / f"cover-v{volume}{suffix}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open("wb") as handle:
+        shutil.copyfileobj(file.file, handle)
+    export.write_metadata(config.output_dir(), name, volume, {"cover": str(dest)})
+    return {"volume": volume, "cover": str(dest)}
+
+
+class ExportRequest(BaseModel):
+    volume: int
+    destination: str = None
+    bitrate: str = None
+
+
+@app.post("/api/export/volume")
+def export_volume_endpoint(req: ExportRequest):
+    """Package one volume into a single .m4b, as a background job."""
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    chapters = _read_chapters(name)
+    stored = export.read_metadata(config.output_dir(), name)
+    values = stored.get(str(req.volume), {})
+    entry = next((v for v in _read_volumes(name) if (v.get("volume") or 1) == req.volume), None)
+    if entry is None:
+        raise HTTPException(404, f"No volume {req.volume} in this project.")
+
+    out_dir = _resolve_destination(name, req.destination)
+    destination = out_dir / export_filename(values, entry, name, req.volume)
+    cover = Path(values["cover"]) if values.get("cover") and Path(values["cover"]).is_file() else None
+    tags = export.tags_for(values, entry.get("title") or name)
+    vault = config.vault_path()
+
+    def run(progress_callback, cancel_event):
+        return export.export_volume(
+            vault, name, text, chapters, req.volume, destination=destination, tags=tags,
+            cover=cover, bitrate=req.bitrate or export.DEFAULT_BITRATE,
+            progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="export")
+    return {"job_id": job_id, "destination": str(destination)}
+
+
+@app.get("/api/export/download")
+def download_export(volume: int, name: str = None):
+    """Serve a finished .m4b. Path-guarded like every other audio route."""
+    name = name or config.book_name()
+    stored = export.read_metadata(config.output_dir(), name)
+    entry = next((v for v in _read_volumes(name) if (v.get("volume") or 1) == volume), None)
+    if entry is None:
+        raise HTTPException(404, "Unknown volume.")
+    root = _export_dir(name).resolve()
+    target = (root / export_filename(stored.get(str(volume), {}), entry, name, volume)).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(404, "Nothing exported for that volume yet.")
+    return FileResponse(target, media_type="audio/mp4", filename=target.name)
 
 
 # -- text hygiene (Import) -----------------------------------------------------

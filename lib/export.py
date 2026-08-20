@@ -1,0 +1,238 @@
+"""Stage 6: package finished chapter audio into one m4b per volume.
+
+An m4b is an MP4 container (the `ipod` muxer) holding AAC audio, embedded
+chapter markers and cover art -- what every audiobook player expects, and
+what makes 16 hours navigable instead of one undifferentiated file.
+
+Three things this deliberately does NOT do:
+
+  * Re-normalize. Chapter wavs were loudness-normalized when they were
+    assembled (audio_mastering, ACX-style mean/peak targets). Doing it again
+    on the concatenated result would work from already-adjusted material.
+  * Re-render anything. Export reads finished chapter wavs and nothing else,
+    so it can never be the reason audio changes.
+  * Guess at metadata. Volume titles are derived from source filenames at
+    ingest, which produces things like "The Forgotten Faithful (Jez Cajiao)
+    (z-library.sk, 1lib.sk, z-lib.sk)". That is fine as provenance and
+    unacceptable on a finished product, so the title, author and the rest
+    are stored separately and edited by the user.
+"""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import character_modeling
+import fileio
+
+# 24 kHz mono speech. 64k AAC is the audiobook convention and comfortably
+# above what this source carries -- the wavs are 16-bit 24 kHz mono, so the
+# encoder is not the limiting factor on quality at this rate.
+DEFAULT_BITRATE = "64k"
+
+COVER_SUFFIXES = {".jpg", ".jpeg", ".png"}
+
+
+class ExportError(RuntimeError):
+    """Something went wrong packaging a volume. Message is user-facing."""
+
+
+def _probe_seconds(path: Path) -> float:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True)
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        raise ExportError(f"Couldn't read the duration of {path.name} -- is it a valid wav?")
+
+
+def _clean_heading(heading: str) -> str:
+    """A unit's heading, tidied into something a player can show.
+
+    Detected headings carry the matched line plus whatever followed it on
+    the same line ("Chapter One" followed by stray text), and merged units join theirs with
+    " + ". Keep the first line of each part, which is the heading itself.
+    """
+    parts = [part.strip() for part in (heading or "").split(" + ")]
+    titles = []
+    for part in parts:
+        first = part.split("\n")[0].strip()
+        first = re.sub(r"\s+", " ", first)
+        if first:
+            titles.append(first)
+    return " + ".join(titles)
+
+
+def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list, volume: int) -> list:
+    """Every finished chapter wav in one volume, in reading order.
+
+    Returns [{label, title, path, seconds}]. A unit with no rendered wav is
+    omitted -- export packages what exists, and the QC pass is where missing
+    audio is meant to be noticed, not here.
+    """
+    import narration
+    units = character_modeling.merge_short_chapters(chapters, text=text)
+    entries = []
+    for unit in units:
+        if (unit.get("volume") or 1) != volume:
+            continue
+        path = narration._chapter_wav_path(vault_path, book_name, unit["label"])
+        if not path.is_file():
+            continue
+        entries.append({
+            "label": unit["label"],
+            "title": _clean_heading(unit.get("heading")) or f"Chapter {unit['label']}",
+            "path": path,
+            "seconds": _probe_seconds(path),
+        })
+    return entries
+
+
+def _escape_metadata(value: str) -> str:
+    """ffmetadata escaping: = ; # \\ and newline all need a backslash."""
+    return re.sub(r"([=;#\\\n])", r"\\\1", str(value))
+
+
+def build_ffmetadata(entries: list, tags: dict) -> str:
+    """An ffmetadata document: global tags plus one [CHAPTER] per entry.
+
+    Chapter boundaries are cumulative durations in milliseconds. They are
+    derived from the actual files rather than from anything the pipeline
+    recorded, so a marker can never point somewhere the audio does not.
+    """
+    lines = [";FFMETADATA1"]
+    for key, value in tags.items():
+        if value:
+            lines.append(f"{key}={_escape_metadata(value)}")
+    start_ms = 0
+    for entry in entries:
+        end_ms = start_ms + int(round(entry["seconds"] * 1000))
+        lines += ["[CHAPTER]", "TIMEBASE=1/1000", f"START={start_ms}", f"END={end_ms}",
+                  f"title={_escape_metadata(entry['title'])}"]
+        start_ms = end_ms
+    return "\n".join(lines) + "\n"
+
+
+def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, volume: int, *,
+                  destination: Path, tags: dict = None, cover: Path = None,
+                  bitrate: str = DEFAULT_BITRATE, progress_callback=None, cancel_event=None) -> dict:
+    """Package one volume into a single .m4b. Returns a summary dict."""
+    def report(message, **extra):
+        if progress_callback:
+            progress_callback({"message": message, **extra})
+
+    entries = volume_chapters(vault_path, book_name, text, chapters, volume)
+    if not entries:
+        raise ExportError(f"Volume {volume} has no rendered chapter audio to export.")
+
+    total_seconds = sum(e["seconds"] for e in entries)
+    report(f"Packaging {len(entries)} chapter(s), {total_seconds / 3600:.2f}h, at {bitrate}...",
+           current=0, total=100)
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    work = destination.parent / f".{destination.stem}.tmp"
+    work.mkdir(parents=True, exist_ok=True)
+    concat_list = work / "chapters.txt"
+    metadata_file = work / "chapters.ffmeta"
+
+    # The concat demuxer needs paths escaped for its own quoting rules.
+    concat_list.write_text(
+        "".join("file '{}'\n".format(str(e["path"]).replace("'", "'\\''")) for e in entries),
+        encoding="utf-8")
+    metadata_file.write_text(build_ffmetadata(entries, tags or {}), encoding="utf-8")
+
+    command = ["ffmpeg", "-y", "-hide_banner", "-nostdin",
+               "-f", "concat", "-safe", "0", "-i", str(concat_list),
+               "-i", str(metadata_file)]
+    if cover is not None:
+        command += ["-i", str(cover)]
+    command += ["-map", "0:a", "-map_metadata", "1"]
+    if cover is not None:
+        command += ["-map", "2:v", "-disposition:v", "attached_pic", "-c:v", "copy"]
+    command += ["-c:a", "aac", "-b:a", bitrate, "-movflags", "+faststart",
+                "-f", "ipod", "-progress", "pipe:1", "-loglevel", "error", str(destination)]
+
+    # stderr goes to a FILE, not a pipe. Reading stdout in a loop while
+    # leaving stderr on an undrained pipe deadlocks the moment ffmpeg writes
+    # more than the 64KB pipe buffer -- it blocks on write, we block on read,
+    # and the encode hangs forever with no error. -loglevel error keeps it
+    # quiet in the normal case, but "usually quiet" is not a guarantee worth
+    # betting a 17-hour encode on.
+    stderr_path = work / "ffmpeg.stderr"
+    last_percent = -1
+    with stderr_path.open("w", encoding="utf-8") as stderr_file:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr_file, text=True)
+        for line in process.stdout:
+            if cancel_event is not None and cancel_event.is_set():
+                process.kill()
+                process.stdout.close()
+                raise ExportError("Export cancelled.")
+            if line.startswith("out_time_ms="):
+                try:
+                    done = int(line.split("=", 1)[1]) / 1_000_000
+                except ValueError:
+                    continue
+                percent = min(99, int(done / total_seconds * 100)) if total_seconds else 0
+                if percent > last_percent:
+                    last_percent = percent
+                    report(f"Encoding... {percent}% ({done / 3600:.2f}h of {total_seconds / 3600:.2f}h)",
+                           current=percent, total=100)
+        process.stdout.close()
+        process.wait()
+
+    if process.returncode != 0:
+        detail = stderr_path.read_text(encoding="utf-8", errors="replace").strip()
+        raise ExportError(f"ffmpeg failed: {detail[-400:] or 'no output'}")
+
+    for leftover in (concat_list, metadata_file, stderr_path):
+        leftover.unlink(missing_ok=True)
+    work.rmdir()
+
+    size = destination.stat().st_size
+    report(f"Wrote {destination.name} -- {size / 1e6:.0f} MB, {len(entries)} chapter(s), "
+           f"{total_seconds / 3600:.2f}h.", current=100, total=100)
+    return {"volume": volume, "path": str(destination), "bytes": size,
+            "chapters": len(entries), "seconds": total_seconds,
+            "titles": [e["title"] for e in entries]}
+
+
+# -- per-volume metadata the user edits --------------------------------------
+
+def metadata_path(output_dir: Path, book_name: str) -> Path:
+    return output_dir / f"{book_name}.export.json"
+
+
+def read_metadata(output_dir: Path, book_name: str) -> dict:
+    path = metadata_path(output_dir, book_name)
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def write_metadata(output_dir: Path, book_name: str, volume: int, values: dict) -> dict:
+    stored = read_metadata(output_dir, book_name)
+    stored[str(volume)] = {**stored.get(str(volume), {}), **values}
+    fileio.atomic_write_text(metadata_path(output_dir, book_name), json.dumps(stored, indent=2, ensure_ascii=False))
+    return stored
+
+
+def tags_for(values: dict, fallback_title: str) -> dict:
+    """The ffmetadata global tags for one volume, from edited values."""
+    title = (values.get("title") or "").strip() or fallback_title
+    tags = {
+        "title": title,
+        "album": (values.get("series") or "").strip() or title,
+        "artist": (values.get("author") or "").strip(),
+        "album_artist": (values.get("author") or "").strip(),
+        "date": (values.get("year") or "").strip(),
+        "genre": "Audiobook",
+        "comment": (values.get("comment") or "").strip(),
+    }
+    index = (values.get("series_index") or "").strip() if isinstance(values.get("series_index"), str) else values.get("series_index")
+    if index:
+        tags["track"] = str(index)
+    return {k: v for k, v in tags.items() if v}
