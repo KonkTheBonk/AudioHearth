@@ -3,7 +3,13 @@ web backend can import it too (same split voice_enrichment.py/
 voice_generation.py already use). See that module's docstring for why this
 is a separate, project-wide asset rather than per-book/per-character.
 """
-import generic_pool
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+import generic_pool  # noqa: E402
 
 
 def _print_event(event: dict) -> None:

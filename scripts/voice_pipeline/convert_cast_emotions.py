@@ -5,10 +5,14 @@ full per-character algorithm.
 """
 from pathlib import Path
 
-import emotion_conversion
-import seed_vc
+import sys
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
 
-from vault import default_vault
+import emotion_conversion  # noqa: E402
+import seed_vc  # noqa: E402
+
+from vault import default_vault  # noqa: E402
 
 VAULT = default_vault()
 BOOK = "The High Crusade (TEST)"

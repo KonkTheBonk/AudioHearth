@@ -23,9 +23,13 @@ via the same resumability convention as the rest of this pipeline.
 """
 import json
 import re
+import sys
 from pathlib import Path
 
-from vault import default_vault
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+from vault import default_vault  # noqa: E402
 
 VAULT = default_vault()
 BOOK = "The High Crusade (TEST)"

@@ -4,12 +4,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-import chapters
-import character_modeling
-import scene_chunking
-import watermark
-from formater import CancelConversion, DocumentConverter, SkipBook
-from vault import default_vault
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+import chapters  # noqa: E402
+import character_modeling  # noqa: E402
+import scene_chunking  # noqa: E402
+import watermark  # noqa: E402
+from formater import CancelConversion, DocumentConverter, SkipBook  # noqa: E402
+from vault import default_vault  # noqa: E402
 
 # $AUDIOBOOK_VAULT, else the web UI's configured vault_path, else
 # ~/AudioBookVault -- see lib/vault.py. --vault still overrides it per run.

@@ -1,3 +1,4 @@
+import sys
 """Stage 5: design one VoiceDesign reference clip per character in
 characters.json -- the acoustic identity only (register, timbre, age, sex,
 pitch), using the enriched fields from enrich_cast_voices.py and the
@@ -44,11 +45,14 @@ voice_generation.resolve_seed().
 import json
 from pathlib import Path
 
-import resource_monitor
-import tts
-import voice_generation
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
 
-from vault import default_vault
+import resource_monitor  # noqa: E402
+import tts  # noqa: E402
+import voice_generation  # noqa: E402
+
+from vault import default_vault  # noqa: E402
 
 VAULT = default_vault()
 BOOK = "The High Crusade (TEST)"

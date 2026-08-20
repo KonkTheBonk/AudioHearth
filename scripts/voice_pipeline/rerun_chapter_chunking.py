@@ -7,12 +7,15 @@ import json
 import sys
 from pathlib import Path
 
-import character_modeling
-import llm
-import resource_monitor
-import scene_chunking as sc
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
 
-from vault import default_vault
+import character_modeling  # noqa: E402
+import llm  # noqa: E402
+import resource_monitor  # noqa: E402
+import scene_chunking as sc  # noqa: E402
+
+from vault import default_vault  # noqa: E402
 
 VAULT = default_vault()
 TEMP = default_vault() / "temp"

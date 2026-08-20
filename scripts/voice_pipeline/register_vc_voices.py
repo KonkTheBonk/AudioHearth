@@ -19,10 +19,14 @@ used to generate the original (pre-conversion) PACK clip is still correct
 for its converted counterpart.
 """
 import json
+import sys
 from pathlib import Path
 
-import resource_monitor
-import tts
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+import resource_monitor  # noqa: E402
+import tts  # noqa: E402
 
 CHARACTER_NAME = "Sir Roger de Toumeville"
 VOICES_DIR = Path("/mnt/SteamSSD/ai-tts/voices")

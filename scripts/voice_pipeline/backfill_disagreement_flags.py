@@ -13,9 +13,12 @@ Usage: backfill_disagreement_flags.py "<book name>"
 import sys
 from pathlib import Path
 
-import character_modeling
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
 
-from vault import default_vault
+import character_modeling  # noqa: E402
+
+from vault import default_vault  # noqa: E402
 
 VAULT = default_vault()
 

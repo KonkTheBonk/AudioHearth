@@ -63,7 +63,7 @@ See [configuration.md](configuration.md). `AUDIOBOOK_READ_ONLY`, `AUDIOBOOK_PASS
 ## First run
 
 1. Start the LLM and TTS services (seed-vc can wait until stage 4).
-2. Launch the server and open Step 1 → Advanced → model servers. Hit **Test** on each; it distinguishes "nothing answered" from "something answered but it isn't this service."
+2. Launch the server with `./run.sh` (from anywhere — it resolves its own root), then open Step 1 → Advanced → model servers. Hit **Test** on each; it distinguishes "nothing answered" from "something answered but it isn't this service."
 3. Set the vault and output directories under **Paths**.
 4. Drop in a book.
 

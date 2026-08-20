@@ -15,13 +15,17 @@ all 16, or does identity drift between emotions the way earlier per-emotion
 attempts did?
 """
 import json
+import sys
 from pathlib import Path
 
-import resource_monitor
-import tts
-import voice_instruct
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
 
-from vault import default_vault
+import resource_monitor  # noqa: E402
+import tts  # noqa: E402
+import voice_instruct  # noqa: E402
+
+from vault import default_vault  # noqa: E402
 
 VAULT = default_vault()
 BOOK = "The High Crusade (TEST)"

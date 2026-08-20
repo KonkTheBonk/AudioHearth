@@ -37,8 +37,14 @@ Between stages 2 and 5 there is also a **rewrite pass** system: plain-English in
 ```bash
 python -m venv .venv && .venv/bin/pip install -e .
 export AUDIOBOOK_VAULT=~/AudioBookVault      # where character notes and audio go
-cd web && ../.venv/bin/python -m uvicorn server:app --port 8000
+./run.sh
 ```
+
+`run.sh` works from any directory and passes extra uvicorn flags through —
+`./run.sh --reload` while developing, `./run.sh --host 0.0.0.0` to reach it
+from another machine on the LAN (read `docs/configuration.md` first: the app
+has no authentication of its own). Keep the port at 8000 — the browser origin
+guard accepts that port only.
 
 Open <http://localhost:8000>, drop a book on Step 1, and work down the panels. Every stage reports progress live and can be resumed after a restart — a long run is expected to be interrupted.
 
@@ -53,6 +59,17 @@ No test dependency — each file runs directly:
 .venv/bin/python tests/test_origin_gate.py         # cross-origin gating
 .venv/bin/python tests/test_series_migration.py    # chapter-label renaming
 .venv/bin/python tests/test_voice_fingerprint.py   # narration reuse vs. voice changes
+.venv/bin/python tests/test_text_hygiene.py        # import-time text checks
+.venv/bin/python tests/test_stale_patches.py       # edits invalidated by re-chunking
+.venv/bin/python tests/test_accepted_flag.py       # per-chapter finished state
+.venv/bin/python tests/test_export.py              # m4b packaging and chapter markers
+.venv/bin/python tests/test_entrypoints.py         # every script runs from a fresh clone
+```
+
+Or all of them:
+
+```bash
+for t in tests/test_*.py; do .venv/bin/python "$t" || echo "FAILED $t"; done
 ```
 
 Every case is a real label, route or reproduced failure from this project rather than a synthetic one, so a regression reads as a concrete story instead of an assertion number.
