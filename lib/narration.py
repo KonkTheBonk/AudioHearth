@@ -1115,8 +1115,37 @@ def set_accepted(vault_path: Path, book_name: str, label: str, accepted: bool) -
     return current
 
 
+def unmatched_speakers(lines: list, characters: list, alias_index: dict = None) -> dict:
+    """{raw speaker label: line count} for every label that resolves to no
+    character -- the lines narration will SKIP.
+
+    Split out of resolve_chapter_units because it needs none of the
+    expensive parts: no TTS registry, no voice resolution, just the alias
+    index and some string matching. That matters because chapter_status'
+    fast path (a manifest that already covers every unit) deliberately
+    skips resolution, and used to report `unmatched: {}` for every finished
+    chapter as a result -- so a chapter reading "done / 187 of 187" could be
+    silently missing 27 lines of dialogue with nothing anywhere saying so.
+
+    `alias_index` is accepted so a whole-book loop builds it once rather
+    than once per chapter.
+    """
+    if alias_index is None:
+        alias_index = build_alias_index(characters)
+    counts = {}
+    for line in lines:
+        raw = line.get("speaker")
+        if not raw or raw == character_modeling.NARRATOR_NAME.upper() or raw == "NARRATOR":
+            continue
+        if raw.lower().strip() in FIRST_PERSON_ALIASES:
+            continue  # routed to the Narrator, not skipped
+        if match_speaker(raw, alias_index) is None:
+            counts[raw] = counts.get(raw, 0) + 1
+    return counts
+
+
 def chapter_status(vault_path: Path, book_name: str, label: str, characters: list,
-                   registered_voices: set = None) -> dict:
+                   registered_voices: set = None, alias_index: dict = None) -> dict:
     """Read-only per-chapter status. Never raises -- a chapter that isn't
     chunked yet or is on the older pre-emotion schema is reported as such,
     not an error.
@@ -1140,6 +1169,11 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
 
     manifest_path = _manifest_path(vault_path, book_name, label)
     script_hash = _script_content_hash(lines)
+    # Computed BEFORE the manifest shortcut below, not inside the resolve
+    # path it skips -- a finished chapter is exactly the case where a
+    # silently-dropped speaker is most dangerous, because nothing else on
+    # screen suggests anything is missing.
+    base["unmatched"] = unmatched_speakers(lines, characters, alias_index)
 
     if manifest_path.is_file():
         try:
@@ -1236,8 +1270,9 @@ def book_narration_status(text: str, chapters: list, characters: list, vault_pat
     except tts.TTSError:
         registered_voices = None
 
+    alias_index = build_alias_index(characters)
     return [
-        chapter_status(vault_path, book_name, unit["label"], characters, registered_voices)
+        chapter_status(vault_path, book_name, unit["label"], characters, registered_voices, alias_index)
         for unit in units
     ]
 

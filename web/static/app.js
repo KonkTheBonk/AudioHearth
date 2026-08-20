@@ -1729,7 +1729,9 @@ const JOB_UI = {
         document.getElementById("orphan-speakers-summary").innerHTML = bits.join("");
       }
       state.narrationLoaded = false;
-      await loadNarrationStatus();
+      await loadNarrationStatus();   // redraws the skipped-lines banner
+      state.identityData = null;     // the list is stale once stubs exist
+      refreshIdentityBadge();
     },
   },
 };
@@ -3613,7 +3615,10 @@ async function loadIdentityList() {
     ...data.auto_assigned.map(a => ({ kind: "auto", label: a.name, sub: `auto-assigned ${a.archetype || "?"}`,
                                       samples: a.samples, suggestions: [] })),
   ];
-  count.textContent = `${data.unresolved.length} unmatched / ${data.auto_assigned.length} auto-assigned`;
+  count.textContent = data.unresolved.length
+    ? `\u26a0 ${data.unresolved.length} unmatched / ${data.auto_assigned.length} auto-assigned`
+    : `all speakers resolve / ${data.auto_assigned.length} auto-assigned`;
+  count.className = data.unresolved.length ? "tag tag-warn" : "tag tag-neutral";
   list.innerHTML = "";
   if (!rows.length) {
     list.innerHTML = '<div style="color:var(--color-neutral-700)">Nothing to review -- every speaker resolves to a character.</div>';
@@ -3696,6 +3701,26 @@ document.getElementById("identity-header").addEventListener("click", () => {
   body.classList.toggle("collapsed");
   if (!body.classList.contains("collapsed") && !state.identityData) loadIdentityList();
 });
+
+// The count in the collapsed header used to read "--" until someone opened
+// the section, so the one place that would have said "5 speakers have no
+// voice" only said it after you already suspected something. It costs one
+// ~130ms request, so it loads eagerly instead and turns into a warning tag
+// when there is actually something to see.
+async function refreshIdentityBadge() {
+  const count = document.getElementById("identity-count");
+  if (!count) return;
+  try {
+    const data = await api("/api/characters/unresolved-speakers");
+    const n = data.unresolved.length;
+    count.textContent = n
+      ? `\u26a0 ${n} unmatched / ${data.auto_assigned.length} auto-assigned`
+      : `all speakers resolve / ${data.auto_assigned.length} auto-assigned`;
+    count.className = n ? "tag tag-warn" : "tag tag-neutral";
+  } catch (e) {
+    count.textContent = "--";
+  }
+}
 document.getElementById("identity-refresh-btn").addEventListener("click", loadIdentityList);
 
 // -- Step 5: Recording booth (final chapter narration) ------------------------------------------------------------
@@ -3713,12 +3738,67 @@ async function loadNarrationStatus() {
   renderNarrationStatus();
 }
 
+// A chapter can read "done -- 187/187 chunks" while silently dropping lines:
+// a speaker label that resolves to no character is skipped, and BOTH the
+// numerator and the denominator shrink with it, so the ratio stays perfect.
+// That is exactly how 27 lines of one character went unnoticed. These two
+// renderers exist so the count on screen can never be the whole story.
+
+function skippedLineCount(chapter) {
+  return Object.values(chapter.unmatched || {}).reduce((a, b) => a + b, 0);
+}
+
+function skippedBadge(chapter) {
+  const n = skippedLineCount(chapter);
+  if (!n) return "";
+  const who = Object.keys(chapter.unmatched).join(", ");
+  return `<span class="tag tag-warn" title="No voice resolves for: ${who}. These lines are skipped, not narrated."
+                data-role="skipped">\u26a0 ${n} line(s) skipped</span>`;
+}
+
+function renderSkippedBanner(chapters) {
+  const el = document.getElementById("narration-skipped-banner");
+  if (!el) return;
+  const affected = chapters.filter(c => skippedLineCount(c) > 0);
+  if (!affected.length) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+  const totalLines = affected.reduce((a, c) => a + skippedLineCount(c), 0);
+  const speakers = [...new Set(affected.flatMap(c => Object.keys(c.unmatched || {})))];
+  el.style.display = "block";
+  el.innerHTML = `
+    <div style="font-weight:700">\u26a0 ${totalLines} line(s) will be skipped, not narrated</div>
+    <div style="font-size:13px;color:var(--color-neutral-700);margin-top:4px">
+      ${speakers.length} speaker label(s) resolve to no character:
+      <strong>${speakers.map(s => s.replace(/</g, "&lt;")).join(", ")}</strong>,
+      across ${affected.length} chapter(s): ${affected.map(c => c.label).join(", ")}.
+      These chapters can still report <em>done</em> with a full chunk count \u2014 the skipped lines are
+      missing from both sides of the ratio, so the number looks right either way.
+    </div>
+    <div style="margin-top:var(--space-3);display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-primary" id="skipped-fix-btn" style="padding:6px 14px;font-size:13px">Auto-assign fallback voices</button>
+      <button class="btn btn-secondary" id="skipped-review-btn" data-read-only-ok style="padding:6px 14px;font-size:13px">Review them in Step 2</button>
+    </div>`;
+  el.querySelector("#skipped-fix-btn").addEventListener("click", () => {
+    document.getElementById("orphan-speakers-btn").click();
+  });
+  el.querySelector("#skipped-review-btn").addEventListener("click", () => {
+    showStep(1);
+    const body = document.getElementById("identity-body");
+    if (body && body.classList.contains("collapsed")) document.getElementById("identity-header").click();
+    document.getElementById("identity-header").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
 function renderNarrationStatus() {
   const listEl = document.getElementById("narration-list");
   const player = document.getElementById("narration-player");
   listEl.innerHTML = "";
 
   const chapters = state.narrationChapters || [];
+  renderSkippedBanner(chapters);
   const generateAllBtn = document.getElementById("narration-generate-all-btn");
   const anyReady = chapters.some(c => c.status !== "not_chunked" && c.status !== "needs_rechunk" && c.status !== "done");
   generateAllBtn.disabled = chapters.length === 0 || !anyReady;
@@ -3737,6 +3817,7 @@ function renderNarrationStatus() {
       <div style="font-weight:700;flex:1">Chapter ${chapter.label}</div>
       <span class="tag ${chapter.accepted ? "tag-accent-2" : (NARRATION_STATUS_TAG[chapter.status] || "tag-neutral")}" data-role="status">${chapter.accepted && chapter.status === "partial" ? "accepted" : chapter.status}</span>
       <span style="font-size:12px;color:var(--color-neutral-700)" data-role="chunks">${chapter.done_chunks}/${chapter.total_chunks} chunk(s)</span>
+      ${skippedBadge(chapter)}
     `;
 
     // tts_unreachable is a server-down report, not a chapter problem -- it
@@ -4264,6 +4345,7 @@ document.getElementById("chunk-btn").addEventListener("click", async () => {
     await checkResumable(cfg.book_name);
     await reattachActiveJobs(cfg.book_name);
     await loadHygiene();
+    refreshIdentityBadge();
   }
   showStep(0);
   pollStatus();
