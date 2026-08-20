@@ -984,6 +984,31 @@ def _script_content_hash(lines: list) -> str:
     return hashlib.sha256(json.dumps(stripped, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+# {(vault, book, label): [line indices]} for accepted rewrite entries that
+# could not be applied on the last read. Populated by _read_script, which is
+# the only place patches are flattened, and read by stale_patch_entries().
+# A cache rather than a return value because _read_script has many callers
+# and none of them should have to care -- but exactly one of them, the status
+# path, must be able to ask.
+_STALE_PATCHES: dict = {}
+
+
+def stale_patch_entries(vault_path: Path, book_name: str, label: str) -> list:
+    """Accepted rewrite entries this chapter can no longer apply.
+
+    Non-empty means the chapter is narrating its ORIGINAL text where an
+    accepted rewrite was supposed to apply -- usually because it was
+    re-chunked, or the chunk window changed, after the pass was accepted.
+    Reads the script first so the answer reflects the script as it is now,
+    not whenever it was last read.
+    """
+    try:
+        _read_script(vault_path, book_name, label)
+    except ChapterNotReadyError:
+        return []
+    return _STALE_PATCHES.get((str(vault_path), book_name, label), [])
+
+
 def _read_script(vault_path: Path, book_name: str, label: str) -> list:
     """Reads and validates one chapter's script JSON. Raises
     ChapterNotReadyError (not FileNotFoundError/KeyError) for either "not
@@ -1020,7 +1045,17 @@ def _read_script(vault_path: Path, book_name: str, label: str) -> list:
     # fully rendered while its manifest described something else.
     patch = script_enhancement.read_patch(vault_path, book_name, "accepted", label)
     if patch:
-        lines, _stale = script_enhancement.flatten(lines, patch)
+        lines, stale = script_enhancement.flatten(lines, patch)
+        # flatten() correctly refuses to apply an entry whose line no longer
+        # hashes to what it was computed against -- but this is the ONE place
+        # every consumer reads a script through, and discarding `stale` here
+        # made that refusal invisible. The chapter then narrates the PRISTINE
+        # text: it renders without error, reports done, and is only wrong to
+        # the ear. Recorded so chapter_status and the QC pass can surface it.
+        if stale:
+            _STALE_PATCHES[(str(vault_path), book_name, label)] = sorted(stale)
+        else:
+            _STALE_PATCHES.pop((str(vault_path), book_name, label), None)
     return lines
 
 
@@ -1296,7 +1331,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     multiplied rather than shared the cost.
     """
     base = {"label": label, "total_chunks": 0, "done_chunks": 0, "failed_chunks": [],
-            "unmatched": {}, "blocked": {}, "has_audio": _chapter_wav_path(vault_path, book_name, label).is_file(),
+            "unmatched": {}, "blocked": {}, "stale_patch": [], "has_audio": _chapter_wav_path(vault_path, book_name, label).is_file(),
             "accepted": label in read_accepted(vault_path, book_name)}
     try:
         lines = _read_script(vault_path, book_name, label)
@@ -1311,6 +1346,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     # silently-dropped speaker is most dangerous, because nothing else on
     # screen suggests anything is missing.
     base["unmatched"] = unmatched_speakers(lines, characters, alias_index)
+    base["stale_patch"] = _STALE_PATCHES.get((str(vault_path), book_name, label), [])
 
     if manifest_path.is_file():
         try:

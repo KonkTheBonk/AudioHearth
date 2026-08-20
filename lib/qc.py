@@ -76,6 +76,28 @@ def _check_skipped_lines(status: dict) -> dict | None:
 # changed chunk window is a documented, deliberate trade (see narration.py's
 # MIN_CHUNK_CHARS note), not a defect -- but it is invisible everywhere else,
 # because the chapter still legitimately reports "done".
+def _check_stale_patch(status: dict) -> dict | None:
+    """Accepted rewrite entries the chapter can no longer apply.
+
+    script_enhancement.flatten() refuses to apply an entry whose line no
+    longer hashes to what it was computed against -- correct, because
+    applying by index alone would rewrite the WRONG line. But the refusal
+    was silent: the chapter falls back to its pristine text, renders without
+    error, and reports done. "Feck" comes back and nothing says so.
+
+    Reported rather than blocking: the pristine text is still valid audio,
+    just not what was asked for, and re-rendering will not fix it. The fix
+    is to re-run the rewrite pass against the current script.
+    """
+    stale = status.get("stale_patch") or []
+    if not stale:
+        return None
+    return {"detail": f"{len(stale)} accepted rewrite edit(s) no longer apply -- this chapter is "
+                      f"narrating its original text where the pass was meant to change it. Re-run the "
+                      f"rewrite pass; re-rendering will not fix it.",
+            "count": len(stale), "indices": stale[:20]}
+
+
 GATE_CHECKS = [
     {"id": "not_rendered", "label": "Not rendered", "severity": "warn", "blocks_audio_checks": True, "run": _check_not_rendered},
     {"id": "incomplete", "label": "Incomplete render", "severity": "warn", "blocks_audio_checks": True, "run": _check_incomplete},
@@ -83,6 +105,8 @@ GATE_CHECKS = [
     # Deliberately does NOT block: the audio that exists is still worth
     # inspecting, and the missing lines are a script-side problem.
     {"id": "skipped_lines", "label": "Skipped lines", "severity": "warn", "blocks_audio_checks": False, "run": _check_skipped_lines},
+    {"id": "stale_patch", "label": "Rewrite edits no longer applied", "severity": "warn",
+     "blocks_audio_checks": False, "run": _check_stale_patch},
 ]
 
 
@@ -176,7 +200,13 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
 
     needs_render = [r["label"] for r in results if any(p["check"] in
                     {"not_rendered", "incomplete", "failed_chunks"} for p in r["problems"])]
-    report(f"{len(needs_render)} chapter(s) need re-rendering; inspecting {len(inspectable)} finished chapter(s).")
+    # `inspectable` is built AFTER the `if is_finished: continue` guard above,
+    # so its contents are precisely the chapters NOT marked finished. Calling
+    # them "finished" said the opposite of what the code does, four lines
+    # below the comment explaining the exclusion.
+    skipped_finished = sum(1 for r in results if r["finished"])
+    report(f"{len(needs_render)} chapter(s) need re-rendering; inspecting {len(inspectable)} rendered chapter(s)"
+           + (f" ({skipped_finished} marked finished, skipped)" if skipped_finished else "") + ".")
 
     registered = None
     try:
