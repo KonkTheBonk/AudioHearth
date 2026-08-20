@@ -429,8 +429,16 @@
 
       <div style="margin-top:var(--space-5);display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
         <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="narration-generate-all-btn">🎙 Generate all chapters</button>
+        <button class="btn btn-secondary" id="qc-pass-btn" data-read-only-ok
+                title="Run every quality check across every chapter at once: which chapters still need rendering, which have failed or skipped lines, and a doubled-clip scan of the finished ones. Reports only -- nothing is regenerated.">🔍 QC pass</button>
+        <button class="btn btn-secondary" id="qc-pass-cancel-btn" style="display:none">Cancel</button>
         <button class="btn btn-secondary" id="narration-cancel-btn" style="display:none">Cancel</button>
       </div>
+      <div id="qc-pass-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="qc-pass-progress" value="0" max="100"></progress>
+      </div>
+      <div id="qc-pass-summary"></div>
+      <div id="qc-pass-report" style="margin-top:var(--space-3)"></div>
       <div id="narration-progress-wrap" style="display:none;margin-top:var(--space-3)">
         <progress class="ab-progress" id="narration-progress" value="0" max="100"></progress>
       </div>

@@ -1713,6 +1713,16 @@ const JOB_UI = {
     cancel: "chunk-cancel-btn",
     onDone: () => {},
   },
+  qc_pass: {
+    button: "qc-pass-btn",
+    progressWrap: "qc-pass-progress-wrap",
+    progress: "qc-pass-progress",
+    summary: "qc-pass-summary",
+    cancel: "qc-pass-cancel-btn",
+    onDone: async (payload) => {
+      if (payload.status !== "failed" && payload.result) renderQcReport(payload.result);
+    },
+  },
   orphan_speakers: {
     button: "orphan-speakers-btn",
     progressWrap: "orphan-speakers-progress-wrap",
@@ -3791,6 +3801,65 @@ function renderSkippedBanner(chapters) {
     document.getElementById("identity-header").scrollIntoView({ behavior: "smooth", block: "center" });
   });
 }
+
+// Groups findings by CHECK rather than by chapter: "11 chapters have failed
+// chunks" is the actionable shape, where 61 per-chapter lines is a list to
+// scroll past. Both registries come from the server (/api/narration/qc-checks
+// and the report itself), so a check added in lib/qc.py shows up here with no
+// frontend change.
+function renderQcReport(result) {
+  const el = document.getElementById("qc-pass-report");
+  if (!el) return;
+  const { summary, chapters } = result;
+  const flagged = chapters.filter(c => c.problems.length);
+  const worst = p => (p.severity === "info" ? "tag-neutral" : "tag-warn");
+
+  if (!flagged.length) {
+    el.innerHTML = `<div class="ab-summary">\u2705 All ${summary.chapters} chapter(s) clean
+      (${summary.audio_checked} inspected for doubled clips).</div>`;
+    return;
+  }
+
+  const byCheck = new Map();
+  for (const ch of flagged) {
+    for (const p of ch.problems) {
+      if (!byCheck.has(p.check)) byCheck.set(p.check, { label: p.label, rows: [] });
+      byCheck.get(p.check).rows.push({ label: ch.label, detail: p.detail, severity: p.severity });
+    }
+  }
+
+  const sections = [...byCheck.entries()].map(([id, { label, rows }]) => `
+    <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default;margin-top:var(--space-3)">
+      <div style="font-weight:700">${label}
+        <span class="tag ${rows[0].severity === "info" ? "tag-neutral" : "tag-warn"}">${rows.length} chapter(s)</span>
+        ${rows[0].severity === "info" ? '<span style="font-size:12px;color:var(--color-neutral-700);font-weight:400">&nbsp;note, not a fault</span>' : ""}
+      </div>
+      <div style="margin-top:6px;font-size:13px;color:var(--color-neutral-700);display:flex;flex-direction:column;gap:3px">
+        ${rows.map(r => `<div><strong>${r.label}</strong> &mdash; ${r.detail}</div>`).join("")}
+      </div>
+    </div>`).join("");
+
+  el.innerHTML = `
+    <div class="ab-summary">
+      ${summary.clean} of ${summary.chapters} chapter(s) clean.
+      ${summary.flagged} with problems${summary.informational ? `, ${summary.informational} with notes only` : ""}.
+      ${summary.audio_checked} inspected for doubled clips${
+        summary.needs_render.length ? `, ${summary.needs_render.length} skipped because they still need rendering` : ""}.
+    </div>${sections}`;
+}
+
+document.getElementById("qc-pass-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("qc-pass-btn");
+  document.getElementById("qc-pass-report").innerHTML = "";
+  btn.disabled = true;
+  try {
+    const { job_id } = await api("/api/narration/qc-pass", { method: "POST" });
+    attachJob("qc_pass", job_id);
+  } catch (e) {
+    document.getElementById("qc-pass-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
 
 function renderNarrationStatus() {
   const listEl = document.getElementById("narration-list");

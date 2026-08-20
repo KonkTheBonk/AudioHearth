@@ -41,6 +41,7 @@ import generic_pool
 import jobs
 import llm
 import narration
+import qc
 import resource_monitor
 import scene_chunking
 import script_enhancement
@@ -2059,14 +2060,15 @@ def narration_doubled(label: str):
         raise HTTPException(502, str(e))
 
     units = narration.resolve_chapter_units(book, label, lines, characters, registered)["units"]
-    raw_dir = narration._local_output_dir(book, label) / "raw"
+    # Resolved by content hash, not by position: clip files are named for the
+    # index a unit had when it was rendered, and any change to the unit list
+    # renumbers everything after it. Pairing a clip with the wrong text made
+    # normal clips read as doubled -- see narration.rendered_clip_paths.
+    clips = narration.rendered_clip_paths(vault, book, label, units)
 
-    def clip_path_for(index: int):
-        candidate = (raw_dir / f"{index:04d}.wav").resolve()
-        return candidate if candidate.is_relative_to(raw_dir.resolve()) else None
-
-    flagged = audio_qc.find_doubled(units, clip_path_for)
-    checked = sum(1 for u in units if len(u["text"]) <= audio_qc.MAX_CHARS_CHECKED)
+    flagged = audio_qc.find_doubled(units, clips.get)
+    checked = sum(1 for u in units
+                  if len(u["text"]) <= audio_qc.MAX_CHARS_CHECKED and u["index"] in clips)
     return {"label": label, "checked": checked, "total_units": len(units), "flagged": flagged}
 
 
@@ -2136,6 +2138,42 @@ def generate_all_narration_endpoint():
 
     job_id = _start_job(run, name, kind="narration_batch")
     return {"job_id": job_id}
+
+
+@app.post("/api/narration/qc-pass")
+def narration_qc_pass():
+    """Run every quality check over every chapter in one background job.
+
+    Exists because the per-chapter "Check doubled" button is one click and
+    one reading of the result per chapter -- 61 of each for this book. The
+    pass also skips audio inspection on chapters that still need rendering,
+    which the per-chapter button cannot know to do.
+
+    Report only, so it is exempt from the read-only gate: it decodes
+    rendered clips and writes nothing. Still a POST because it is a job.
+    """
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault = config.vault_path()
+
+    def run(progress_callback, cancel_event):
+        return qc.run_pass(vault, name, text, detected, characters,
+                           progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="qc_pass")
+    return {"job_id": job_id}
+
+
+@app.get("/api/narration/qc-checks")
+def narration_qc_checks():
+    """What the QC pass runs. Lets the UI describe the pass without keeping
+    its own copy of the list."""
+    return {"checks": qc.describe()}
 
 
 @app.get("/api/characters/unresolved-speakers")

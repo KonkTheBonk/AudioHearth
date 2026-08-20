@@ -121,6 +121,10 @@ MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 READ_ONLY_ALLOWED_POSTS = frozenset({
     "/api/voices/neutral/similarity",
     "/api/emotion-pack/check-consistency",
+    # Decodes already-rendered clips and returns a report. Writes nothing,
+    # generates nothing, and calls no model server except one read of the
+    # TTS voice registry.
+    "/api/narration/qc-pass",
 })
 
 READ_ONLY_MESSAGE = (

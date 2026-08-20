@@ -1,0 +1,217 @@
+"""Whole-book quality-control pass over rendered narration.
+
+The per-chapter "Check doubled" button answers one question about one
+chapter, which means answering it for a 61-chapter book is 61 clicks and 61
+readings of the result. This runs every check across every chapter in one
+sequence and reports once.
+
+Two phases, in this order for a reason:
+
+  1. A cheap status sweep classifies each chapter. A chapter that still
+     needs rendering is EXCLUDED from phase 2 -- inspecting audio that is
+     about to be replaced wastes the expensive half of the pass and fills
+     the report with findings that will not survive the re-render.
+  2. The expensive audio checks run over the chapters that are actually
+     finished, in sequence.
+
+Adding a check later is meant to be a one-entry change: append to
+GATE_CHECKS (cheap, decides whether a chapter is worth inspecting) or to
+AUDIO_CHECKS (expensive, runs per finished chapter). Nothing else needs to
+know the check exists -- the runner, the progress reporting, the API shape
+and the UI all iterate the registries.
+
+Report only. Nothing here regenerates, deletes or rewrites anything; the
+doubling rule in particular is validated against a small number of
+confirmed positives, so acting on it automatically would pay for false
+positives invisibly.
+"""
+import audio_qc
+import narration
+
+
+# -- phase 1: cheap checks, straight off chapter_status ----------------------
+
+def _check_not_rendered(status: dict) -> dict | None:
+    if status["status"] in ("done", "partial"):
+        return None
+    labels = {
+        "not_chunked": "no script yet -- run scene chunking",
+        "needs_rechunk": "script is on the older schema -- re-chunk it",
+        "tts_unreachable": "TTS server unreachable, so this chapter could not be assessed",
+        "pending": "nothing rendered yet",
+    }
+    return {"detail": labels.get(status["status"], status["status"])}
+
+
+def _check_incomplete(status: dict) -> dict | None:
+    done, total = status.get("done_chunks", 0), status.get("total_chunks", 0)
+    if total and done < total:
+        return {"detail": f"{total - done} of {total} chunk(s) not rendered", "count": total - done}
+    return None
+
+
+def _check_failed_chunks(status: dict) -> dict | None:
+    failed = status.get("failed_chunks") or []
+    if not failed:
+        return None
+    return {"detail": f"{len(failed)} chunk(s) failed to render", "count": len(failed),
+            "indices": [f["index"] for f in failed[:20]]}
+
+
+def _check_skipped_lines(status: dict) -> dict | None:
+    """Lines whose speaker resolves to no character. These are dropped
+    silently and do NOT show up in the chunk ratio -- both sides of it
+    shrink together -- so a chapter can look complete while missing
+    dialogue. Reported as a problem even on an otherwise-finished chapter."""
+    unmatched = status.get("unmatched") or {}
+    if not unmatched:
+        return None
+    total = sum(unmatched.values())
+    return {"detail": f"{total} line(s) skipped -- no voice for {', '.join(sorted(unmatched))}",
+            "count": total, "speakers": sorted(unmatched)}
+
+
+# `severity` separates "something is wrong" from "worth knowing before you
+# press a button". The stale-clip count is the latter: re-synthesis under a
+# changed chunk window is a documented, deliberate trade (see narration.py's
+# MIN_CHUNK_CHARS note), not a defect -- but it is invisible everywhere else,
+# because the chapter still legitimately reports "done".
+GATE_CHECKS = [
+    {"id": "not_rendered", "label": "Not rendered", "severity": "warn", "blocks_audio_checks": True, "run": _check_not_rendered},
+    {"id": "incomplete", "label": "Incomplete render", "severity": "warn", "blocks_audio_checks": True, "run": _check_incomplete},
+    {"id": "failed_chunks", "label": "Failed chunks", "severity": "warn", "blocks_audio_checks": True, "run": _check_failed_chunks},
+    # Deliberately does NOT block: the audio that exists is still worth
+    # inspecting, and the missing lines are a script-side problem.
+    {"id": "skipped_lines", "label": "Skipped lines", "severity": "warn", "blocks_audio_checks": False, "run": _check_skipped_lines},
+]
+
+
+# -- phase 2: expensive checks, one finished chapter at a time ---------------
+
+def _check_doubled(ctx: dict) -> dict | None:
+    """Clips that say their text twice. The runaway length cap cannot catch
+    these: doubling a short clip still leaves it under its ceiling."""
+    flagged = audio_qc.find_doubled(ctx["units"], ctx["clip_path_for"])
+    if not flagged:
+        return None
+    return {
+        "detail": f"{len(flagged)} clip(s) appear to say their text twice",
+        "count": len(flagged),
+        "items": [{"index": f["index"], "text": f["text"]} for f in flagged[:20]],
+    }
+
+
+def _check_stale_clips(ctx: dict) -> dict | None:
+    """Units whose CURRENT text/voice/seed has no rendered clip.
+
+    This is the honest "would re-rendering do anything?" answer, and it is
+    not the same as the chapter's status. chapter_status has a fast path
+    that trusts a manifest covering its own recorded total, so a chapter
+    whose script or cast has since changed still reports "done, 320/320"
+    while a re-render would in fact regenerate part of it. Measured on this
+    book: 61 chapters all reading done, with ~1,560 units across them having
+    no clip for their current text.
+    """
+    missing = len(ctx["units"]) - ctx["clips_resolved"]
+    if missing <= 0:
+        return None
+    return {"detail": f"{missing} of {len(ctx['units'])} chunk(s) would be re-synthesized if this "
+                      f"chapter is regenerated -- their current text has no matching clip, usually "
+                      f"because the chapter was rendered under a different chunk window "
+                      f"(AUDIOBOOK_MIN_CHUNK_CHARS)",
+            "count": missing}
+
+
+AUDIO_CHECKS = [
+    {"id": "stale_clips", "label": "Would be re-synthesized", "severity": "info", "run": _check_stale_clips},
+    {"id": "doubled_clips", "label": "Doubled clips", "severity": "warn", "run": _check_doubled},
+]
+
+
+def describe() -> list:
+    """What this pass runs, for the UI to explain itself without hardcoding."""
+    return [{"id": c["id"], "label": c["label"], "severity": c["severity"], "phase": phase}
+            for phase, checks in (("status", GATE_CHECKS), ("audio", AUDIO_CHECKS))
+            for c in checks]
+
+
+def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: list, *,
+             progress_callback=None, cancel_event=None) -> dict:
+    """Run every check over every chapter. Returns one report.
+
+    Sequential on purpose: the audio checks are numpy over local files with
+    no network involved, and running them one chapter at a time keeps the
+    progress meaningful and cancellation immediate.
+    """
+    def report(message, **extra):
+        if progress_callback:
+            progress_callback({"message": message, **extra})
+
+    statuses = narration.book_narration_status(text, chapters, characters, vault_path, book_name)
+    report(f"Checking {len(statuses)} chapter(s)...", current=0, total=len(statuses))
+
+    results, inspectable = [], []
+    for status in statuses:
+        problems, blocked = [], False
+        for check in GATE_CHECKS:
+            found = check["run"](status)
+            if found:
+                problems.append({"check": check["id"], "label": check["label"],
+                                 "severity": check["severity"], **found})
+                blocked = blocked or check["blocks_audio_checks"]
+        entry = {"label": status["label"], "status": status["status"],
+                 "done_chunks": status.get("done_chunks", 0), "total_chunks": status.get("total_chunks", 0),
+                 "problems": problems, "checked_audio": False, "clips_resolved": 0}
+        results.append(entry)
+        if not blocked and status["status"] in ("done", "partial") and status.get("done_chunks"):
+            inspectable.append(entry)
+
+    needs_render = [r["label"] for r in results if any(p["check"] in
+                    {"not_rendered", "incomplete", "failed_chunks"} for p in r["problems"])]
+    report(f"{len(needs_render)} chapter(s) need re-rendering; inspecting {len(inspectable)} finished chapter(s).")
+
+    registered = None
+    try:
+        registered = narration._registered_voices()
+    except Exception as e:
+        report(f"TTS registry unreachable ({e}) -- audio checks skipped.")
+        inspectable = []
+
+    for i, entry in enumerate(inspectable, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            report("QC pass cancelled.")
+            break
+        label = entry["label"]
+        report(f"[{i}/{len(inspectable)}] {label}", current=i, total=len(inspectable))
+        try:
+            lines = narration._read_script(vault_path, book_name, label)
+        except narration.ChapterNotReadyError:
+            continue
+        units = narration.resolve_chapter_units(book_name, label, lines, characters, registered)["units"]
+        # By content hash, never by index -- see narration.rendered_clip_paths.
+        clips = narration.rendered_clip_paths(vault_path, book_name, label, units)
+        entry["clips_resolved"] = len(clips)
+        ctx = {"label": label, "units": units, "clip_path_for": clips.get,
+               "clips_resolved": len(clips)}
+        for check in AUDIO_CHECKS:
+            found = check["run"](ctx)
+            if found:
+                entry["problems"].append({"check": check["id"], "label": check["label"],
+                                          "severity": check["severity"], **found})
+        entry["checked_audio"] = True
+
+    flagged = [r for r in results if any(p["severity"] == "warn" for p in r["problems"])]
+    informational = [r for r in results if r["problems"] and r not in flagged]
+    summary = {
+        "chapters": len(results),
+        "audio_checked": sum(1 for r in results if r["checked_audio"]),
+        "needs_render": needs_render,
+        "clean": len(results) - len(flagged) - len(informational),
+        "flagged": len(flagged),
+        "informational": len(informational),
+        "by_check": {c["id"]: sum(1 for r in results for p in r["problems"] if p["check"] == c["id"])
+                     for c in GATE_CHECKS + AUDIO_CHECKS},
+    }
+    report(f"QC pass done: {summary['clean']} clean, {summary['flagged']} with problems, "
+           f"{summary['informational']} with notes only.")
+    return {"summary": summary, "chapters": results, "checks": describe()}

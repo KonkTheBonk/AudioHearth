@@ -1115,6 +1115,53 @@ def set_accepted(vault_path: Path, book_name: str, label: str, accepted: bool) -
     return current
 
 
+def rendered_clip_paths(vault_path: Path, book_name: str, label: str, units: list) -> dict:
+    """{unit index: Path of its rendered clip} -- resolved by CONTENT HASH
+    through the manifest, never by position.
+
+    Clips on disk are named by the index a unit had WHEN IT WAS RENDERED.
+    Any change that shifts the unit list (an edited line, a speaker that
+    starts or stops resolving, different chunk merging) renumbers every unit
+    after it, so `raw/0078.wav` stops being unit 78's audio while remaining a
+    perfectly valid clip for some other line. Generation already knows this
+    and reuses by hash; anything else reading these clips has to do the same.
+
+    Getting this wrong is not a subtle error. The doubled-clip check compares
+    a clip's duration against the text it is supposed to be saying: pair them
+    wrongly and a normal 9.4s clip measured against an 18-character line
+    reads as 6.4x too long, i.e. "doubled". Measured on this book, index
+    lookup produced 90 flagged clips across 24 chapters and every one sampled
+    was a mispairing -- the correctly-resolved clips were all normal length.
+
+    Units with no matching entry are simply absent from the result: that
+    means "not rendered for this exact text", which is a pending render, not
+    a defect.
+    """
+    manifest_path = _manifest_path(vault_path, book_name, label)
+    if not manifest_path.is_file():
+        return {}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    by_hash = {}
+    for entry in manifest.get("chunks", []):
+        if entry.get("status") == "done" and entry.get("hash"):
+            by_hash.setdefault(entry["hash"], entry["index"])
+
+    raw_dir = _local_output_dir(book_name, label) / "raw"
+    root = raw_dir.resolve()
+    paths = {}
+    for unit in units:
+        source = by_hash.get(_hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"]))
+        if source is None:
+            continue
+        candidate = (raw_dir / f"{source:04d}.wav").resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            paths[unit["index"]] = candidate
+    return paths
+
+
 def unmatched_speakers(lines: list, characters: list, alias_index: dict = None) -> dict:
     """{raw speaker label: line count} for every label that resolves to no
     character -- the lines narration will SKIP.
