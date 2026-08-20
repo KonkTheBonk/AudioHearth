@@ -76,6 +76,15 @@ def normalize_batch(input_paths: list, output_dir: Path) -> list:
     for input_path in input_paths:
         input_path = Path(input_path)
         output_path = output_dir / input_path.name
+        # Skip a clip already normalized from this exact source. Each one
+        # costs two ffmpeg calls (measure, then apply), so re-assembling a
+        # 190-clip chapter to change its PACING would otherwise re-run ~380
+        # subprocesses to reproduce files that already exist byte-for-byte.
+        # Keyed on mtime rather than existence, so a regenerated clip is
+        # still re-normalized.
+        if output_path.is_file() and output_path.stat().st_mtime >= input_path.stat().st_mtime:
+            outputs.append(output_path)
+            continue
         normalize_loudness(input_path, output_path)
         outputs.append(output_path)
     return outputs

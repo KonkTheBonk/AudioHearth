@@ -475,6 +475,17 @@
         packages; it never re-renders anything.
       </div>
 
+      <div style="margin-top:var(--space-5);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-secondary" id="pacing-advanced-btn" data-read-only-ok>Advanced -- pacing &amp; pauses</button>
+        <button class="btn btn-secondary" id="reassemble-btn">Re-assemble chapters</button>
+        <button class="btn btn-secondary" id="reassemble-cancel-btn" style="display:none">Cancel</button>
+        <span id="pacing-summary" style="font-size:12px;color:var(--color-neutral-700)"></span>
+      </div>
+      <div id="reassemble-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="reassemble-progress" value="0" max="100"></progress>
+      </div>
+      <div id="reassemble-summary"></div>
+
       <div style="margin-top:var(--space-4);display:flex;gap:var(--space-4);flex-wrap:wrap;align-items:flex-end">
         <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
           export folder

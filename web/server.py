@@ -42,6 +42,7 @@ import generic_pool
 import jobs
 import llm
 import narration
+import pacing
 import qc
 import resource_monitor
 import scene_chunking
@@ -539,6 +540,72 @@ def list_prompts():
     return {"prompts": out, "editable": False,
             "note": "Read-only: these are loaded into module constants at import time, so an "
                     "edit wouldn't take effect until the server restarts."}
+
+
+# -- pacing (Step 6) -----------------------------------------------------------
+
+
+@app.get("/api/pacing")
+def get_pacing(name: str = None):
+    """This book's pacing settings, plus the defaults for a reset."""
+    name = name or config.book_name()
+    return {"book_name": name, "settings": pacing.load_settings(config.vault_path(), name),
+            "defaults": pacing.DEFAULTS}
+
+
+class PacingUpdate(BaseModel):
+    settings: dict
+
+
+@app.patch("/api/pacing")
+def update_pacing(req: PacingUpdate):
+    """Edit the pause rules. Values are clamped rather than rejected: these
+    are millisecond durations a user is dragging around, and a typo should
+    land on a sane number, not a 500."""
+    name = config.book_name()
+    cleaned = {}
+    for key, value in (req.settings or {}).items():
+        if key not in pacing.DEFAULTS:
+            continue
+        if key == "enabled":
+            cleaned[key] = bool(value)
+        elif key == "silence_floor":
+            cleaned[key] = min(0.5, max(0.001, float(value)))
+        else:
+            cleaned[key] = int(min(5000, max(0, float(value))))
+    return {"settings": pacing.save_settings(config.vault_path(), name, cleaned)}
+
+
+class ReassembleRequest(BaseModel):
+    labels: list[str] = None
+    skip_finished: bool = True
+
+
+@app.post("/api/narration/reassemble")
+def reassemble_endpoint(req: ReassembleRequest):
+    """Re-splice finished chapters from their existing clips.
+
+    Adopting a pacing change must not mean re-synthesizing anything: this
+    reads rendered clips and rebuilds each chapter wav, no TTS and no LLM.
+    Measured at ~1s per 17-minute chapter, because normalization is cached.
+    """
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    chapters = _read_chapters(name)
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault = config.vault_path()
+    labels = req.labels or [u["label"] for u in character_modeling.merge_short_chapters(chapters, text=text)]
+
+    def run(progress_callback, cancel_event):
+        return narration.reassemble_chapters(
+            vault, name, characters, labels, skip_finished=req.skip_finished,
+            progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="reassemble")
+    return {"job_id": job_id, "chapters": len(labels)}
 
 
 # -- export (Step 6) -----------------------------------------------------------

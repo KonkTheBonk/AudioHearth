@@ -25,7 +25,7 @@ function showStep(i) {
   if (i === 2 && !state.archetypePoolLoaded) loadArchetypePool();
   if (i === 3 && !state.emotionPackLoaded) loadEmotionPackStatus();
   if (i === 4 && !state.narrationLoaded) loadNarrationStatus();
-  if (i === 5 && !state.exportLoaded) loadExportStatus();
+  if (i === 5 && !state.exportLoaded) { loadExportStatus(); refreshPacingSummary(); }
 }
 document.querySelectorAll(".ab-step-btn").forEach(btn => {
   btn.addEventListener("click", () => showStep(Number(btn.dataset.step)));
@@ -218,6 +218,121 @@ async function showPromptsModal() {
 }
 
 document.getElementById("advanced-prompts-btn").addEventListener("click", showPromptsModal);
+
+// -- pacing (Step 6) ---------------------------------------------------------
+// Every value here is a millisecond duration judged by ear, not a measured
+// optimum, and how much air a book wants is a property of its prose -- so the
+// whole rule set is exposed rather than baked in.
+
+const PACING_FIELDS = [
+  ["gap_paragraph_ms", "Paragraph break", "A new paragraph in the source text"],
+  ["gap_narrator_switch_ms", "Narrator handoff", "Character to narrator, or back"],
+  ["gap_speaker_change_ms", "Speaker change", "A different character takes over"],
+  ["gap_same_speaker_ms", "Same speaker", "Same voice continuing"],
+  ["gap_trailing_off_ms", "Trailing off", "Previous line ended in an ellipsis"],
+  ["gap_interrupted_ms", "Interrupted", "Previous line was cut off mid-word (em dash)"],
+  ["trim_lead_ms", "Trim: lead-in kept", "Silence left before speech starts"],
+  ["trim_tail_ms", "Trim: tail kept", "Silence left after speech ends"],
+  ["fade_ms", "Fade ramp", "Declick at each trimmed edge; not a crossfade"],
+];
+
+async function refreshPacingSummary() {
+  const el = document.getElementById("pacing-summary");
+  if (!el) return;
+  try {
+    const { settings } = await api("/api/pacing");
+    el.textContent = settings.enabled
+      ? `pacing on \u2014 paragraph ${settings.gap_paragraph_ms}ms, speaker ${settings.gap_speaker_change_ms}ms, trim ${settings.trim_lead_ms}/${settings.trim_tail_ms}ms`
+      : "pacing off \u2014 chapters assemble as a plain butt-splice";
+  } catch (e) { el.textContent = ""; }
+}
+
+async function showPacingModal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener("click", e => { if (e.target === backdrop) backdrop.remove(); });
+
+  let data;
+  try { data = await api("/api/pacing"); }
+  catch (e) {
+    modal.innerHTML = `<div class="ab-modal-title">Pacing</div><div class="ab-modal-sub">Couldn't load: ${e.message}</div>`;
+    return;
+  }
+  const s = data.settings;
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">Pacing &amp; pauses</div>
+    <div class="ab-modal-sub">
+      Chapter audio is assembled by trimming the silence the TTS left on each clip and inserting a deliberate gap,
+      chosen by what changed between the two lines. Values are milliseconds. Changing them affects the next
+      assembly &mdash; use "Re-assemble chapters" to apply them to audio that already exists, which re-splices
+      without re-rendering anything.
+    </div>
+    <div class="ab-char-card" style="background:var(--color-neutral-100);cursor:default">
+      <div>
+        <div style="font-weight:700">Apply pacing</div>
+        <div style="font-size:13px;color:var(--color-neutral-700)">Off assembles exactly as before: a plain butt-splice, no trimming and no inserted gaps</div>
+      </div>
+      <button class="ab-toggle${s.enabled ? " on" : ""}" id="pacing-enabled" data-read-only-ok><span class="ab-toggle-knob"></span></button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-top:var(--space-3)">
+      ${PACING_FIELDS.map(([key, label, help]) => `
+        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+          <span style="font-weight:600;color:var(--color-text)">${label}</span>
+          <input class="input" type="number" min="0" max="5000" step="10" data-pacing="${key}" value="${s[key]}">
+          <span>${help}</span>
+        </label>`).join("")}
+    </div>
+    <div id="pacing-error" style="font-size:13px;color:var(--color-accent-700)"></div>
+    <div class="ab-modal-actions">
+      <button class="btn btn-secondary" id="pacing-reset">Reset to defaults</button>
+      <button class="btn btn-secondary" id="pacing-close" data-read-only-ok>Close</button>
+      <button class="btn btn-primary" id="pacing-save">Save</button>
+    </div>`;
+
+  modal.querySelector("#pacing-close").addEventListener("click", () => backdrop.remove());
+  const toggle = modal.querySelector("#pacing-enabled");
+  toggle.addEventListener("click", () => toggle.classList.toggle("on"));
+  modal.querySelector("#pacing-reset").addEventListener("click", () => {
+    for (const input of modal.querySelectorAll("[data-pacing]")) input.value = data.defaults[input.dataset.pacing];
+    toggle.classList.toggle("on", !!data.defaults.enabled);
+  });
+  modal.querySelector("#pacing-save").addEventListener("click", async () => {
+    const settings = { enabled: toggle.classList.contains("on") };
+    for (const input of modal.querySelectorAll("[data-pacing]")) settings[input.dataset.pacing] = Number(input.value);
+    try {
+      await api("/api/pacing", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings }),
+      });
+    } catch (e) {
+      modal.querySelector("#pacing-error").textContent = e.message;
+      return;
+    }
+    backdrop.remove();
+    refreshPacingSummary();
+    consoleLog("Pacing settings saved. Re-assemble chapters to apply them to existing audio.");
+  });
+}
+
+document.getElementById("pacing-advanced-btn").addEventListener("click", showPacingModal);
+document.getElementById("reassemble-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("reassemble-btn");
+  btn.disabled = true;
+  try {
+    const { job_id } = await api("/api/narration/reassemble", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
+    });
+    attachJob("reassemble", job_id);
+  } catch (e) {
+    document.getElementById("reassemble-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
 
 // -- export (Step 6) ---------------------------------------------------------
 
@@ -1847,6 +1962,26 @@ const JOB_UI = {
     summary: "chunk-summary",
     cancel: "chunk-cancel-btn",
     onDone: () => {},
+  },
+  reassemble: {
+    button: "reassemble-btn",
+    progressWrap: "reassemble-progress-wrap",
+    progress: "reassemble-progress",
+    summary: "reassemble-summary",
+    cancel: "reassemble-cancel-btn",
+    onDone: async (payload) => {
+      if (payload.status !== "failed" && payload.result) {
+        const r = payload.result;
+        const trimmed = r.reassembled.reduce((a, c) => a + c.trimmed_seconds, 0);
+        const inserted = r.reassembled.reduce((a, c) => a + c.inserted_seconds, 0);
+        document.getElementById("reassemble-summary").innerHTML =
+          `<div class="ab-summary">Re-assembled ${r.reassembled.length} chapter(s), ${(r.seconds / 3600).toFixed(2)}h &mdash; ` +
+          `trimmed ${Math.round(trimmed)}s of clip-edge silence, inserted ${Math.round(inserted)}s of deliberate gaps` +
+          `${r.skipped.length ? `. Skipped ${r.skipped.length} (finished or not rendered)` : ""}.</div>`;
+      }
+      state.exportLoaded = false;
+      await loadExportStatus();
+    },
   },
   export: {
     button: "export-job-anchor",

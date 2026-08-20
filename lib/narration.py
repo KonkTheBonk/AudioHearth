@@ -25,6 +25,7 @@ from pathlib import Path
 import audio_mastering
 import character_modeling
 import fileio
+import pacing
 import generic_cast
 import resource_monitor
 import script_enhancement
@@ -1738,14 +1739,29 @@ def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_cal
     if (work["any_new"] or not chapter_wav.is_file()) and done_entries:
         if progress_callback:
             progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
-        raw_paths = [work["raw_dir"] / f"{c['index']:04d}.wav" for c in sorted(done_entries, key=lambda c: c["index"])]
+        ordered = sorted(done_entries, key=lambda c: c["index"])
+        raw_paths = [work["raw_dir"] / f"{c['index']:04d}.wav" for c in ordered]
         normalized_dir = work["local_dir"] / "normalized"
         normalized = audio_mastering.normalize_batch(raw_paths, normalized_dir)
-        concat_list = normalized_dir / "_concat_list.txt"
-        concat_list.write_text("".join(f"file '{p.name}'\n" for p in normalized), encoding="utf-8")
         local_chapter_wav = work["local_dir"] / "_full_chapter.wav"
-        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy",
-                        str(local_chapter_wav)], cwd=normalized_dir, check=True, capture_output=True)
+        settings = pacing.load_settings(vault_path, book_name)
+
+        if settings.get("enabled"):
+            by_index = {u["index"]: u for u in units}
+            paced_units = [by_index.get(c["index"], {}) for c in ordered]
+            summary = pacing.assemble(normalized, paced_units, local_chapter_wav, settings)
+            if progress_callback:
+                reasons = ", ".join(f"{n} {why}" for why, n in
+                                    sorted(summary["gap_reasons"].items(), key=lambda kv: -kv[1]))
+                progress_callback({"message": f"Chapter {label}: paced -- trimmed "
+                                              f"{summary['trimmed_seconds']:.0f}s, inserted "
+                                              f"{summary['inserted_seconds']:.0f}s ({reasons})."})
+        else:
+            concat_list = normalized_dir / "_concat_list.txt"
+            concat_list.write_text("".join(f"file '{p.name}'\n" for p in normalized), encoding="utf-8")
+            subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy",
+                            str(local_chapter_wav)], cwd=normalized_dir, check=True, capture_output=True)
+
         chapter_wav.parent.mkdir(parents=True, exist_ok=True)
         chapter_wav.write_bytes(local_chapter_wav.read_bytes())
         if progress_callback:
@@ -1755,6 +1771,85 @@ def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_cal
     return {"label": label, "status": status, "total_chunks": len(units), "done_chunks": len(done_entries),
             "failed_chunks": [{"index": c["index"], "error": c["error"]} for c in failed_entries],
             "unmatched": work["resolved"]["unmatched"], "blocked": work["resolved"]["blocked"]}
+
+
+def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labels: list, *,
+                        skip_finished: bool = True, progress_callback=None, cancel_event=None) -> dict:
+    """Re-splice finished chapters from their existing clips.
+
+    Pacing changes how clips are joined, not what they contain, so adopting a
+    new setting must not mean re-synthesizing anything. This resolves each
+    chapter's units, finds their rendered clips by content hash, and rebuilds
+    the chapter wav -- no TTS, no LLM, no manifest rewrite. The manifest is
+    deliberately untouched: nothing about which chunks exist has changed.
+
+    Chapters marked finished are skipped by default. The flag means "I have
+    listened to this and I am not going back", and silently restyling that
+    audio would contradict it as surely as re-rendering would.
+    """
+    def report(message, **extra):
+        if progress_callback:
+            progress_callback({"message": message, **extra})
+
+    settings = pacing.load_settings(vault_path, book_name)
+    finished = read_accepted(vault_path, book_name)
+    try:
+        registered = _registered_voices()
+    except tts.TTSError as e:
+        return {"error": str(e), "reassembled": [], "skipped": []}
+
+    reassembled, skipped, failed = [], [], []
+    for i, label in enumerate(labels, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            report("Re-assembly cancelled.")
+            break
+        if skip_finished and label in finished:
+            skipped.append(label)
+            continue
+        try:
+            lines = _read_script(vault_path, book_name, label)
+        except ChapterNotReadyError:
+            skipped.append(label)
+            continue
+
+        units = resolve_chapter_units(book_name, label, lines, characters, registered)["units"]
+        clips = rendered_clip_paths(vault_path, book_name, label, units)
+        ordered = [u for u in units if u["index"] in clips]
+        if not ordered:
+            skipped.append(label)
+            continue
+
+        report(f"[{i}/{len(labels)}] {label}: re-assembling {len(ordered)} clip(s)...",
+               current=i, total=len(labels))
+        local_dir = _local_output_dir(book_name, label)
+        normalized = audio_mastering.normalize_batch([clips[u["index"]] for u in ordered],
+                                                     local_dir / "normalized")
+        target = local_dir / "_full_chapter.wav"
+        try:
+            if settings.get("enabled"):
+                summary = pacing.assemble(normalized, ordered, target, settings)
+            else:
+                summary = pacing.assemble(normalized, ordered, target,
+                                          {**settings, "trim_lead_ms": 0, "trim_tail_ms": 0,
+                                           "fade_ms": 0, **{k: 0 for k in pacing.DEFAULTS if k.startswith("gap_")}})
+        except (ValueError, OSError) as e:
+            failed.append({"label": label, "error": str(e)})
+            continue
+
+        chapter_wav = _chapter_wav_path(vault_path, book_name, label)
+        chapter_wav.parent.mkdir(parents=True, exist_ok=True)
+        chapter_wav.write_bytes(target.read_bytes())
+        reassembled.append({"label": label, "seconds": summary["seconds"],
+                            "trimmed_seconds": summary["trimmed_seconds"],
+                            "inserted_seconds": summary["inserted_seconds"],
+                            "gap_reasons": summary["gap_reasons"]})
+
+    total = sum(r["seconds"] for r in reassembled)
+    report(f"Re-assembled {len(reassembled)} chapter(s), {total / 3600:.2f}h"
+           + (f"; skipped {len(skipped)}" if skipped else "")
+           + (f"; {len(failed)} failed" if failed else "") + ".")
+    return {"reassembled": reassembled, "skipped": skipped, "failed": failed,
+            "settings": settings, "seconds": total}
 
 
 def _try_pooled_run(vault_path: Path, book_name: str, labels: list, characters: list, *,

@@ -37,6 +37,11 @@ import numpy as np
 # ear, not measured optima -- the whole set is meant to be user-tunable,
 # because how much air a book wants is a property of its prose style.
 DEFAULTS = {
+    # Off means assemble exactly as before -- a plain butt-splice of
+    # normalized clips. Kept as a real switch rather than "set every gap to
+    # zero", because those are different things: zero gaps still trims and
+    # fades, which is itself a change to the audio.
+    "enabled": True,
     "trim_lead_ms": 60,        # silence kept before speech starts
     "trim_tail_ms": 90,        # silence kept after speech ends
     "fade_ms": 10,             # ramp at each trimmed edge; declick only
@@ -277,3 +282,41 @@ def annotate_paragraph_breaks(lines: list, source_text: str) -> int:
         previous_end = match.end()
         cursor = max(cursor, match.end())
     return located
+
+
+# -- per-book settings -------------------------------------------------------
+# Stored in the vault beside the book rather than in web/config, because they
+# describe THIS book's prose style -- how much air a dense LitRPG stat dump
+# wants is not how much a slow literary chapter wants -- and because a book
+# that is later archived or reopened should carry its own pacing with it.
+
+SETTINGS_FILE = "pacing.json"
+
+
+def settings_path(vault_path: Path, book_name: str) -> Path:
+    return Path(vault_path) / book_name / SETTINGS_FILE
+
+
+def load_settings(vault_path: Path, book_name: str) -> dict:
+    """Stored settings merged onto the defaults. Never raises -- a corrupt
+    file falls back to defaults rather than blocking assembly."""
+    path = settings_path(vault_path, book_name)
+    if not path.is_file():
+        return dict(DEFAULTS)
+    try:
+        import json
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return dict(DEFAULTS)
+    return {**DEFAULTS, **{k: v for k, v in stored.items() if k in DEFAULTS}}
+
+
+def save_settings(vault_path: Path, book_name: str, values: dict) -> dict:
+    import json
+    import fileio
+    merged = {**load_settings(vault_path, book_name),
+              **{k: v for k, v in values.items() if k in DEFAULTS}}
+    path = settings_path(vault_path, book_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(path, json.dumps(merged, indent=2))
+    return merged
