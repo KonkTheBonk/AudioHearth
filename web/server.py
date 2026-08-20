@@ -561,6 +561,60 @@ def _resolve_destination(name: str, custom: str = None) -> Path:
         raise HTTPException(400, str(e))
 
 
+def _volume_source_file(name: str, entry: dict) -> Path | None:
+    """The uploaded ebook a volume came from, for pulling its cover art.
+
+    volumes.json records source_file only for books added through
+    /api/ingest/append -- volume 1 of an older project has it as null, so
+    fall back to the upload named after the book, which is what ingest()
+    saves it as.
+    """
+    upload_dir = config.output_dir() / "_uploads"
+    recorded = entry.get("source_file")
+    if recorded:
+        candidate = upload_dir / Path(recorded).name
+        if candidate.is_file():
+            return candidate
+    candidate = next((p for p in sorted(upload_dir.glob(f"{name}.*"))
+                      if p.suffix.lower() != ".txt"), None)
+    return candidate
+
+
+def _ensure_cover(name: str, entry: dict, values: dict) -> str | None:
+    """A volume's cover: whatever is stored, else imported from the ebook.
+
+    Imported on demand rather than at ingest so it also works for the books
+    already in the project, and cached on disk so the archive is opened once.
+    """
+    stored = values.get("cover")
+    if stored and Path(stored).is_file():
+        return stored
+    number = entry.get("volume") or 1
+    found = export.extract_cover(_volume_source_file(name, entry),
+                                 _export_dir(name) / f"cover-v{number}")
+    if found is None:
+        return None
+    export.write_metadata(config.output_dir(), name, number, {"cover": str(found)})
+    return str(found)
+
+
+@app.get("/api/export/cover")
+def export_cover_image(volume: int, name: str = None):
+    """Serve a volume's cover for the panel's thumbnail. Path-guarded like
+    every other file-serving route: the stored value is user-influenced."""
+    name = name or config.book_name()
+    stored = export.read_metadata(config.output_dir(), name).get(str(volume), {})
+    path = stored.get("cover")
+    if not path:
+        raise HTTPException(404, "No cover for that volume.")
+    root = _export_dir(name).resolve()
+    target = Path(path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(404, "No cover for that volume.")
+    media = "image/png" if target.suffix.lower() == ".png" else "image/jpeg"
+    return FileResponse(target, media_type=media)
+
+
 @app.get("/api/export/status")
 def export_status(name: str = None):
     """Per-volume: what would be packaged, the editable metadata, and
@@ -579,11 +633,14 @@ def export_status(name: str = None):
         number = entry.get("volume") or 1
         rendered = export.volume_chapters(config.vault_path(), name, text, chapters, number)
         values = stored.get(str(number), {})
+        cover = _ensure_cover(name, entry, values)
         target = out_dir / f"{export_filename(values, entry, name, number)}"
         volumes.append({
             "volume": number,
             "source_title": entry.get("title"),
             "metadata": values,
+            "cover": bool(cover),
+            "cover_source": "imported from the ebook" if cover and not values.get("cover") else None,
             "chapters": len(rendered),
             "seconds": sum(c["seconds"] for c in rendered),
             "titles": [c["title"] for c in rendered],

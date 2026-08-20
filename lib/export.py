@@ -197,6 +197,109 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
             "titles": [e["title"] for e in entries]}
 
 
+# -- cover art ---------------------------------------------------------------
+# Almost every ebook already carries its cover, so asking the user to find and
+# upload one is asking them to redo work the file has already done. Extraction
+# is best-effort by design: a missing or unreadable cover is not an error, it
+# just means the panel offers an upload instead.
+
+_EPUB_COVER_META = re.compile(r'<meta[^>]*name=["\']cover["\'][^>]*content=["\']([^"\']+)["\']', re.I)
+_EPUB_ITEM = re.compile(r'<item\b[^>]*>', re.I)
+_ATTR = re.compile(r'(\w[\w:-]*)\s*=\s*["\']([^"\']*)["\']')
+
+
+def _zip_member(archive, wanted: str):
+    """Case/prefix-tolerant lookup -- epub hrefs are relative to the OPF."""
+    names = archive.namelist()
+    wanted = wanted.lstrip("./")
+    for name in names:
+        if name == wanted or name.lower() == wanted.lower():
+            return name
+    tail = wanted.rsplit("/", 1)[-1].lower()
+    for name in names:
+        if name.rsplit("/", 1)[-1].lower() == tail:
+            return name
+    return None
+
+
+def _epub_cover_member(archive) -> str:
+    """The cover image inside an epub, by the three conventions in the wild."""
+    opfs = [n for n in archive.namelist() if n.lower().endswith(".opf")]
+    for opf in opfs:
+        try:
+            raw = archive.read(opf).decode("utf-8", "replace")
+        except Exception:
+            continue
+        base = opf.rsplit("/", 1)[0] + "/" if "/" in opf else ""
+        items = []
+        for tag in _EPUB_ITEM.findall(raw):
+            attrs = dict(_ATTR.findall(tag))
+            if attrs.get("href"):
+                items.append(attrs)
+
+        # 1. EPUB 3: the manifest item declares properties="cover-image".
+        for attrs in items:
+            if "cover-image" in (attrs.get("properties") or ""):
+                member = _zip_member(archive, base + attrs["href"])
+                if member:
+                    return member
+
+        # 2. EPUB 2: <meta name="cover" content="<manifest id>">.
+        match = _EPUB_COVER_META.search(raw)
+        if match:
+            cover_id = match.group(1)
+            for attrs in items:
+                if attrs.get("id") == cover_id:
+                    member = _zip_member(archive, base + attrs["href"])
+                    if member:
+                        return member
+
+    # 3. Neither declared: fall back to the largest image called "cover",
+    #    then to the largest image at all. Largest because a thumbnail and a
+    #    full cover often both ship, and the small one is never the one wanted.
+    images = [i for i in archive.infolist()
+              if Path(i.filename).suffix.lower() in COVER_SUFFIXES]
+    if not images:
+        return None
+    named = [i for i in images if "cover" in i.filename.lower()]
+    return max(named or images, key=lambda i: i.file_size).filename
+
+
+def extract_cover(source: Path, destination: Path) -> Path | None:
+    """Pull the cover out of an ebook, or find one sitting beside it.
+
+    Returns the written path, or None when there is nothing to find. Never
+    raises -- a malformed archive is a missing cover, not a failed export.
+    """
+    import zipfile
+    if source is None or not source.is_file():
+        return None
+    try:
+        if zipfile.is_zipfile(source):
+            with zipfile.ZipFile(source) as archive:
+                member = _epub_cover_member(archive)
+                if member:
+                    suffix = Path(member).suffix.lower()
+                    target = destination.with_suffix(suffix if suffix in COVER_SUFFIXES else ".jpg")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(archive.read(member))
+                    return target
+        # Not an archive (pdf, txt): look for a sibling image, either named
+        # after the book or generically "cover".
+        for candidate in sorted(source.parent.glob("*")):
+            if candidate.suffix.lower() not in COVER_SUFFIXES:
+                continue
+            stem = candidate.stem.lower()
+            if stem == "cover" or stem == source.stem.lower():
+                target = destination.with_suffix(candidate.suffix.lower())
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(candidate.read_bytes())
+                return target
+    except Exception:
+        return None
+    return None
+
+
 # -- per-volume metadata the user edits --------------------------------------
 
 def metadata_path(output_dir: Path, book_name: str) -> Path:

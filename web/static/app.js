@@ -246,8 +246,18 @@ async function loadExportStatus() {
     const done = v.exported
       ? `<span class="tag tag-accent-2">exported ${(v.exported.bytes / 1e6).toFixed(0)} MB</span>`
       : `<span class="tag tag-neutral">not exported</span>`;
+    // Covers are portrait (~2:3), so constrain the height and let the width
+    // follow rather than forcing a box the art doesn't fit.
+    const thumb = v.cover
+      ? `<img src="/api/export/cover?volume=${v.volume}&t=${Date.now()}" alt="cover"
+              style="max-height:128px;max-width:256px;border-radius:6px;border:1px solid var(--color-divider);flex:none">`
+      : `<div style="width:84px;height:128px;flex:none;border-radius:6px;border:1px dashed var(--color-divider);
+                 display:flex;align-items:center;justify-content:center;font-size:11px;
+                 color:var(--color-neutral-700);text-align:center">no<br>cover</div>`;
     return `
-      <div class="ab-char-card" style="display:block;cursor:default">
+      <div class="ab-char-card" style="display:flex;align-items:flex-start;gap:var(--space-4);cursor:default">
+        ${thumb}
+        <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <div style="font-weight:700;flex:1">Book ${v.volume}</div>
           <span style="font-size:12px;color:var(--color-neutral-700)">${v.chapters} chapter(s), ${hours}h</span>
@@ -268,14 +278,15 @@ async function loadExportStatus() {
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
           <button class="btn btn-primary" data-export-run="${v.volume}">Export book ${v.volume}</button>
-          <button class="btn btn-secondary" data-export-cover="${v.volume}">Cover art</button>
+          <button class="btn btn-secondary" data-export-cover="${v.volume}">${v.cover ? "Replace cover" : "Add cover"}</button>
           <input type="file" accept="image/jpeg,image/png" data-export-cover-input="${v.volume}" style="display:none">
           ${v.exported ? `<a class="btn btn-secondary" href="/api/export/download?volume=${v.volume}" download>Download</a>` : ""}
           <span style="font-size:12px;color:var(--color-neutral-700)" data-export-note="${v.volume}">
-            ${m.cover ? "cover set" : ""}</span>
+            ${v.cover_source || (v.cover ? "cover set" : "no cover found in the source file")}</span>
         </div>
         <div style="font-size:12px;color:var(--color-neutral-700);margin-top:8px">
           chapter markers: ${v.titles.slice(0, 3).map(escapeHtml).join(" &middot; ")}${v.titles.length > 3 ? " &middot; ..." : ""}
+        </div>
         </div>
       </div>`;
   }).join("");
