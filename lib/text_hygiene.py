@@ -134,6 +134,34 @@ RULES = [
         "pattern": re.compile("[\\u00a0\\u2007\\u202f]"),
     },
     {
+        "id": "front_matter",
+        "label": "Contents list and copyright page",
+        "why": "A table of contents read aloud is a minute of chapter names with no pauses, and the "
+               "copyright block is boilerplate. Some listeners want the front matter kept, so this is "
+               "a toggle rather than a default.",
+        "recommended": True,
+        "scope": "line",
+        "gate": "front_matter",
+        # Two signals, both matched line by line and then gated together.
+        # Deliberately NOT "a run of consecutive short lines": this book's
+        # LitRPG stat blocks are exactly that ("Rarity", "Magical", "1) Cure
+        # Disease"), and a length-only rule would eat them. A contents entry
+        # is chapter-heading-SHAPED, which a stat block never is.
+        "pattern": re.compile(
+            r"^\s*("
+            r"contents|table of contents|dedication|prologue|epilogue|foreword|afterword|"
+            r"acknowledge?ments?|about the author|also by\b.*|"
+            r"(chapter|part|book|section|volume)\s+[\dIVXLCivxlc]+\b.*|"
+            r"(chapter|part|book|section|volume)\s+(one|two|three|four|five|six|seven|eight|nine|ten|"
+            r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
+            r"thirty|forty|fifty)([-\s]\w+)?\b.*|"
+            r".{0,80}(all rights reserved|this is a work of fiction|no part of this publication|"
+            r"no part of this book|isbn[\s:-]|copyright\s|\u00a9\s|cover by|typography by|"
+            r"cover art by|edited by).{0,80}"
+            r")\s*$",
+            re.IGNORECASE),
+    },
+    {
         "id": "separator_run",
         "label": "Scene-break rules (***, ___, ---)",
         "why": "Usually harmless, occasionally spoken as \"asterisk asterisk asterisk\". "
@@ -174,6 +202,32 @@ def _ascending_enough(values: list) -> bool:
     return forward / len(steps) >= MIN_ASCENDING_FRACTION
 
 
+# A contents list is a run, not a scattering: one line reading "Chapter One"
+# in the middle of a story is the story. Requiring several in close proximity
+# is what separates a table of contents from a chapter heading doing its job.
+MIN_FRONT_MATTER_RUN = 4
+FRONT_MATTER_GAP = 3          # non-matching lines tolerated inside one run
+
+
+def _front_matter_runs(hits: list) -> list:
+    """Keep only hits that belong to a run of at least MIN_FRONT_MATTER_RUN,
+    allowing a few interleaved lines (a title page sits between the title and
+    the contents list)."""
+    if not hits:
+        return []
+    keep, run = [], [hits[0]]
+    for index in hits[1:]:
+        if index - run[-1] <= FRONT_MATTER_GAP + 1:
+            run.append(index)
+        else:
+            if len(run) >= MIN_FRONT_MATTER_RUN:
+                keep.extend(run)
+            run = [index]
+    if len(run) >= MIN_FRONT_MATTER_RUN:
+        keep.extend(run)
+    return keep
+
+
 def _line_hits(rule: dict, lines: list) -> list:
     """Indices of the lines a line-scoped rule matches, after any gate.
 
@@ -182,6 +236,8 @@ def _line_hits(rule: dict, lines: list) -> list:
     one side would be a way to delete something the user was never shown.
     """
     hits = [i for i, line in enumerate(lines) if rule["pattern"].match(line)]
+    if rule.get("gate") == "front_matter":
+        return _front_matter_runs(hits)
     if rule.get("gate") == "ascending":
         values = []
         for i in hits:
