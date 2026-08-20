@@ -21,6 +21,16 @@ from pathlib import Path
 
 FUZZY_MATCH_CUTOFF = 0.85
 
+# The fuzzy tier only applies to strings this long. Short words sit densely
+# in edit space -- plenty of unrelated real words are one edit apart -- while
+# long proper nouns are sparse, so a near-match is overwhelmingly a typo.
+# Measured on a real book: "drider" (a creature) vs the alias "rider" scores
+# 0.909 and is a DIFFERENT WORD, while "toumevile" vs "toumeville" scores
+# 0.947 and is the typo this tier exists for. Nothing separates those two by
+# ratio alone without tuning to one example; length does separate them, and
+# it is the property that actually explains why one is a typo.
+FUZZY_MIN_LENGTH = 8
+
 # Generic aliases -- pronouns, and period-appropriate forms of address --
 # can't disambiguate WHICH character is speaking -- 15 of one test book's 25
 # characters all list "he" as an alias. Indexing them caused a real bug: two
@@ -76,6 +86,66 @@ def _normalize(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def _tokens(s: str) -> tuple:
+    """Word tokens, lowercased, punctuation dropped -- "Sir Roger's" ->
+    ("sir", "roger", "s").
+
+    _normalize() deliberately squashes spaces out so a label that lost one
+    ("SIR ROGER DETOUMEVILLE") still matches exactly. The cost is that the
+    result has no word boundaries left, which is what made the substring
+    tier below match `rider` inside `drider` and `father` inside
+    `grandfather`. Both forms are kept: squashed for exact/fuzzy matching,
+    tokenized for containment.
+    """
+    return tuple(re.sub(r"[^a-z0-9]+", " ", s.lower()).split())
+
+
+def _is_subsequence(needle: tuple, haystack: tuple) -> bool:
+    """Is `needle` a CONTIGUOUS run of whole tokens inside `haystack`?
+
+    This is the whole fix for the substring tier. "parvus" inside
+    ("brother", "parvus") is a real alias match and must still resolve;
+    "rider" inside "drider" is a coincidence of letters and must not.
+    Comparing token runs rather than characters is what separates them.
+    """
+    if not needle or len(needle) > len(haystack):
+        return False
+    return any(haystack[i:i + len(needle)] == needle
+               for i in range(len(haystack) - len(needle) + 1))
+
+
+class AliasIndex(dict):
+    """normalized key -> canonical name, plus the tokenized form of each key.
+
+    A dict subclass rather than a new type so every existing use (`key in
+    index`, `index[key]`, `index.items()`, `get_close_matches(..., index)`)
+    keeps working untouched -- only match_speaker() reads `.tokens`.
+
+    `sources` is {normalized key: the original name/alias text it came
+    from}, which is the only place the word boundaries still exist by the
+    time the key has been normalized.
+    """
+
+    def __init__(self, mapping: dict, sources: dict = None, ambiguous: dict = None,
+                 name_keys: set = None):
+        super().__init__(mapping)
+        sources = sources or {}
+        self.tokens = {key: _tokens(sources.get(key, key)) for key in mapping}
+        # Which keys came from a character's own `name` rather than an alias.
+        # build_alias_index already treats names as outranking aliases; this
+        # carries that rank forward to match time, where it decides an
+        # alias-collision veto that a name match should override.
+        self.name_keys = name_keys or set()
+        # Aliases build_alias_index REFUSED to index because two or more
+        # characters claim them. Kept rather than discarded: a label that
+        # matches one of these is ambiguous no matter which longer alias it
+        # also happens to fit. "the creature" is claimed by two characters,
+        # so a bare "CREATURE" must not quietly resolve through one of
+        # them's longer "the creature of power".
+        self.ambiguous = ambiguous or {}
+        self.ambiguous_tokens = {key: _tokens(sources.get(key, key)) for key in self.ambiguous}
+
+
 def build_alias_index(characters: list) -> dict:
     """normalized(name or alias) -> canonical character name.
 
@@ -94,11 +164,13 @@ def build_alias_index(characters: list) -> dict:
     whichever character comes later in characters.json silently win.
     """
     index = {}
+    sources = {}  # normalized key -> the text it came from, which still has spaces
     name_owners = defaultdict(set)
     for c in characters:
         norm = _normalize(c["name"])
         if norm:
             name_owners[norm].add(c["name"])
+            sources.setdefault(norm, c["name"])
     for norm, owners in name_owners.items():
         if len(owners) > 1:
             print(f"  [alias index] name {norm!r} claimed by {sorted(owners)} -- real duplicate, needs manual review")
@@ -113,13 +185,16 @@ def build_alias_index(characters: list) -> dict:
             norm = _normalize(alias)
             if norm and norm not in index:  # a name already claimed this key -- it wins
                 alias_claims[norm].add(c["name"])
+                sources.setdefault(norm, alias)
 
+    ambiguous = {}
     for norm, owners in alias_claims.items():
         if len(owners) > 1:
             print(f"  [alias index] alias {norm!r} claimed by {sorted(owners)} -- excluded, ambiguous")
+            ambiguous[norm] = sorted(owners)
             continue
         index[norm] = next(iter(owners))
-    return index
+    return AliasIndex(index, sources, ambiguous, set(name_owners) & set(index))
 
 
 def match_speaker(speaker: str, index: dict) -> str:
@@ -127,21 +202,79 @@ def match_speaker(speaker: str, index: dict) -> str:
     tolerating the kind of spacing/typo drift scene-chunking produces
     (see module docstring). None if nothing matches closely enough.
 
-    Three tiers: exact normalized match, then substring containment (catches
-    a bare "PARVUS" against the alias "Brother Parvus" -- a real substring
-    but too different in length for similarity-ratio fuzzy matching to
-    catch), then fuzzy match for typos of similar length (e.g. "TOUMEVILE"
-    missing a letter from "TOUMEVILLE").
+    Three tiers: exact normalized match, then WHOLE-TOKEN containment
+    (catches a bare "PARVUS" against the alias "Brother Parvus" -- a real
+    contained name but too different in length for similarity-ratio fuzzy
+    matching to catch), then fuzzy match for typos of similar length (e.g.
+    "TOUMEVILE" missing a letter from "TOUMEVILLE").
+
+    The middle tier used to test raw substring containment against the
+    squashed keys, which has no notion of where words begin. Measured on a
+    real book, that silently misvoiced 41 lines: "THE GRANDFATHER" x27 was
+    narrated as The Baron Sanguis because `father` is a tail of
+    `grandfather`, "DRIDER" x6 as Jack Sanguis via `rider`, "CREATURE" x6,
+    "THE DROW" x2. Matching whole tokens instead rejects all four while
+    still resolving every genuine contained-name case.
+
+    It also collects EVERY candidate rather than returning the first one it
+    trips over. When several distinct characters match, the label is
+    genuinely ambiguous ("ELVEN GIRL" fits three of them) and the honest
+    answer is None -- that routes it to the unresolved-speakers UI for a
+    human decision, instead of picking whoever happens to come first in
+    characters.json. Longest key wins among candidates for the SAME
+    character, so the choice is deterministic rather than dict-ordered.
     """
     norm = _normalize(speaker)
     if not norm:
         return None
     if norm in index:
         return index[norm]
-    for key, name in index.items():
-        if len(norm) >= 4 and len(key) >= MIN_SUBSTRING_ALIAS_LENGTH and (norm in key or key in norm):
-            return name
-    close = get_close_matches(norm, index.keys(), n=1, cutoff=FUZZY_MATCH_CUTOFF)
+
+    tokens = getattr(index, "tokens", None)
+    if tokens:
+        speaker_tokens = _tokens(speaker)
+        name_keys = getattr(index, "name_keys", set())
+        named, aliased = [], []
+        for key, name in index.items():
+            key_tokens = tokens.get(key)
+            if not key_tokens or len(key) < MIN_SUBSTRING_ALIAS_LENGTH or len(norm) < 4:
+                continue
+            if _is_subsequence(speaker_tokens, key_tokens) or _is_subsequence(key_tokens, speaker_tokens):
+                (named if key in name_keys else aliased).append((len(key), key, name))
+
+        # A match against a character's own NAME outranks everything below,
+        # including the alias-collision veto. Real case: "WEST" x35 is Adrian
+        # West, and `west` is also listed as an alias by a second, junk
+        # character -- so the collision is in the alias data, while the name
+        # match is sound. Vetoing on the collision lost all 35 lines.
+        if {n for _, _, n in named} and len({n for _, _, n in named}) == 1:
+            return max(named)[2]
+        if named:
+            return None
+
+        # No name matched. Now a label that IS a known-ambiguous alias, or
+        # contains one as whole tokens, is unresolvable by definition -- a
+        # longer alias must not launder it into a confident answer. "the
+        # creature" is claimed by two characters, so a bare "CREATURE" cannot
+        # resolve through one of them's "the creature of power".
+        for key, key_tokens in getattr(index, "ambiguous_tokens", {}).items():
+            # Veto only when the label says nothing BEYOND the ambiguous
+            # alias. "CREATURE" is contained in the contested "the creature"
+            # and adds nothing, so it inherits the ambiguity. "THE CREATURE
+            # OF POWER" carries extra tokens that do distinguish, and is
+            # allowed through to the alias tier below.
+            if _is_subsequence(speaker_tokens, key_tokens):
+                return None
+
+        if len({n for _, _, n in aliased}) > 1:
+            return None
+        if aliased:
+            return max(aliased)[2]
+
+    if len(norm) < FUZZY_MIN_LENGTH:
+        return None
+    long_keys = [k for k in index.keys() if len(k) >= FUZZY_MIN_LENGTH]
+    close = get_close_matches(norm, long_keys, n=1, cutoff=FUZZY_MATCH_CUTOFF)
     return index[close[0]] if close else None
 
 
