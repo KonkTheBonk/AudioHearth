@@ -2140,6 +2140,42 @@ def generate_all_narration_endpoint():
     return {"job_id": job_id}
 
 
+class GenerateChaptersRequest(BaseModel):
+    labels: list[str]
+
+
+@app.post("/api/narration/generate-chapters")
+def generate_chapters_endpoint(req: GenerateChaptersRequest, _: None = Depends(_require_local_origin)):
+    """Render a named set of chapters in one job -- what the QC pass's
+    "regenerate flagged" action runs.
+
+    Distinct from generate-all in one way that matters: a chapter reporting
+    "done" is still rendered when it is named here. "done" comes from the
+    manifest fast path, which cannot see that a chapter's units no longer
+    match its clips, so a stale chapter is invisible to a whole-book run.
+    Chapters marked finished are skipped even when named.
+    """
+    if not req.labels:
+        raise HTTPException(400, "No chapters selected.")
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault = config.vault_path()
+
+    def run(progress_callback, cancel_event):
+        return narration.generate_all_chapters_narration(
+            text, detected, characters, vault, name, only_labels=req.labels,
+            progress_callback=progress_callback, cancel_event=cancel_event,
+        )
+
+    job_id = _start_job(run, name, kind="narration_batch")
+    return {"job_id": job_id}
+
+
 @app.post("/api/narration/qc-pass")
 def narration_qc_pass():
     """Run every quality check over every chapter in one background job.

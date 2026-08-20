@@ -1743,15 +1743,42 @@ def _try_pooled_run(vault_path: Path, book_name: str, labels: list, characters: 
 
 def generate_all_chapters_narration(
     text: str, chapters: list, characters: list, vault_path: Path, book_name: str, *,
-    progress_callback=None, cancel_event=None,
+    only_labels: list = None, progress_callback=None, cancel_event=None,
 ) -> dict:
     """Loop generate_chapter_narration() over every chapter not already
     fully done. Chapters that aren't chunked yet (or need a re-chunk) are
     skipped and reported, not fatal -- a whole-book run against a partially
     -processed book shouldn't abort on the first not-ready chapter.
+
+    `only_labels` restricts the run to a named set and changes one rule: a
+    chapter reporting "done" is NOT skipped. That combination is the whole
+    point of it. "done" is decided by chapter_status' manifest fast path,
+    which cannot see that a chapter's units no longer match its rendered
+    clips -- so a chapter needing 72 chunks re-synthesized still reports
+    done, and a whole-book run skips it forever. Naming a chapter explicitly
+    is the user overriding that, and it must actually run.
+
+    Chapters marked finished (set_accepted) are skipped either way, including
+    when named -- that flag exists precisely to mean "never touch this
+    again", and a bulk action honouring it only sometimes would be worse
+    than not honouring it at all.
     """
     units = character_modeling.merge_short_chapters(chapters, text=text)
     labels = [unit["label"] for unit in units]
+    if only_labels is not None:
+        wanted = set(only_labels)
+        labels = [l for l in labels if l in wanted]
+    # Unconditional, and BEFORE the pooled path sees the list. The pooled
+    # path used to render a finished chapter whenever it happened to have
+    # pending units (it only skipped one with nothing to do), so the flag
+    # held only for chapters that needed no work -- exactly the ones where
+    # it did not matter.
+    finished = read_accepted(vault_path, book_name)
+    skipped_finished = [l for l in labels if l in finished]
+    labels = [l for l in labels if l not in finished]
+    if skipped_finished and progress_callback:
+        progress_callback({"message": f"Skipping {len(skipped_finished)} chapter(s) marked finished: "
+                                      f"{', '.join(skipped_finished)}"})
 
     pooled_result = _try_pooled_run(vault_path, book_name, labels, characters,
                                     progress_callback=progress_callback, cancel_event=cancel_event)
@@ -1773,7 +1800,7 @@ def generate_all_chapters_narration(
             if progress_callback:
                 progress_callback({"message": f"Chapter {label}: accepted as finished ({status['done_chunks']}/{status['total_chunks']}) -- skipping."})
             continue
-        if status["status"] == "done":
+        if status["status"] == "done" and only_labels is None:
             done.append(label)
             continue
         if status["status"] in ("not_chunked", "needs_rechunk"):

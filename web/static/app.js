@@ -3810,13 +3810,25 @@ function renderSkippedBanner(chapters) {
 function renderQcReport(result) {
   const el = document.getElementById("qc-pass-report");
   if (!el) return;
+  state.qcResult = result;
   const { summary, chapters } = result;
   const flagged = chapters.filter(c => c.problems.length);
-  const worst = p => (p.severity === "info" ? "tag-neutral" : "tag-warn");
+
+  // Chapters a regeneration would actually change. Deliberately not "has any
+  // finding": skipped lines are a script problem that re-rendering will not
+  // fix, so including them would send you round a loop that changes nothing.
+  const dirty = chapters.filter(c => !c.finished &&
+    c.problems.some(p => ["stale_clips", "not_rendered", "incomplete", "failed_chunks"].includes(p.check)));
+  state.qcDirtyLabels = dirty.map(c => c.label);
+  markDirtyChapters();
+
+  const bits = [`${summary.clean} of ${summary.chapters} chapter(s) clean`];
+  if (summary.flagged) bits.push(`${summary.flagged} with problems`);
+  if (summary.informational) bits.push(`${summary.informational} with notes`);
+  if (summary.excluded_finished) bits.push(`${summary.excluded_finished} finished (excluded)`);
 
   if (!flagged.length) {
-    el.innerHTML = `<div class="ab-summary">\u2705 All ${summary.chapters} chapter(s) clean
-      (${summary.audio_checked} inspected for doubled clips).</div>`;
+    el.innerHTML = `<div class="ab-summary">\u2705 ${bits.join(", ")}.</div>`;
     return;
   }
 
@@ -3828,7 +3840,7 @@ function renderQcReport(result) {
     }
   }
 
-  const sections = [...byCheck.entries()].map(([id, { label, rows }]) => `
+  const sections = [...byCheck.values()].map(({ label, rows }) => `
     <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default;margin-top:var(--space-3)">
       <div style="font-weight:700">${label}
         <span class="tag ${rows[0].severity === "info" ? "tag-neutral" : "tag-warn"}">${rows.length} chapter(s)</span>
@@ -3839,13 +3851,65 @@ function renderQcReport(result) {
       </div>
     </div>`).join("");
 
+  // Collapsed by default. 32 chapters x three lines of explanation is a wall
+  // that pushes everything else off screen, and the headline is the part you
+  // read every time.
   el.innerHTML = `
-    <div class="ab-summary">
-      ${summary.clean} of ${summary.chapters} chapter(s) clean.
-      ${summary.flagged} with problems${summary.informational ? `, ${summary.informational} with notes only` : ""}.
-      ${summary.audio_checked} inspected for doubled clips${
-        summary.needs_render.length ? `, ${summary.needs_render.length} skipped because they still need rendering` : ""}.
-    </div>${sections}`;
+    <div class="ab-summary" id="qc-report-header" style="cursor:pointer;display:flex;align-items:center;gap:8px">
+      <span style="flex:1">${bits.join(", ")}.</span>
+      ${dirty.length ? `<span class="tag tag-warn">${dirty.length} would change if regenerated</span>` : ""}
+      <span id="qc-report-caret">\u25b8</span>
+    </div>
+    ${dirty.length ? `<div style="margin-top:var(--space-3);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn btn-primary" id="qc-regen-btn" style="padding:6px 14px;font-size:13px">
+        Regenerate ${dirty.length} flagged chapter(s)</button>
+      <span style="font-size:12px;color:var(--color-neutral-700)">Runs them in one batch. Chapters marked finished are excluded.</span>
+    </div>` : ""}
+    <div id="qc-report-body" style="display:none">${sections}</div>`;
+
+  const header = el.querySelector("#qc-report-header");
+  header.addEventListener("click", () => {
+    const body = el.querySelector("#qc-report-body");
+    const open = body.style.display !== "none";
+    body.style.display = open ? "none" : "block";
+    el.querySelector("#qc-report-caret").textContent = open ? "\u25b8" : "\u25be";
+  });
+
+  const regen = el.querySelector("#qc-regen-btn");
+  if (regen) {
+    regen.addEventListener("click", async () => {
+      regen.disabled = true;
+      try {
+        const { job_id } = await api("/api/narration/generate-chapters", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ labels: state.qcDirtyLabels }),
+        });
+        attachJob("narration_batch", job_id);
+      } catch (e) {
+        document.getElementById("qc-pass-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+        regen.disabled = false;
+      }
+    });
+  }
+}
+
+// Badges the chapter cards themselves, so the dirty state is visible where
+// the Regenerate button for that chapter is -- not only inside the report.
+function markDirtyChapters() {
+  const labels = new Set(state.qcDirtyLabels || []);
+  for (const card of document.querySelectorAll("[data-chapter-label]")) {
+    const existing = card.querySelector('[data-role="dirty"]');
+    if (existing) existing.remove();
+    if (!labels.has(card.dataset.chapterLabel)) continue;
+    const tag = document.createElement("span");
+    tag.className = "tag tag-warn";
+    tag.dataset.role = "dirty";
+    tag.textContent = "needs regeneration";
+    tag.title = "The QC pass found chunks whose current text has no matching clip";
+    const chunks = card.querySelector('[data-role="chunks"]');
+    if (chunks) chunks.after(tag);
+  }
 }
 
 document.getElementById("qc-pass-btn").addEventListener("click", async () => {
@@ -3884,7 +3948,7 @@ function renderNarrationStatus() {
     header.style.cssText = "display:flex;align-items:center;gap:8px";
     header.innerHTML = `
       <div style="font-weight:700;flex:1">Chapter ${chapter.label}</div>
-      <span class="tag ${chapter.accepted ? "tag-accent-2" : (NARRATION_STATUS_TAG[chapter.status] || "tag-neutral")}" data-role="status">${chapter.accepted && chapter.status === "partial" ? "accepted" : chapter.status}</span>
+      <span class="tag ${chapter.accepted ? "tag-accent-2" : (NARRATION_STATUS_TAG[chapter.status] || "tag-neutral")}" data-role="status">${chapter.accepted ? "finished" : chapter.status}</span>
       <span style="font-size:12px;color:var(--color-neutral-700)" data-role="chunks">${chapter.done_chunks}/${chapter.total_chunks} chunk(s)</span>
       ${skippedBadge(chapter)}
     `;
@@ -3909,13 +3973,17 @@ function renderNarrationStatus() {
     // remaining failures provably cannot succeed (bare URLs in back matter
     // hit the runaway cap on every seed), retrying them every run is pure
     // cost -- but the chapter should still read as deliberate, not done.
-    if (chapter.status === "partial" || chapter.accepted) {
+    // Shown for every chapter, not just partial ones. "Finished" means "I
+    // have listened to this and I am not going back" -- which is exactly the
+    // thing you want to say about a chapter that already reads as done, and
+    // the old condition made it unsayable for precisely those.
+    {
       const acceptWrap = document.createElement("label");
       acceptWrap.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;color:var(--color-neutral-700)";
       const acceptBtn = document.createElement("button");
       acceptBtn.className = "ab-toggle" + (chapter.accepted ? " on" : "");
       acceptBtn.innerHTML = '<span class="ab-toggle-knob"></span>';
-      acceptBtn.title = "Treat this chapter as finished -- Generate all will skip it";
+      acceptBtn.title = "Mark finished -- excluded from Generate all, QC findings and any bulk regeneration. Reversible.";
       acceptBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         acceptBtn.disabled = true;
@@ -3934,7 +4002,7 @@ function renderNarrationStatus() {
         }
       });
       acceptWrap.appendChild(acceptBtn);
-      acceptWrap.appendChild(document.createTextNode("accepted"));
+      acceptWrap.appendChild(document.createTextNode("finished"));
       // The header itself is the expand/collapse hit area (see below), so the
       // toggle must not double as "show details".
       acceptWrap.addEventListener("click", ev => ev.stopPropagation());
@@ -4076,6 +4144,7 @@ document.getElementById("orphan-speakers-btn").addEventListener("click", async (
     document.getElementById("orphan-speakers-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
     btn.disabled = false;
   }
+  markDirtyChapters();  // survives a redraw of the list
 });
 
 // Scalar/short fields worth a per-field diff choice when merging. Aliases

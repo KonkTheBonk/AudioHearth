@@ -147,6 +147,7 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
         if progress_callback:
             progress_callback({"message": message, **extra})
 
+    finished = narration.read_accepted(vault_path, book_name)
     statuses = narration.book_narration_status(text, chapters, characters, vault_path, book_name)
     report(f"Checking {len(statuses)} chapter(s)...", current=0, total=len(statuses))
 
@@ -159,10 +160,17 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
                 problems.append({"check": check["id"], "label": check["label"],
                                  "severity": check["severity"], **found})
                 blocked = blocked or check["blocks_audio_checks"]
-        entry = {"label": status["label"], "status": status["status"],
+        is_finished = status["label"] in finished
+        entry = {"label": status["label"], "status": status["status"], "finished": is_finished,
                  "done_chunks": status.get("done_chunks", 0), "total_chunks": status.get("total_chunks", 0),
-                 "problems": problems, "checked_audio": False, "clips_resolved": 0}
+                 "problems": [] if is_finished else problems, "checked_audio": False, "clips_resolved": 0}
         results.append(entry)
+        # A finished chapter is excluded from the expensive phase and from
+        # every count. The flag means "I have listened to this and I am not
+        # going back", so reporting findings for it is noise that hides the
+        # findings that still matter.
+        if is_finished:
+            continue
         if not blocked and status["status"] in ("done", "partial") and status.get("done_chunks"):
             inspectable.append(entry)
 
@@ -202,11 +210,13 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
 
     flagged = [r for r in results if any(p["severity"] == "warn" for p in r["problems"])]
     informational = [r for r in results if r["problems"] and r not in flagged]
+    excluded = [r["label"] for r in results if r["finished"]]
     summary = {
         "chapters": len(results),
+        "excluded_finished": len(excluded),
         "audio_checked": sum(1 for r in results if r["checked_audio"]),
         "needs_render": needs_render,
-        "clean": len(results) - len(flagged) - len(informational),
+        "clean": len(results) - len(flagged) - len(informational) - len(excluded),
         "flagged": len(flagged),
         "informational": len(informational),
         "by_check": {c["id"]: sum(1 for r in results for p in r["problems"] if p["check"] == c["id"])
