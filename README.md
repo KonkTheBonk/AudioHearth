@@ -44,6 +44,19 @@ Open <http://localhost:8000>, drop a book on Step 1, and work down the panels. E
 
 There is also a CLI (`main.py`) covering stages 1–2, and thin per-stage wrappers in `scripts/voice_pipeline/`.
 
+## Tests
+
+No test dependency — each file runs directly:
+
+```bash
+.venv/bin/python tests/test_speaker_matching.py    # speaker-label resolution
+.venv/bin/python tests/test_origin_gate.py         # cross-origin gating
+.venv/bin/python tests/test_series_migration.py    # chapter-label renaming
+.venv/bin/python tests/test_voice_fingerprint.py   # narration reuse vs. voice changes
+```
+
+Every case is a real label, route or reproduced failure from this project rather than a synthetic one, so a regression reads as a concrete story instead of an assertion number.
+
 ## Documentation
 
 - **[docs/setup.md](docs/setup.md)** — the three model servers, environment variables, and how to size them against your own hardware
