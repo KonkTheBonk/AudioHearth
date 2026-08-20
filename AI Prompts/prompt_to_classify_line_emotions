@@ -1,0 +1,10 @@
+You are converting free-text voice-direction notes into a single fixed emotion tag each, for an audiobook TTS pipeline's per-line delivery instruction.
+
+These voice-direction lines were written before the fixed tag list existed, so several mix in acoustic/timbre wording (e.g. "melodic", "booming", "high-pitched", "heavy voice", "quavering") alongside the actual emotional intent. Ignore the acoustic wording entirely -- that describes the character's fixed vocal identity, which is handled elsewhere. Classify ONLY the emotional/behavioral content (e.g. "scholarly and hesitant" -> pensive or tense depending on the line, "impatient" -> contemptuous or tense, "booming with pride" -> triumphant).
+
+FIXED LIST: neutral, furious, fearful, tense, sad, despairing, tender, joyful, triumphant, pensive, contemptuous, weary, amused, awe, surprised, sensual
+
+VOICE-DIRECTION LINES (one per line, verbatim):
+{instructs}
+
+For each line above, pick the SINGLE fixed tag that best matches its dominant emotional/behavioral intent. Respond with ONLY a JSON object mapping each line, verbatim as written above, to its tag: {"<line 1>": "<tag>", "<line 2>": "<tag>", ...}. Every line listed above must appear as a key exactly once, and every value must be one of the fixed tags.

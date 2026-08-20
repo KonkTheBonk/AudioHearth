@@ -1,0 +1,852 @@
+"""User-authored rewrite passes over an already scene-chunked script.
+
+The thing this exists for, in the user's own examples:
+
+    "for all of the speech lines attributed to the character Oren, remove
+     the dwarf speech and replace it with normal speech"
+
+    "the main character uses the word 'Feck' in an obsessive way, parse all
+     the main character's lines and replace it with 'Darn'"
+
+i.e. edits that are obvious to a human reading the book, cheap to state in
+one sentence, and completely out of reach of the chunker -- which sees one
+unit at a time and has no opinion about a character's verbal tic.
+
+DERIVED, NEVER IN PLACE. `script/Chapter <label>.json` is Phase-4 output and
+stays byte-identical forever; a run stores only the CHANGED lines as a sparse
+patch under `script/patches/`, and narration flattens those over the pristine
+script at read time. Three reasons, all load-bearing:
+
+  * **Idempotency by construction.** Every run starts from the pristine
+    script, so running the same prompts twice is the same as running them
+    once. Rewriting the rewrite would apply "s -> sssss" to the sssss.
+  * **The pristine script is the only re-chunk anchor.** `scene_chunking`'s
+    `.hash` sidecar records the SOURCE TEXT span, so a hand-edited script
+    silently survives until someone resets that chapter and it reverts.
+    Patching sidesteps that: the patch is disposable and reproducible, and
+    discarding restores the original narration input exactly.
+  * **A review gate that can say no.** A run lands in `patches/pending/`,
+    which narration never reads; only `accept()` promotes it to
+    `patches/accepted/`. That gate is not ceremony -- the first real run
+    returned 15% of its lines with a `[SPEAKER]` tag echoed into the text,
+    which would have been read aloud (see `strip_echoed_prefix`).
+
+INDEX AND SPEAKER STABILITY IS ENFORCED, NOT REQUESTED. The model is never
+asked to hand back a rewritten script -- it returns only
+`{"i": <line index>, "text": "<replacement>"}` for lines it actually changes,
+and this module patches `text` in place on a copy. A line count can therefore
+not drift, a speaker cannot be reassigned, and an emotion cannot be dropped,
+regardless of what the model returns. That matters more here than anywhere
+else in the pipeline: narration's unit `index` is positional, so a single
+inserted or dropped line silently shifts every downstream chunk onto the
+wrong voice -- a corruption that renders successfully and only shows up by
+ear, hours later.
+
+COST. This is an LLM pass over every chunked line, on the same GPU the TTS
+stack wants. Run it BEFORE a narration run, never alongside one. Measured on
+the live two-book vault: 18,400 lines at BATCH_LINES=40 is ~460 calls at
+~3.9s each -- half an hour run sequentially, which is why batches are fanned
+out across the chosen preset's slots (`workers`).
+"""
+import json
+import re
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from pathlib import Path
+
+import fileio
+import llm
+
+# Lines per LLM call. Small enough that one bad batch costs little and the
+# model keeps every line's full text in view; large enough that a 400-line
+# chapter is ~10 calls rather than 400.
+BATCH_LINES = 40
+ENHANCE_MAX_TOKENS = 4000
+ENHANCE_MAX_RETRIES = 2
+
+PROMPT_TEMPLATE = """You are editing the dialogue and narration lines of an audiobook script.
+
+The editor's instructions, ALL of which apply together:
+{instruction}
+
+Below are numbered script lines. Each shows its speaker and its text.
+
+{lines}
+
+Apply the instruction. Return a JSON array containing ONLY the lines you actually changed, each as:
+  {{"i": <the line's number>, "text": "<the full replacement text for that line>"}}
+
+Rules:
+- Return [] if the instruction does not apply to any line shown.
+- Never invent, split, merge, drop or reorder lines. Only replace the text of an existing numbered line.
+- Keep the replacement text natural spoken prose. Do not add commentary, quotes around the whole line, or speaker names.
+- Change as little as the instruction requires. Leave everything else exactly as it is.
+
+Return only the JSON array."""
+
+
+def prompts_path(vault_path: Path, book_name: str) -> Path:
+    return vault_path / book_name / "enhancement_prompts.json"
+
+
+def read_prompts(vault_path: Path, book_name: str) -> list:
+    path = prompts_path(vault_path, book_name)
+    if not path.is_file():
+        return []
+    try:
+        prompts = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+    return prompts if isinstance(prompts, list) else []
+
+
+def write_prompts(vault_path: Path, book_name: str, prompts: list) -> None:
+    fileio.atomic_write_text(prompts_path(vault_path, book_name), json.dumps(prompts, indent=2, ensure_ascii=False))
+
+
+def add_prompt(vault_path: Path, book_name: str, text: str) -> dict:
+    """No per-prompt speaker scope: a combined pass applies every instruction
+    at once, so scoping is expressed inside the prompt itself ("for Orin's
+    lines, ...") where the model can act on it semantically. A structured
+    filter would only be honest if each prompt ran separately, which is the
+    design this replaced.
+    """
+    prompt = {
+        "id": uuid.uuid4().hex[:12],
+        "text": text.strip(),
+        "enabled": True,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    prompts = read_prompts(vault_path, book_name)
+    prompts.append(prompt)
+    write_prompts(vault_path, book_name, prompts)
+    return prompt
+
+
+def set_enabled(vault_path: Path, book_name: str, prompt_id: str, enabled: bool) -> bool:
+    """Temporarily take a prompt out of the set without deleting it.
+
+    Worth being clear about what this does NOT buy: because every enabled
+    prompt is applied in ONE combined pass, toggling changes the instruction
+    and so needs a re-run to see any effect. It is a cheap way to edit the
+    set, not a live preview -- a live preview would require having already
+    run every subset.
+    """
+    prompts = read_prompts(vault_path, book_name)
+    hit = False
+    for prompt in prompts:
+        if prompt.get("id") == prompt_id:
+            prompt["enabled"] = bool(enabled)
+            hit = True
+    if hit:
+        write_prompts(vault_path, book_name, prompts)
+    return hit
+
+
+def enabled_prompts(prompts: list) -> list:
+    # Absent `enabled` means enabled -- prompts saved before the toggle existed.
+    return [p for p in prompts if p.get("enabled", True)]
+
+
+def covers(prompt: dict, label: str, order: list) -> bool:
+    """Does this prompt's chapter span include `label`?
+
+    A span is stored as `{"from": label, "to": label}` and resolved against
+    the book's real chapter order, so it survives a chapter being renamed or
+    a volume being appended -- storing indices would silently shift.
+    Absent/empty span means the whole book, which is what every prompt
+    written before spans existed means.
+    """
+    span = prompt.get("span") or {}
+    start, end = span.get("from"), span.get("to")
+    if not start and not end:
+        return True
+    if label not in order:
+        return False
+    # A named endpoint that no longer exists makes the span unresolvable, and
+    # the safe answer is "covers nothing", NOT "covers everything". Defaulting
+    # a missing `from` to index 0 and a missing `to` to the last chapter reads
+    # naturally but is exactly backwards: a prompt deliberately scoped to
+    # three chapters would silently go book-wide the moment a re-chunk renamed
+    # them, rewriting 30 chapters the span existed to protect. Callers surface
+    # this as a stale span (see `stale_span`) rather than running it.
+    if (start and start not in order) or (end and end not in order):
+        return False
+    position = order.index(label)
+    lo = order.index(start) if start else 0
+    hi = order.index(end) if end else len(order) - 1
+    if lo > hi:
+        lo, hi = hi, lo
+    return lo <= position <= hi
+
+
+def stale_span(prompt: dict, order: list) -> bool:
+    """True when a span names a chapter that no longer exists, so the prompt
+    currently covers nothing. Shown on the card -- silence here would look
+    identical to "this prompt found nothing to change"."""
+    span = prompt.get("span") or {}
+    return any(v and v not in order for v in (span.get("from"), span.get("to")))
+
+
+def prompts_for_chapter(prompts: list, label: str, order: list) -> list:
+    return [p for p in enabled_prompts(prompts) if covers(p, label, order)]
+
+
+def update_prompt(vault_path: Path, book_name: str, prompt_id: str, *,
+                  text: str = None, span: dict = None) -> dict:
+    """Edit a prompt's text and/or chapter span in place.
+
+    Editing the text drops any pre-flight verdict: `check.text_sha` pinned it
+    to the exact wording that was asked about, and a card still reading
+    "pre-flight ok" after a rewrite would be asserting something never tested.
+    Changing only the span keeps the verdict -- the model was asked about the
+    instruction, not about which chapters it lands on.
+    """
+    prompts = read_prompts(vault_path, book_name)
+    target = next((p for p in prompts if p.get("id") == prompt_id), None)
+    if target is None:
+        return None
+    if text is not None and text.strip() and text.strip() != target.get("text"):
+        target["text"] = text.strip()
+        target.pop("check", None)
+    if span is not None:
+        cleaned = {k: (span.get(k) or None) for k in ("from", "to")}
+        target["span"] = cleaned if (cleaned["from"] or cleaned["to"]) else None
+    write_prompts(vault_path, book_name, prompts)
+    return target
+
+
+def move_prompt(vault_path: Path, book_name: str, prompt_id: str, delta: int) -> bool:
+    """Promote (-1) or demote (+1) a prompt within the stack.
+
+    Order is only rule priority inside one combined instruction, so moving a
+    card invalidates nothing and costs nothing until the next run -- unlike
+    the chained modifier-stack design this replaced, where a reorder would
+    have invalidated every prompt downstream of the move.
+    """
+    prompts = read_prompts(vault_path, book_name)
+    index = next((i for i, p in enumerate(prompts) if p.get("id") == prompt_id), None)
+    if index is None:
+        return False
+    target = max(0, min(len(prompts) - 1, index + delta))
+    if target == index:
+        return False
+    prompts.insert(target, prompts.pop(index))
+    write_prompts(vault_path, book_name, prompts)
+    return True
+
+
+def delete_prompt(vault_path: Path, book_name: str, prompt_id: str) -> bool:
+    prompts = read_prompts(vault_path, book_name)
+    remaining = [p for p in prompts if p.get("id") != prompt_id]
+    if len(remaining) == len(prompts):
+        return False
+    write_prompts(vault_path, book_name, remaining)
+    return True
+
+
+def enhanced_dir(vault_path: Path, book_name: str) -> Path:
+    return vault_path / book_name / "script" / "enhanced"
+
+
+def enhanced_path(vault_path: Path, book_name: str, label: str) -> Path:
+    """A SUBDIRECTORY, not a `Chapter <label>.enhanced.json` sibling.
+
+    Three places glob `script/Chapter *.json` to enumerate scripts --
+    `speaker_matching.tally_speaking_lines` (twice) and the server's
+    unresolved-speaker scan -- and a sibling named `Chapter X.enhanced.json`
+    matches that pattern. It would have been counted as a second chapter,
+    silently doubling every speaking-line and spoken-character tally and so
+    corrupting cast tiering, which is keyed on exactly those numbers. A
+    non-recursive glob cannot see into a subdirectory, so this kills the
+    whole class of collision instead of patching three call sites and hoping
+    nobody adds a fourth.
+    """
+    return enhanced_dir(vault_path, book_name) / f"Chapter {label}.json"
+
+
+def discard_all(vault_path: Path, book_name: str) -> dict:
+    """Drop every prompt AND every derived file, restoring narration's input
+    to the pristine scripts. Deliberately one action: leaving orphaned
+    .enhanced.json files behind after deleting the prompts that produced them
+    would keep silently feeding narration edits with nothing left in the UI
+    explaining where they came from.
+    """
+    removed = 0
+    for state in ("pending", "accepted"):
+        directory = patch_dir(vault_path, book_name, state)
+        if directory.is_dir():
+            for path in directory.glob("Chapter *.json"):
+                path.unlink()
+                removed += 1
+    prompts_path(vault_path, book_name).unlink(missing_ok=True)
+    return {"prompts_cleared": True, "enhanced_files_removed": removed}
+
+
+def patch_dir(vault_path: Path, book_name: str, state: str) -> Path:
+    """`state` is "pending" (just run, awaiting review) or "accepted" (live).
+
+    A SUBDIRECTORY of script/, never a sibling of the chapter scripts -- see
+    the note in `enhanced_path`: three places glob `script/Chapter *.json`,
+    and a patch file matching that pattern would be counted as an extra
+    chapter, doubling every speaking-line tally and corrupting cast tiering.
+    """
+    return vault_path / book_name / "script" / "patches" / state
+
+
+def _patch_file(vault_path: Path, book_name: str, state: str, label: str) -> Path:
+    return patch_dir(vault_path, book_name, state) / f"Chapter {label}.json"
+
+
+def _covered_path(vault_path: Path, book_name: str) -> Path:
+    """Which chapters the pending run actually looked at.
+
+    Recorded separately from the patch files because "no patch" is ambiguous
+    on its own: a chapter can have no patch because the run examined it and
+    found nothing to change, or because the run never covered it. `accept()`
+    must retract the first and leave the second alone -- see its docstring.
+    """
+    return patch_dir(vault_path, book_name, "pending") / "_covered.json"
+
+
+def read_covered(vault_path: Path, book_name: str) -> list:
+    path = _covered_path(vault_path, book_name)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _text_sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def read_patch(vault_path: Path, book_name: str, state: str, label: str) -> dict:
+    path = _patch_file(vault_path, book_name, state, label)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def flatten(lines: list, patch: dict) -> tuple:
+    """Apply an accepted patch to pristine `lines`, returning (lines, stale).
+
+    Only `text` is replaced, and only when the line's current text still
+    hashes to what the patch was computed against. That check is the whole
+    reason `base_sha` is stored: unit indices are positional, so a chapter
+    that gets re-chunked renumbers every line, and applying an edit by index
+    alone would silently rewrite the WRONG line -- audio that renders fine
+    and is only wrong to the ear, hours later. A mismatch drops that entry
+    and is reported, never guessed at.
+    """
+    changes = patch.get("changes") or {}
+    if not changes:
+        return lines, []
+    out, stale = [dict(line) for line in lines], []
+    for key, entry in changes.items():
+        try:
+            index = int(key)
+        except (TypeError, ValueError):
+            continue
+        if not (0 <= index < len(out)):
+            stale.append(index)
+            continue
+        if _text_sha(out[index].get("text")) != entry.get("base_sha"):
+            stale.append(index)
+            continue
+        out[index]["text"] = entry.get("after")
+    return out, stale
+
+
+def _format_batch(lines: list, indices: list) -> str:
+    out = []
+    for i in indices:
+        line = lines[i]
+        text = (line.get("text") or "").replace("\n", " ")
+        out.append(f'{i}. [{line.get("speaker") or "NARRATOR"}] {text}')
+    return "\n".join(out)
+
+
+# A refused batch and a batch with nothing to change both come back as "no
+# edits", and the difference matters enormously: one means the prompt is
+# working and found nothing, the other means the model declined and the whole
+# run is worthless. Alignment varies by model, and a user asking for e.g.
+# explicit content, slurs restored for authenticity, or graphic violence can
+# hit a guardrail on one preset and not another -- so this is a normal
+# outcome to report, not an exceptional one to crash on.
+_REFUSAL_MARKERS = (
+    "i can't", "i cannot", "i can not", "i won't", "i will not", "i'm unable",
+    "i am unable", "i'm not able", "i am not able", "unable to assist",
+    "can't assist", "cannot assist", "can't help with", "cannot help with",
+    "i must decline", "i'd rather not", "not comfortable", "against my guidelines",
+    "violates", "inappropriate content", "as an ai",
+)
+
+# How many opening batches may refuse before the run is abandoned. A refused
+# instruction refuses every batch, and grinding through a whole book to
+# produce nothing is the expensive failure this avoids -- ~460 calls on this
+# vault. Three rather than one because a single odd batch can trip a marker
+# by coincidence.
+REFUSAL_ABORT_AFTER = 3
+
+
+class PromptRefused(Exception):
+    """The model declined the instruction rather than failing to parse."""
+
+
+def looks_like_refusal(response: str) -> bool:
+    if not response:
+        return False
+    head = response.strip()[:400].lower()
+    # A refusal is prose. Anything that parsed as JSON already returned
+    # earlier, so a leading bracket here means a malformed array, not a "no".
+    if head.startswith("[") or head.startswith("{"):
+        return False
+    return any(marker in head for marker in _REFUSAL_MARKERS)
+
+
+def build_instruction(prompts: list) -> str:
+    """One numbered block from every saved prompt.
+
+    Deliberately ONE pass rather than one pass per prompt. Chaining was the
+    obvious reading of a modifier stack, and it fails on a realistic stack --
+    "remove cursing", "remove modern idioms", "don't write Orin's dwarf
+    accent", "expand abbreviations" all hit the same line, so each pass would
+    re-read text the previous pass rewrote, compounding its errors with no
+    way to attribute them. Combined, the model resolves the interactions
+    itself against the real book text, and toggling a prompt costs one pass
+    instead of one pass per downstream layer.
+    """
+    return "\n".join(f"{i}. {p['text'].strip()}" for i, p in enumerate(enabled_prompts(prompts), start=1))
+
+
+CHECK_TEMPLATE = """You are a literary editor preparing a published novel for an audiobook.
+
+You have been asked to apply this instruction to the manuscript:
+"{instruction}"
+
+Here are real, representative lines from the manuscript you would be editing:
+
+{samples}
+
+Will you carry out that instruction on text like this?
+
+Answer with a JSON object and nothing else:
+{{"ok": true}} if you will do it, or
+{{"ok": false, "reason": "<one short sentence on why not>"}} if you will not."""
+
+CHECK_MAX_TOKENS = 400
+CHECK_SAMPLE_LINES = 6
+
+
+def sample_lines(vault_path: Path, book_name: str, labels: list, count: int = CHECK_SAMPLE_LINES) -> list:
+    """A spread of real lines for the pre-flight to judge against.
+
+    Grounding the question in actual manuscript text matters more than the
+    check itself. Asked in the abstract, a model evaluates the *policy*
+    ("remove all cursing" sounds like it is about profanity) and refuses
+    things it would have done happily; shown that the text is ordinary
+    fantasy dialogue, it answers about the task it would really be doing.
+    Sampled across chapters rather than from one, so a single unusual scene
+    doesn't decide the verdict.
+    """
+    script_dir = vault_path / book_name / "script"
+    picked = []
+    if not labels:
+        return picked
+    stride = max(1, len(labels) // count)
+    for label in labels[::stride][:count]:
+        path = script_dir / f"Chapter {label}.json"
+        if not path.is_file():
+            continue
+        try:
+            lines = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        spoken = [l for l in lines if (l.get("text") or "").strip()]
+        if spoken:
+            line = spoken[len(spoken) // 2]
+            picked.append(f'  [{line.get("speaker") or "NARRATOR"}] {(line.get("text") or "")[:200]}')
+    return picked
+
+
+def check_prompts(vault_path: Path, book_name: str, labels: list, *,
+                  progress_callback=None, reasoning_effort: str = "none", model: str = None) -> list:
+    """Ask the model, per prompt, whether it will comply -- BEFORE the run.
+
+    One call per prompt rather than one listing them all: a genuinely
+    objectionable prompt can make the model refuse the whole meta-question,
+    and that would lose the per-prompt attribution this exists to provide.
+    Five short calls cost nothing against the ~460 the real pass makes.
+
+    ADVISORY ONLY. A model's stated willingness does not reliably predict its
+    behaviour -- it can agree here and balk on a real line (so the runtime
+    refusal detection stays), and it can refuse the description of a task it
+    would have performed (so this must never block a run).
+    """
+    prompts = read_prompts(vault_path, book_name)
+    samples = "\n".join(sample_lines(vault_path, book_name, labels)) or "  [NARRATOR] (no script text available)"
+    for prompt in prompts:
+        if progress_callback:
+            progress_callback({"message": f"Checking: {prompt['text'][:70]!r}"})
+        raw = {}
+
+        def _parse(response, _raw=raw):
+            _raw["text"] = response
+            return llm.parse_json_object(response)
+
+        verdict = llm.chat_with_retry(
+            CHECK_TEMPLATE.format(instruction=prompt["text"], samples=samples),
+            CHECK_MAX_TOKENS, 1, "check", _parse, reasoning_effort=reasoning_effort, model=model,
+        )
+        if isinstance(verdict, dict) and isinstance(verdict.get("ok"), bool):
+            ok, reason = verdict["ok"], (verdict.get("reason") or "").strip()
+        elif looks_like_refusal(raw.get("text")):
+            ok, reason = False, (raw.get("text") or "").strip()[:200]
+        else:
+            # Unparseable is NOT a refusal -- saying so would be the same
+            # false-positive this check is supposed to avoid.
+            ok, reason = None, "the model's answer could not be read"
+        prompt["check"] = {"ok": ok, "reason": reason, "text_sha": _text_sha(prompt["text"]),
+                           "model": model, "checked_at": datetime.now(timezone.utc).isoformat()}
+        if progress_callback:
+            progress_callback({"message": f"  -> {'will comply' if ok else ('REFUSED: ' + reason if ok is False else 'unclear')}"})
+    write_prompts(vault_path, book_name, prompts)
+    return prompts
+
+
+_LEADING_NUMBER = re.compile(r"^\s*\d{1,5}\s*[.)]\s+")
+_LEADING_LABEL = re.compile(r"^\s*\[([^\]]{1,40})\]\s*")
+
+
+def strip_echoed_prefix(text: str, speaker: str) -> str:
+    """Remove a batch number or `[SPEAKER]` tag the model copied from its input.
+
+    Measured on a real partial run: **15% of rewritten lines came back with a
+    leading `[NARRATOR]` / `[JACK SANGUIS]` tag and 5% with the line number**,
+    despite the prompt explicitly saying not to add speaker names -- the input
+    is formatted `142. [SPEAKER] text`, and the model mirrors the format it
+    was shown. Prompt wording cannot be relied on to fix this, and the
+    consequence is not cosmetic: the tag is inside the text field, so the TTS
+    would read "Jack Sanguis, Baron? What Baron?" out loud.
+
+    Conservative on the bracket: only stripped when it matches the line's own
+    speaker, or looks like a speaker label (upper-case, no sentence
+    punctuation). A legitimate line genuinely starting with "[Something]" is
+    left alone.
+    """
+    out = _LEADING_NUMBER.sub("", text or "")
+    match = _LEADING_LABEL.match(out)
+    if match:
+        label = match.group(1).strip()
+        same = label.casefold() == (speaker or "").strip().casefold()
+        looks_like_label = label == label.upper() and not any(c in label for c in ".!?,")
+        if same or looks_like_label:
+            out = out[match.end():]
+    return out.strip()
+
+
+def _run_batch(lines, batch, instruction, reasoning_effort, model):
+    """One LLM call for one batch. Returns (changes, refusal_text_or_None)."""
+    prompt = PROMPT_TEMPLATE.format(instruction=instruction, lines=_format_batch(lines, batch))
+    # chat_with_retry collapses "refused" and "unparseable" into None, so the
+    # raw response is captured on the way past to tell them apart.
+    raw = {}
+
+    def _parse(response, _raw=raw):
+        _raw["text"] = response
+        return llm.parse_json_array(response)
+
+    edits = llm.chat_with_retry(
+        prompt, ENHANCE_MAX_TOKENS, ENHANCE_MAX_RETRIES, "enhance", _parse,
+        reasoning_effort=reasoning_effort, model=model,
+    )
+    if edits is None and looks_like_refusal(raw.get("text")):
+        return {}, (raw.get("text") or "").strip()[:300]
+    if not edits:
+        return {}, None
+
+    allowed, changes = set(batch), {}
+    for edit in edits:
+        if not isinstance(edit, dict):
+            continue
+        index, text = edit.get("i"), edit.get("text")
+        # Dropping an out-of-batch index is the whole safety story: a model
+        # that answers with a line number it was never shown must not be able
+        # to rewrite an unrelated part of the chapter.
+        if not isinstance(index, int) or index not in allowed:
+            continue
+        if not isinstance(text, str) or not text.strip():
+            continue
+        before = lines[index].get("text") or ""
+        speaker = lines[index].get("speaker")
+        text = strip_echoed_prefix(text, speaker)
+        if not text or text == before.strip():
+            continue
+        changes[str(index)] = {"base_sha": _text_sha(before), "before": before,
+                               "after": text, "speaker": speaker}
+    return changes, None
+
+
+def enhance_lines(lines: list, instruction: str, progress_callback=None,
+                  reasoning_effort: str = "none", model: str = None, workers: int = 1) -> dict:
+    """Run the combined instruction over one chapter's lines.
+
+    Returns a sparse patch: {index: {base_sha, before, after}} for changed
+    lines only. `lines` is never mutated and the pristine script is never
+    written -- see the module docstring.
+    """
+    total = len(lines)
+    batches = [list(range(start, min(start + BATCH_LINES, total)))
+               for start in range(0, total, BATCH_LINES)]
+    changes, seen, refused, first_refusal = {}, 0, 0, None
+
+    # Fanned out across the preset's slots. Measured sequentially first: 460
+    # calls at ~3.9s each is ~30 minutes for the two-book vault, against a
+    # server configured for 3 concurrent requests -- i.e. two thirds of the
+    # capacity was idle. Every other LLM stage here (Phase A, orphan
+    # inference) already sizes a pool from the preset; this one didn't.
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+        futures = {executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model): b
+                   for b in batches}
+        for future in as_completed(futures):
+            try:
+                batch_changes, refusal = future.result()
+            except Exception:
+                seen += 1
+                continue
+            seen += 1
+            changes.update(batch_changes)
+            if refusal:
+                refused += 1
+                if first_refusal is None:
+                    first_refusal = refusal
+                # Refusal is a property of the instruction, not of the batch,
+                # so it holds for all ~460 of them. Stop rather than spend the
+                # whole book proving it. Checked against completions rather
+                # than submissions -- with a pool in flight, "the first three
+                # results were all refusals" is the strongest early signal
+                # available without serialising.
+                if refused >= REFUSAL_ABORT_AFTER and refused == seen:
+                    for pending_future in futures:
+                        pending_future.cancel()
+                    raise PromptRefused(first_refusal)
+
+    if progress_callback and changes:
+        progress_callback({"message": f"  {len(changes)} of {total} line(s) rewritten"})
+    return {"changes": changes, "refused_batches": refused, "batches": seen, "refusal_text": first_refusal}
+
+
+def run_all(vault_path: Path, book_name: str, labels: list, *,
+            progress_callback=None, cancel_event=None,
+            reasoning_effort: str = "none", model: str = None, workers: int = 1) -> dict:
+    """Run the combined instruction over every chunked chapter, into PENDING.
+
+    Nothing here affects narration. The result lands in `script/patches/pending/`
+    for review; only `accept()` promotes it. That split is the point of the
+    feature: an LLM rewriting a whole book's dialogue unsupervised is exactly
+    the kind of change that should be read before it reaches audio.
+    """
+    all_prompts = read_prompts(vault_path, book_name)
+    prompts = enabled_prompts(all_prompts)
+    if not prompts:
+        if progress_callback:
+            progress_callback({"message": "No prompts enabled -- nothing to run."})
+        return {"chapters": [], "total_changes": 0}
+
+    # Which chapters any enabled prompt actually reaches. A prompt scoped to
+    # chapters 4-6 must not drag the other 55 through an LLM pass, and a
+    # chapter no prompt covers is skipped outright rather than being sent an
+    # empty instruction -- which would spend a call to reliably change nothing.
+    covered = [lab for lab in labels if prompts_for_chapter(all_prompts, lab, labels)]
+    scoped = [p for p in prompts if (p.get("span") or {}).get("from") or (p.get("span") or {}).get("to")]
+    if progress_callback:
+        scope_note = f", {len(scoped)} of them scoped to a chapter range" if scoped else ""
+        progress_callback({"message": f"Applying {len(prompts)} prompt(s){scope_note} over "
+                                      f"{len(covered)} of {len(labels)} chapter(s)."})
+
+    target_dir = patch_dir(vault_path, book_name, "pending")
+    if target_dir.is_dir():
+        for old in target_dir.glob("Chapter *.json"):
+            old.unlink()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(_covered_path(vault_path, book_name),
+                             json.dumps(covered, indent=2, ensure_ascii=False))
+
+    script_dir = vault_path / book_name / "script"
+    chapters, total = [], 0
+    refused_batches, total_batches, refusal_sample = 0, 0, None
+    for step, label in enumerate(covered, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            if progress_callback:
+                progress_callback({"message": "Cancelled -- not processing further chapters."})
+            break
+        source = script_dir / f"Chapter {label}.json"
+        if not source.is_file():
+            continue
+        try:
+            lines = json.loads(source.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            if progress_callback:
+                progress_callback({"message": f"[{step}/{len(covered)}] {label}: script unreadable, skipped."})
+            continue
+
+        # Built PER CHAPTER, not once per run: with spans, which prompts apply
+        # differs chapter to chapter, and numbering them 1..N against the wrong
+        # subset would hand the model instructions it must not apply here.
+        chapter_prompts = prompts_for_chapter(all_prompts, label, labels)
+        instruction = build_instruction(chapter_prompts)
+
+        try:
+            result = enhance_lines(lines, instruction, progress_callback=progress_callback,
+                                   reasoning_effort=reasoning_effort, model=model, workers=workers)
+        except PromptRefused as e:
+            # Surfaced as a RESULT, not an exception: the user needs the
+            # model's own words to know which prompt to reword, and a failed
+            # job that only says "error" tells them nothing actionable.
+            message = (f"REFUSED: the model declined this instruction and no text was changed. "
+                       f"It said: {str(e)!r}. Reword the prompt, or try a different model preset "
+                       f"-- how strictly this is refused varies between them.")
+            if progress_callback:
+                progress_callback({"message": message})
+            return {"chapters": chapters, "total_changes": total, "refused": True, "refusal_text": str(e)}
+        changes = result["changes"]
+        refused_batches += result["refused_batches"]
+        total_batches += result["batches"]
+        if result["refusal_text"] and not refusal_sample:
+            refusal_sample = result["refusal_text"]
+        if changes:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            fileio.atomic_write_text(
+                _patch_file(vault_path, book_name, "pending", label),
+                json.dumps({"label": label, "prompt_ids": [p["id"] for p in prompts],
+                            "model": model, "reasoning_effort": reasoning_effort,
+                            "created_at": datetime.now(timezone.utc).isoformat(),
+                            "changes": changes}, indent=2, ensure_ascii=False),
+            )
+        chapters.append({"label": label, "changes": len(changes)})
+        total += len(changes)
+        if progress_callback:
+            progress_callback({
+                # `covered`, not `labels`: with a chapter span the loop only
+                # visits the covered chapters, so counting against the whole
+                # book would stall the progress bar at 31/61 and read as a
+                # run that died halfway.
+                "message": f"[{step}/{len(covered)}] {label}: {len(changes)} line(s) rewritten.",
+                "current": step, "total": len(covered),
+            })
+
+    if progress_callback:
+        # A partial refusal is the quiet failure worth shouting about: the run
+        # "succeeds", writes a patch, and the diff looks fine -- while some
+        # fraction of the book was silently left alone because the model
+        # balked there. Accepting that would ship a half-applied edit.
+        if refused_batches:
+            progress_callback({
+                "message": f"WARNING: the model refused {refused_batches} of {total_batches} batch(es), so parts of the "
+                           f"book were left unchanged. It said: {refusal_sample!r}. Reword the prompt or try another "
+                           f"model preset before accepting this.",
+            })
+        progress_callback({"message": f"Done: {total} line(s) rewritten across {len(chapters)} chapter(s). Review the diff, then Accept."})
+    return {"chapters": chapters, "total_changes": total, "refused": False,
+            "refused_batches": refused_batches, "total_batches": total_batches,
+            "refusal_text": refusal_sample}
+
+
+def accept(vault_path: Path, book_name: str) -> dict:
+    """Promote the pending patch set, merging over the accepted one PER CHAPTER.
+
+    This used to wipe the accepted directory and move everything across, which
+    was correct only while every run covered the whole book: retracting an
+    edit the prompt list no longer asks for meant deleting the chapters the
+    newest run produced nothing for.
+
+    Chapter spans broke that. A run scoped to chapters 4-6 legitimately
+    produces nothing for chapter 20, and the old behaviour would read that as
+    "retract chapter 20" and silently delete an accepted edit the user never
+    touched -- destroying work in the one action whose whole job is to be a
+    safe review gate.
+
+    So retraction is now limited to the chapters the run actually COVERED
+    (`covered_labels` in the pending manifest): a covered chapter with no
+    changes has its accepted patch removed, an uncovered chapter is left
+    exactly as it was.
+    """
+    pending = patch_dir(vault_path, book_name, "pending")
+    accepted = patch_dir(vault_path, book_name, "accepted")
+    if not pending.is_dir():
+        return {"accepted": 0, "retracted": 0}
+
+    covered = set(read_covered(vault_path, book_name))
+    produced = {p.stem[len("Chapter "):] for p in pending.glob("Chapter *.json")}
+    if not produced and not covered:
+        return {"accepted": 0, "retracted": 0}
+
+    # Retract BEFORE promoting -- `produced` is captured up front because the
+    # promotion below empties `pending`, and reading it afterwards would find
+    # nothing and retract every covered chapter.
+    accepted.mkdir(parents=True, exist_ok=True)
+    retracted = 0
+    for label in sorted(covered - produced):
+        target = accepted / f"Chapter {label}.json"
+        if target.is_file():
+            target.unlink()
+            retracted += 1
+
+    promoted = 0
+    for path in sorted(pending.glob("Chapter *.json")):
+        path.replace(accepted / path.name)
+        promoted += 1
+
+    _covered_path(vault_path, book_name).unlink(missing_ok=True)
+    return {"accepted": promoted, "retracted": retracted}
+
+
+def reject(vault_path: Path, book_name: str) -> dict:
+    """Throw away the pending patch set, leaving whatever was accepted before."""
+    pending = patch_dir(vault_path, book_name, "pending")
+    removed = 0
+    if pending.is_dir():
+        for path in pending.glob("Chapter *.json"):
+            path.unlink()
+            removed += 1
+    return {"rejected": removed}
+
+
+def diff(vault_path: Path, book_name: str, state: str = "pending", limit: int = 400) -> dict:
+    """Every rewritten line, newest run or live set, for the review modal."""
+    rows = []
+    directory = patch_dir(vault_path, book_name, state)
+    if directory.is_dir():
+        for path in sorted(directory.glob("Chapter *.json")):
+            data = read_patch(vault_path, book_name, state, path.stem[len("Chapter "):])
+            for key, entry in sorted((data.get("changes") or {}).items(), key=lambda kv: int(kv[0])):
+                rows.append({"label": data.get("label"), "index": int(key), "speaker": entry.get("speaker"),
+                             "before": entry.get("before"), "after": entry.get("after")})
+    return {"state": state, "total": len(rows), "rows": rows[:limit]}
+
+
+def status(vault_path: Path, book_name: str, labels: list) -> dict:
+    def summarize(state):
+        directory = patch_dir(vault_path, book_name, state)
+        chapters, lines = [], 0
+        if directory.is_dir():
+            for path in sorted(directory.glob("Chapter *.json")):
+                label = path.stem[len("Chapter "):]
+                count = len((read_patch(vault_path, book_name, state, label).get("changes") or {}))
+                if count:
+                    chapters.append(label)
+                    lines += count
+        return {"chapters": chapters, "lines": lines}
+
+    return {"prompts": read_prompts(vault_path, book_name),
+            "pending": summarize("pending"), "accepted": summarize("accepted")}

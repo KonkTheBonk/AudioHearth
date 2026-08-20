@@ -1,0 +1,4270 @@
+const state = {
+  verifyChapters: false, characters: [], selected: new Set(), forceFresh: false,
+  neutralVoicesLoaded: false, emotionPackLoaded: false, narrationLoaded: false,
+  poolLoaded: false,
+};
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `${res.status} ${res.statusText}`);
+  }
+  return res.json();
+}
+
+function showStep(i) {
+  document.querySelectorAll("[data-panel]").forEach(p => {
+    p.style.display = p.dataset.panel === String(i) ? "flex" : "none";
+  });
+  document.querySelectorAll(".ab-step-num").forEach((el, idx) => {
+    el.classList.toggle("active", idx === i);
+  });
+  if (i === 2 && !state.neutralVoicesLoaded) loadNeutralVoices();
+  if (i === 2 && !state.poolLoaded) loadEmotionPool();
+  if (i === 2 && !state.archetypePoolLoaded) loadArchetypePool();
+  if (i === 3 && !state.emotionPackLoaded) loadEmotionPackStatus();
+  if (i === 4 && !state.narrationLoaded) loadNarrationStatus();
+}
+document.querySelectorAll(".ab-step-btn").forEach(btn => {
+  btn.addEventListener("click", () => showStep(Number(btn.dataset.step)));
+});
+
+// -- help cards ------------------------------------------------------------
+
+document.querySelectorAll(".ab-help").forEach(card => {
+  card.addEventListener("click", () => {
+    const body = card.querySelector("[id$='-body']");
+    body.style.display = body.style.display === "none" ? "block" : "none";
+  });
+});
+
+// -- back to top ------------------------------------------------------------
+
+const toTopBtn = document.getElementById("to-top-btn");
+window.addEventListener("scroll", () => {
+  toTopBtn.classList.toggle("visible", window.scrollY > 400);
+});
+toTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+
+// -- bottom console ------------------------------------------------------------
+
+const consoleWrap = document.getElementById("console-wrap");
+const consoleBody = document.getElementById("console-body");
+document.getElementById("console-header").addEventListener("click", () => {
+  consoleWrap.classList.toggle("open");
+});
+function consoleLog(message) {
+  const line = document.createElement("div");
+  line.textContent = message;
+  consoleBody.appendChild(line);
+  consoleBody.scrollTop = consoleBody.scrollHeight;
+}
+
+// -- config / status ------------------------------------------------------------
+
+async function refreshConfig() {
+  const cfg = await api("/api/config");
+  document.getElementById("path-output").value = cfg.output_dir;
+  document.getElementById("path-vault").value = cfg.vault_path;
+  document.getElementById("book-tag").textContent = cfg.book_name || "no book loaded";
+  if (cfg.read_only) enableReadOnlyMode();
+  return cfg;
+}
+
+// -- read-only mode ------------------------------------------------------------
+// Cosmetic only: the server rejects every state-changing verb by itself
+// (web/access.py), and it has to, because nothing here can be trusted.
+// This exists so a read-only visitor sees why a button won't work instead
+// of clicking it and collecting a 403.
+//
+// Deny-by-default over an allowlist of "safe" controls, mirroring the
+// server's block-by-verb: every button is disabled unless it is explicitly
+// marked as read-only-safe. Enumerating the mutating buttons instead would
+// mean a new one ships live in read-only mode by omission -- the same
+// failure the server-side middleware is shaped to avoid.
+//
+// The allowlist is by marker, never by label. A first cut treated any "▶ …"
+// button as playback and let "▶ Start LLM" through, which restarts a
+// container -- so playback buttons now carry data-read-only-ok where
+// they're built, and nothing is inferred from text.
+// Kept in step with access.READ_ONLY_ALLOWED_POSTS: the similarity checks
+// are marked safe here because the server genuinely permits them. Marking
+// a button safe that the server still blocks would just move the 403 from
+// "can't click" to "clicked and failed".
+const READ_ONLY_SAFE = [
+  ".ab-step-btn",         // step navigation
+  "#to-top-btn",
+  "[data-read-only-ok]",  // playback + the similarity checks, set where they're built
+];
+
+const READ_ONLY_TITLE = "Read-only mode -- this instance can't change anything";
+
+function isReadOnlySafe(el) {
+  return READ_ONLY_SAFE.some(sel => el.matches(sel));
+}
+
+function applyReadOnlyTo(root) {
+  const nodes = root.nodeType === 1 ? [root, ...root.querySelectorAll("button, input[type=file]")] : [];
+  for (const el of nodes) {
+    if (!el.matches || !el.matches("button, input[type=file]")) continue;
+    if (el.tagName === "BUTTON" && isReadOnlySafe(el)) continue;
+    if (el.disabled) continue;
+    el.disabled = true;
+    if (!el.title) el.title = READ_ONLY_TITLE;
+  }
+}
+
+let readOnlyActive = false;
+function enableReadOnlyMode() {
+  if (readOnlyActive) return;
+  readOnlyActive = true;
+  document.body.classList.add("ab-readonly");
+  document.getElementById("read-only-banner").style.display = "flex";
+  applyReadOnlyTo(document.body);
+  // childList: most controls are rebuilt on every render. attributes: the
+  // renderers also *re-enable* buttons directly ("Generate all" flips
+  // itself on once something is missing), which a one-shot pass loses --
+  // that alone left seven live buttons on the first attempt. Re-disabling
+  // inside the observer is self-terminating, since applyReadOnlyTo skips
+  // anything already disabled.
+  new MutationObserver(muts => {
+    for (const m of muts) {
+      if (m.type === "attributes") applyReadOnlyTo(m.target);
+      for (const node of m.addedNodes) applyReadOnlyTo(node);
+    }
+  }).observe(document.body, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"],
+  });
+}
+
+document.getElementById("save-paths-btn").addEventListener("click", async () => {
+  await api("/api/config", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      vault_path: document.getElementById("path-vault").value,
+      output_dir: document.getElementById("path-output").value,
+    }),
+  });
+  await refreshConfig();
+});
+
+// -- advanced: the baked-in LLM prompts ----------------------------------------
+// Viewing only. The prompts are what the pipeline actually sends, and being
+// able to read them without going digging is most of the value; editing needs
+// import-time reloading, placeholder validation and a pristine copy to
+// restore from, none of which exist yet (see PROMPT_STAGES in server.py).
+
+async function showPromptsModal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  modal.style.maxWidth = "980px";
+  modal.innerHTML = `<div class="ab-modal-title">LLM prompts</div><div class="ab-modal-sub">Loading...</div>`;
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener("click", e => { if (e.target === backdrop) backdrop.remove(); });
+
+  let data;
+  try {
+    data = await api("/api/prompts");
+  } catch (e) {
+    modal.innerHTML = `<div class="ab-modal-title">LLM prompts</div><div class="ab-modal-sub">Couldn't load: ${e.message}</div>`;
+    return;
+  }
+
+  const tabs = data.prompts.map((p, i) => `
+    <button class="btn btn-secondary" data-prompt-tab="${i}" data-read-only-ok
+            style="padding:4px 10px;font-size:12px;text-align:left">
+      ${escapeHtml(p.stage)}${p.live ? "" : " (unused)"}
+    </button>`).join("");
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">LLM prompts</div>
+    <div class="ab-modal-sub">${escapeHtml(data.note)}</div>
+    <div style="display:flex;gap:var(--space-4);align-items:flex-start;flex-wrap:wrap">
+      <div style="display:flex;flex-direction:column;gap:6px;min-width:240px;flex:0 0 240px">${tabs}</div>
+      <div style="flex:1;min-width:320px">
+        <div id="prompt-meta" style="font-size:12px;color:var(--color-neutral-700);margin-bottom:6px"></div>
+        <pre id="prompt-body" style="max-height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-word;
+             background:var(--color-surface-2);border:1px solid var(--color-divider);border-radius:8px;
+             padding:var(--space-3);font-size:12px;margin:0"></pre>
+      </div>
+    </div>
+    <div class="ab-modal-actions"><button class="btn btn-secondary" id="prompts-close" data-read-only-ok>Close</button></div>`;
+
+  modal.querySelector("#prompts-close").addEventListener("click", () => backdrop.remove());
+
+  const show = i => {
+    const p = data.prompts[i];
+    modal.querySelector("#prompt-meta").innerHTML =
+      `<strong>${escapeHtml(p.name)}</strong> -- ${p.chars.toLocaleString()} chars, read by ${escapeHtml(p.used_by)}` +
+      (p.placeholders.length ? `<br>fills in: ${p.placeholders.map(x => `<code>{${escapeHtml(x)}}</code>`).join(", ")}` : "") +
+      (p.splits ? `<br>split into a system and a user prompt on <code>---SEPARATOR---</code>` : "") +
+      (p.inert_marker ? `<br>⚠️ contains <code>---SEPARATOR---</code> but this loader doesn't split on it -- the marker is sent to the model as a literal line` : "");
+    modal.querySelector("#prompt-body").textContent = p.text;
+    for (const b of modal.querySelectorAll("[data-prompt-tab]")) {
+      b.classList.toggle("btn-primary", Number(b.dataset.promptTab) === i);
+      b.classList.toggle("btn-secondary", Number(b.dataset.promptTab) !== i);
+    }
+  };
+  for (const b of modal.querySelectorAll("[data-prompt-tab]")) {
+    b.addEventListener("click", () => show(Number(b.dataset.promptTab)));
+  }
+  if (data.prompts.length) show(0);
+}
+
+document.getElementById("advanced-prompts-btn").addEventListener("click", showPromptsModal);
+
+// -- text hygiene --------------------------------------------------------------
+// Everything the converter left in the text that the TTS model would read
+// out loud. Report first, act only on an explicit tick: "remove every URL"
+// is right for a PDF footer and wrong for a book that quotes one in dialogue,
+// and only the person who knows the book can tell those apart.
+
+const hygieneSelected = new Set();
+// Survives a re-render: after a cleanup runs, loadHygiene() redraws the card,
+// and snapping it shut would hide the result the user just asked for.
+let hygieneExpanded = false;
+
+function setHygieneExpanded(open) {
+  hygieneExpanded = open;
+  document.getElementById("hygiene-body").style.display = open ? "block" : "none";
+  document.getElementById("hygiene-caret").textContent = open ? "▾" : "▸";
+}
+
+document.getElementById("hygiene-header").addEventListener("click", () => setHygieneExpanded(!hygieneExpanded));
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+}
+
+async function loadHygiene() {
+  const section = document.getElementById("hygiene-section");
+  let report;
+  try {
+    report = await api("/api/hygiene");
+  } catch (e) {
+    section.style.display = "none";
+    return;
+  }
+  if (!report.findings.length) {
+    section.style.display = "none";
+    return;
+  }
+  section.style.display = "block";
+  hygieneSelected.clear();
+  // Ticked regardless of can_apply. Selecting is a local, harmless act -- it
+  // sends nothing -- and a card full of dead controls reads as broken rather
+  // than as blocked. The block lives on the apply button, which is the only
+  // thing that actually touches the text.
+  for (const f of report.findings) if (f.recommended) hygieneSelected.add(f.rule);
+
+  document.getElementById("hygiene-count").textContent = report.total;
+  document.getElementById("hygiene-summary").textContent = report.can_apply
+    ? `${report.findings.length} kind(s) of thing that would be spoken aloud. Click to review.`
+    : `${report.findings.length} kind(s) found -- review only, this book is past the point where the text can be edited.`;
+  setHygieneExpanded(hygieneExpanded);
+
+  const blockedBanner = report.can_apply ? "" : `
+    <div class="ab-char-card" style="display:block;background:var(--color-accent-100,var(--color-neutral-100));
+         border-color:var(--color-accent);cursor:default">
+      <div style="font-weight:700">🔒 Review only <span class="tag tag-warn">can't clean up</span></div>
+      <div style="font-size:13px;color:var(--color-neutral-700);margin-top:2px">${escapeHtml(report.blocked_reason)}</div>
+    </div>`;
+
+  document.getElementById("hygiene-list").innerHTML = blockedBanner + `
+    <div style="font-size:13px;color:var(--color-neutral-700)">
+      Ticked items are the ones worth removing -- untick anything that belongs in the book.
+    </div>` + report.findings.map(f => `
+    <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+        <div>
+          <div style="font-weight:700">${escapeHtml(f.label)} <span class="tag tag-neutral">${f.count}</span></div>
+          <div style="font-size:13px;color:var(--color-neutral-700);margin-top:2px">${f.why}</div>
+        </div>
+        <button class="ab-toggle${hygieneSelected.has(f.rule) ? " on" : ""}" data-hyg-toggle="${f.rule}"
+                data-read-only-ok><span class="ab-toggle-knob"></span></button>
+      </div>
+      <div style="margin-top:8px">
+        <button class="btn btn-secondary" data-hyg-samples="${f.rule}" data-read-only-ok
+                style="padding:2px 8px;font-size:12px">Show examples</button>
+        <div data-hyg-sample-list="${f.rule}" style="display:none;margin-top:6px;font-size:12px;font-family:var(--font-mono,monospace);color:var(--color-neutral-800)">
+          ${f.samples.map(s => `<div style="padding:2px 0">line ${s.line}: ${escapeHtml(s.text)}</div>`).join("")}
+        </div>
+      </div>
+    </div>`).join("");
+
+  for (const btn of document.querySelectorAll("[data-hyg-toggle]")) {
+    btn.addEventListener("click", () => {
+      const rule = btn.dataset.hygToggle;
+      if (hygieneSelected.has(rule)) hygieneSelected.delete(rule); else hygieneSelected.add(rule);
+      btn.classList.toggle("on", hygieneSelected.has(rule));
+    });
+  }
+  for (const btn of document.querySelectorAll("[data-hyg-samples]")) {
+    btn.addEventListener("click", () => {
+      const list = document.querySelector(`[data-hyg-sample-list="${btn.dataset.hygSamples}"]`);
+      const open = list.style.display !== "none";
+      list.style.display = open ? "none" : "block";
+      btn.textContent = open ? "Show examples" : "Hide examples";
+    });
+  }
+
+  const applyBtn = document.getElementById("hygiene-apply-btn");
+  applyBtn.disabled = !report.can_apply;
+  document.getElementById("hygiene-status").textContent = report.can_apply
+    ? "Cleanup rewrites the book text, so chapters have to be detected again afterwards."
+    : report.blocked_reason;
+}
+
+document.getElementById("hygiene-apply-btn").addEventListener("click", async () => {
+  if (!hygieneSelected.size) {
+    document.getElementById("hygiene-status").textContent = "Nothing ticked.";
+    return;
+  }
+  const status = document.getElementById("hygiene-status");
+  status.textContent = "Cleaning...";
+  try {
+    const r = await api("/api/hygiene/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rules: [...hygieneSelected] }),
+    });
+    const removed = Object.entries(r.applied).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ");
+    consoleLog(`Text cleanup: ${removed || "nothing changed"}.`);
+    // chapters.json is deleted by the apply -- reflect that instead of
+    // leaving a table on screen whose offsets no longer mean anything.
+    document.getElementById("chapters-list").innerHTML = "";
+    document.getElementById("chapters-status").textContent = "Text changed -- detect chapters again.";
+    await loadHygiene();
+    status.textContent = `Removed ${removed || "nothing"}. Now re-detect chapters.`;
+  } catch (e) {
+    status.textContent = e.message;
+  }
+});
+
+// -- advanced: model server addresses ------------------------------------------
+// The three services this project talks to all live at a localhost port by
+// default, which stops being true the moment anything runs on another
+// machine. Editing happens here rather than per-stage because the address is
+// a property of the deployment, not of the book.
+
+function shortHost(url) {
+  try {
+    const u = new URL(url);
+    return u.port ? `${u.hostname}:${u.port}` : u.hostname;
+  } catch (e) { return url; }
+}
+
+async function refreshEndpointsSummary() {
+  const summary = document.getElementById("endpoints-summary");
+  try {
+    const { services } = await api("/api/endpoints");
+    summary.textContent = Object.values(services)
+      .map(s => `${s.label} ${shortHost(s.active)}`).join("  ·  ");
+  } catch (e) {
+    summary.textContent = "";
+  }
+}
+
+async function showEndpointsModal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  modal.innerHTML = `<div class="ab-modal-title">Model servers</div><div class="ab-modal-sub">Loading...</div>`;
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener("click", e => { if (e.target === backdrop) backdrop.remove(); });
+
+  let services;
+  try {
+    ({ services } = await api("/api/endpoints"));
+  } catch (e) {
+    modal.innerHTML = `<div class="ab-modal-title">Model servers</div><div class="ab-modal-sub">Couldn't load: ${e.message}</div>`;
+    return;
+  }
+
+  const rows = Object.entries(services).map(([key, s]) => {
+    // Extra backends are shown but not editable here -- nothing consumes
+    // them yet (see lib/endpoints.py), so offering an editor would imply a
+    // capability that doesn't exist.
+    const extras = (s.backends || []).slice(1);
+    const extraNote = extras.length
+      ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">
+           +${extras.length} more configured (${extras.map(b => shortHost(b.base_url)).join(", ")}) -- staged, not used yet.
+         </div>`
+      : "";
+    const envNote = s.locked_by_env
+      ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">
+           Pinned by <code>${s.env_var}</code> in the environment -- edit that, not this.
+         </div>`
+      : "";
+    return `
+      <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">
+          <div style="font-weight:700">${s.label}</div>
+          <div style="font-size:12px;color:var(--color-neutral-700)">default ${s.default}</div>
+        </div>
+        <div style="font-size:13px;color:var(--color-neutral-700);margin-top:2px">${s.help}</div>
+        <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+          <input class="input" data-ep-input="${key}" value="${s.active}" ${s.locked_by_env ? "disabled" : ""}>
+          <button class="btn btn-secondary" data-ep-test="${key}" style="flex:none">Test</button>
+        </div>
+        <div style="font-size:13px;margin-top:6px" data-ep-result="${key}"></div>
+        ${envNote}${extraNote}
+      </div>`;
+  }).join("");
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">Model servers</div>
+    <div class="ab-modal-sub">
+      Where each service runs. Takes effect on the next request -- no restart, and a job already
+      running keeps using the address it started with.
+    </div>
+    <div style="display:flex;flex-direction:column;gap:var(--space-3)">${rows}</div>
+    <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default;opacity:.75">
+      <div style="font-weight:700">Several backends at once</div>
+      <div style="font-size:13px;color:var(--color-neutral-700);margin-top:2px">
+        Not built. The stored format already holds a <em>list</em> per service so two llama.cpp or
+        ollama deployments (a laptop GPU and a desktop GPU, say) can share one queue later -- what's
+        missing is the scheduler that hands work to them, not the settings.
+      </div>
+    </div>
+    <div id="ep-error" style="font-size:13px;color:var(--color-accent-700)"></div>
+    <div class="ab-modal-actions">
+      <button class="btn btn-secondary" id="ep-close" data-read-only-ok>Close</button>
+      <button class="btn btn-primary" id="ep-save">Save</button>
+    </div>`;
+
+  modal.querySelector("#ep-close").addEventListener("click", () => backdrop.remove());
+
+  for (const btn of modal.querySelectorAll("[data-ep-test]")) {
+    btn.addEventListener("click", async () => {
+      const key = btn.dataset.epTest;
+      const out = modal.querySelector(`[data-ep-result="${key}"]`);
+      out.style.color = "var(--color-neutral-700)";
+      out.textContent = "Testing...";
+      try {
+        const r = await api(`/api/endpoints/${key}/test`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ base_url: modal.querySelector(`[data-ep-input="${key}"]`).value }),
+        });
+        out.style.color = r.ok ? "var(--color-accent-2-900)" : "var(--color-accent-700)";
+        out.textContent = `${r.ok ? "✅" : r.reachable ? "⚠️" : "❌"} ${r.detail}`;
+      } catch (e) {
+        out.style.color = "var(--color-accent-700)";
+        out.textContent = `❌ ${e.message}`;
+      }
+    });
+  }
+
+  modal.querySelector("#ep-save").addEventListener("click", async () => {
+    const err = modal.querySelector("#ep-error");
+    err.textContent = "";
+    try {
+      for (const [key, s] of Object.entries(services)) {
+        if (s.locked_by_env) continue;
+        const value = modal.querySelector(`[data-ep-input="${key}"]`).value.trim();
+        if (value === s.active && (s.backends || []).length) continue;
+        // Replace the first backend, keep any extras that were staged for
+        // the future multi-backend case rather than silently dropping them.
+        const rest = (s.backends || []).slice(1);
+        await api(`/api/endpoints/${key}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ backends: [{ base_url: value, enabled: true, label: "" }, ...rest] }),
+        });
+      }
+    } catch (e) {
+      err.textContent = e.message;
+      return;
+    }
+    backdrop.remove();
+    await refreshEndpointsSummary();
+    consoleLog("Model server addresses updated.");
+  });
+}
+
+document.getElementById("advanced-endpoints-btn").addEventListener("click", showEndpointsModal);
+
+async function pollStatus() {
+  try {
+    const s = await api("/api/status");
+    if (s.vram) {
+      document.getElementById("status-vram").textContent = `VRAM ${s.vram.used}/${s.vram.total} MiB`;
+      const bar = document.getElementById("vram-bar");
+      bar.max = s.vram.total;
+      bar.value = s.vram.used;
+      bar.classList.toggle("high", s.vram.used / s.vram.total > 0.85);
+    }
+    document.getElementById("status-llm").textContent = s.llm_model ? `LLM: ${s.llm_model}` : "LLM idle";
+    document.getElementById("dot-llm").classList.toggle("on", !!s.llm_model);
+    document.getElementById("status-tts").textContent = s.tts_model ? `TTS: ${s.tts_model}` : "TTS idle";
+    document.getElementById("dot-tts").classList.toggle("on", !!s.tts_model);
+    document.getElementById("status-jobs").textContent = `${s.active_jobs} job(s)`;
+    document.getElementById("dot-jobs").classList.toggle("busy", s.active_jobs > 0);
+  } catch (e) {
+    // Backend unreachable (e.g. mid emergency-stop) -- just leave the panel stale, don't spam errors.
+  }
+}
+setInterval(pollStatus, 3000);
+
+document.getElementById("start-llm-btn").addEventListener("click", async () => {
+  consoleLog("Starting LLM container (podman-compose up -d)...");
+  try {
+    await api("/api/llm/start", { method: "POST" });
+    consoleLog("LLM container is up.");
+  } catch (e) {
+    consoleLog(`Start failed: ${e.message}`);
+  }
+});
+
+document.getElementById("force-stop-llm-btn").addEventListener("click", async () => {
+  if (!confirm("Restart the LLM container? This aborts any in-flight generation across every running job.")) return;
+  consoleLog("Force-stopping LLM (restarting container)...");
+  try {
+    await api("/api/llm/force-stop", { method: "POST" });
+    consoleLog("LLM container restarted.");
+  } catch (e) {
+    consoleLog(`Force-stop failed: ${e.message}`);
+  }
+});
+
+document.getElementById("start-tts-btn").addEventListener("click", async () => {
+  consoleLog("Starting TTS containers (podman-compose up -d)...");
+  try {
+    await api("/api/tts/start", { method: "POST" });
+    consoleLog("TTS containers are up.");
+  } catch (e) {
+    consoleLog(`Start failed: ${e.message}`);
+  }
+});
+
+document.getElementById("force-stop-tts-btn").addEventListener("click", async () => {
+  if (!confirm("Restart the qwen3-tts + seed-vc containers? This aborts any in-flight generation or conversion across every running job.")) return;
+  consoleLog("Force-stopping TTS (restarting containers)...");
+  try {
+    await api("/api/tts/force-stop", { method: "POST" });
+    consoleLog("TTS containers restarted.");
+  } catch (e) {
+    consoleLog(`Force-stop failed: ${e.message}`);
+  }
+});
+
+document.getElementById("emergency-stop-btn").addEventListener("click", async () => {
+  if (!confirm("Terminate the backend process outright? You'll need to restart the server manually.")) return;
+  try {
+    await fetch("/api/emergency-stop", { method: "POST" });
+  } catch (e) {
+    // expected -- the connection drops as the process dies
+  }
+  consoleLog("Emergency stop sent. Restart the server manually.");
+});
+
+// -- toggle ------------------------------------------------------------
+
+const verifyToggle = document.getElementById("toggle-verify");
+verifyToggle.addEventListener("click", () => {
+  state.verifyChapters = !state.verifyChapters;
+  verifyToggle.classList.toggle("on", state.verifyChapters);
+});
+
+// Per-step "thinking" toggles -- reasoning_effort "low" (on) vs "none"
+// (off). Found live that "low" isn't actually a reliable low ceiling on
+// this server for open-ended structured-output tasks (a real run failed on
+// every single chunk, the model spending its whole completion budget on
+// reasoning); "none" fixed it and ran ~3-4x faster. Chunking defaults off
+// to match; the others default on since they're proven fine as-is and this
+// just makes the choice visible/overridable instead of hardcoded.
+function wireThinkingToggle(buttonId, stateKey, defaultOn) {
+  state[stateKey] = defaultOn;
+  const btn = document.getElementById(buttonId);
+  btn.classList.toggle("on", defaultOn);
+  btn.addEventListener("click", () => {
+    state[stateKey] = !state[stateKey];
+    btn.classList.toggle("on", state[stateKey]);
+  });
+}
+wireThinkingToggle("toggle-thinking-verify", "thinkingVerify", true);
+wireThinkingToggle("toggle-thinking-cook", "thinkingCook", true);
+wireThinkingToggle("toggle-thinking-enrich", "thinkingEnrich", true);
+wireThinkingToggle("toggle-thinking-chunk", "thinkingChunk", false);
+
+// -- Step 1: ingest + chapters ------------------------------------------------------------
+
+function setDropLoaded(bookName, wordCount) {
+  document.getElementById("drop-zone").classList.add("loaded");
+  document.getElementById("drop-icon").style.display = "block";
+  document.getElementById("drop-title").textContent = bookName;
+  document.getElementById("drop-sub").textContent =
+    wordCount != null ? `Loaded -- ${wordCount.toLocaleString()} words` : "Loaded";
+  document.getElementById("browse-btn").textContent = "Choose a different file";
+}
+
+async function checkResumable(bookName) {
+  const status = await api(`/api/book/status?name=${encodeURIComponent(bookName)}`);
+  renderVolumes(status.volumes, status.has_chapters);
+  const banner = document.getElementById("resume-banner");
+  const doneA = (status.phase_a || []).filter(u => u.status === "done").length;
+  const totalA = (status.phase_a || []).length;
+  const doneB = (status.phase_b?.characters || []).filter(c => c.status === "done").length;
+  const totalB = (status.phase_b?.characters || []).length;
+  renderChunkStatus(status);
+  loadEnhancements();     // fire-and-forget: the panel is independent of the resume banner
+  loadEnhanceModels();
+  const hasProgress = doneA > 0 || totalB > 0 || (status.characters_enriched || 0) > 0;
+  if (!hasProgress) {
+    banner.style.display = "none";
+    return;
+  }
+  document.getElementById("resume-summary").textContent =
+    `Phase A: ${doneA}/${totalA || "?"} unit(s) extracted. ` +
+    `Phase B: ${doneB}/${totalB || "?"} character(s) consolidated. ` +
+    `${status.characters_enriched || 0} enriched.`;
+  banner.style.display = "block";
+}
+
+// Scene chunking has no equivalent of the resume banner's on-load summary --
+// found live that reloading the page (or restarting the server) after a
+// chunking job finished gave no indication it had ever completed, only a
+// blank "Run scene chunking" button as if nothing had happened.
+
+async function showScriptModal(label) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  modal.innerHTML = `<div class="ab-modal-title">Chapter ${label}</div><div class="ab-modal-sub">Loading script...</div>`;
+  backdrop.appendChild(modal);
+  backdrop.addEventListener("click", (ev) => { if (ev.target === backdrop) backdrop.remove(); });
+  const onEsc = (ev) => { if (ev.key === "Escape") { backdrop.remove(); document.removeEventListener("keydown", onEsc); } };
+  document.addEventListener("keydown", onEsc);
+  document.body.appendChild(backdrop);
+
+  let data;
+  try {
+    data = await api(`/api/chunking/script?label=${encodeURIComponent(label)}`);
+  } catch (e) {
+    modal.innerHTML = `<div class="ab-modal-title">Chapter ${label}</div><div class="ab-modal-sub">Couldn't load: ${e.message}</div>`;
+    return;
+  }
+
+  const esc = (t) => String(t ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const speakers = data.speakers.map(([n, c]) => `${esc(n)} (${c})`).join(", ");
+  const rows = data.lines.map((l, i) => `
+    <div style="display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--color-divider)">
+      <span style="color:var(--color-neutral-700);font-size:11px;min-width:36px;text-align:right">${i}</span>
+      <span style="min-width:150px;font-weight:600;font-size:12px">${esc(l.speaker)}</span>
+      <span style="min-width:78px"><span class="tag tag-neutral" style="font-size:11px">${esc(l.emotion || "-")}</span></span>
+      <span style="flex:1;font-size:13px">${esc(l.text)}</span>
+    </div>`).join("");
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">Chapter ${label} -- ${data.line_count} line(s)</div>
+    <div class="ab-modal-sub">Speakers: ${speakers || "none"}</div>
+    <input class="input" id="script-filter" placeholder="Filter by speaker, emotion or text..." style="padding:6px 10px">
+    <div id="script-lines" style="max-height:60vh;overflow-y:auto">${rows}</div>
+    <div class="ab-modal-actions"><button class="btn btn-secondary" id="script-close" data-read-only-ok>Close</button></div>`;
+  modal.querySelector("#script-close").addEventListener("click", () => backdrop.remove());
+  const filter = modal.querySelector("#script-filter");
+  filter.addEventListener("input", () => {
+    const q = filter.value.toLowerCase();
+    for (const row of modal.querySelectorAll("#script-lines > div")) {
+      row.style.display = !q || row.textContent.toLowerCase().includes(q) ? "flex" : "none";
+    }
+  });
+}
+
+function renderChunkStatus(status) {
+  const el = document.getElementById("chunk-status");
+  const resetBtn = document.getElementById("chunk-reset-btn");
+  const listToggle = document.getElementById("chunk-list-toggle");
+  const listEl = document.getElementById("chunk-list");
+  const phase4 = status.phase_4 || [];
+  const doneUnits = phase4.filter(u => u.status === "done");
+  const total = phase4.length;
+  resetBtn.disabled = doneUnits.length === 0;
+
+  if (total === 0) {
+    el.textContent = "";
+    listToggle.style.display = "none";
+    listEl.innerHTML = "";
+    return;
+  }
+
+  const totalLines = doneUnits.reduce((sum, u) => sum + (u.line_count || 0), 0);
+  el.textContent = doneUnits.length === total
+    ? `✓ Scene chunking complete -- ${doneUnits.length}/${total} unit(s), ${totalLines.toLocaleString()} line(s) total.`
+    : `Scene chunking: ${doneUnits.length}/${total} unit(s) done so far, ${totalLines.toLocaleString()} line(s) so far.`;
+
+  // Per-chapter breakdown -- what's actually on disk, not just an
+  // aggregate count, so a reload/restart still shows real visual
+  // feedback of the work already done, not just a blank "Run" button.
+  document.getElementById("chunk-list-count").textContent = total;
+  listToggle.style.display = "flex";
+  listEl.innerHTML = "";
+  for (const u of phase4) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:var(--color-neutral-100);border-radius:8px;font-size:13px";
+    const label = document.createElement("span");
+    label.textContent = `Chapter ${u.unit}`;
+    row.appendChild(label);
+    if (u.status === "done") {
+      // Spot-checking a chunked chapter shouldn't mean hunting for the JSON
+      // on disk -- the whole point of the on-disk list is seeing what's
+      // really there.
+      row.style.cursor = "pointer";
+      row.title = "Click to read this chapter's chunked script";
+      row.addEventListener("click", () => showScriptModal(u.unit));
+    }
+    const badge = document.createElement("span");
+    if (u.status === "done") {
+      badge.className = "tag tag-accent-2";
+      badge.textContent = `${u.line_count ?? "?"} line(s)`;
+    } else {
+      badge.className = "tag tag-warn";
+      badge.textContent = "pending";
+    }
+    row.appendChild(badge);
+
+    // Per-unit reset: one bad chapter shouldn't need a whole-book re-chunk.
+    // Deleting its script + hash marker is what makes run_phase_4 treat it
+    // as pending again, so the next run redoes just this one (optionally
+    // with thinking on).
+    if (u.status === "done") {
+      const reset = document.createElement("button");
+      reset.className = "btn btn-secondary";
+      reset.style.cssText = "padding:2px 10px;font-size:12px;margin-left:8px";
+      reset.textContent = "Reset";
+      reset.title = "Delete this chapter's chunking so it re-runs on the next scene-chunking pass";
+      reset.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Re-chunk Chapter ${u.unit}?\n\nIts current script (${u.line_count ?? "?"} lines) is deleted and regenerated on the next scene-chunking run. Other chapters are untouched.`)) return;
+        reset.disabled = true;
+        try {
+          const res = await fetch("/api/chunking/reset-chapter", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label: u.unit }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "reset failed");
+          consoleLog(`Chapter ${u.unit}: chunking reset (${data.removed.join(", ")})`);
+          await checkResumable((await refreshConfig()).book_name);
+        } catch (e) {
+          alert(`Reset failed: ${e.message}`);
+          reset.disabled = false;
+        }
+      });
+      row.appendChild(reset);
+    }
+    listEl.appendChild(row);
+  }
+}
+
+// -- Rewrite passes (user-authored edits over the chunked script) ------------
+
+async function loadEnhancements() {
+  const listEl = document.getElementById("enhance-list");
+  const runBtn = document.getElementById("enhance-run-btn");
+  const discardBtn = document.getElementById("enhance-discard-btn");
+  const statusEl = document.getElementById("enhance-status");
+  let data;
+  try {
+    data = await api("/api/enhancements");
+  } catch {
+    return;  // no book selected yet -- leave the panel empty rather than erroring
+  }
+  const prompts = data.prompts || [];
+  const pending = data.pending || { chapters: [], lines: 0 };
+  const accepted = data.accepted || { chapters: [], lines: 0 };
+  const chapters = data.chapters || [];
+  state.enhancementsLoaded = true;
+  state.enhanceExpanded = state.enhanceExpanded || new Set();
+
+  const esc = s => (s || "").replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+  listEl.innerHTML = prompts.length ? "" : `<div class="ab-summary">No rewrite passes yet. Narration uses the chunked script as-is.</div>`;
+  prompts.forEach((p, i) => {
+    const on = p.enabled !== false;
+    // A verdict is only about the text it was taken against -- editing the
+    // prompt makes it meaningless, so it's shown as unchecked again.
+    const chk = p.check && p.check.text_sha === undefined ? p.check
+      : (p.check && p.check.ok !== undefined ? p.check : null);
+    let badge = "";
+    if (chk && chk.ok === true) badge = `<span class="tag tag-neutral" title="The model said it will apply this">pre-flight ok</span>`;
+    else if (chk && chk.ok === false) badge = `<span class="tag" style="background:#d08770;color:#fff" title="${esc(chk.reason)}">refused</span>`;
+    else if (chk) badge = `<span class="tag tag-neutral" title="${esc(chk.reason)}">unclear</span>`;
+
+    const span = p.span || {};
+    const scoped = span.from || span.to;
+    let scopeBadge = "";
+    if (p.stale_span) {
+      scopeBadge = `<span class="tag" style="background:#d08770;color:#fff" title="This span names a chapter that no longer exists, so the prompt currently covers nothing. Re-pick the range.">span is stale &mdash; covers 0 chapters</span>`;
+    } else if (scoped) {
+      scopeBadge = `<span class="tag tag-neutral">${esc(span.from || "start")} &rarr; ${esc(span.to || "end")} &middot; ${p.covers_chapters} chapter(s)</span>`;
+    }
+    const expanded = state.enhanceExpanded.has(p.id);
+
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = `cursor:default;align-items:flex-start;flex-direction:column;gap:var(--space-3)${on ? "" : ";opacity:.45"}`;
+
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;gap:var(--space-3);align-items:flex-start;width:100%";
+    head.innerHTML =
+      `<div style="flex:1;display:flex;gap:var(--space-3);align-items:flex-start;cursor:pointer">` +
+      `<span class="tag tag-neutral" style="flex:none">${i + 1}</span>` +
+      `<div><div style="white-space:pre-wrap">${esc(p.text)}</div>` +
+      (badge || scopeBadge || !on
+        ? `<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">${badge}${scopeBadge}` +
+          (on ? "" : `<span class="tag tag-neutral">disabled</span>`) + `</div>` : "") +
+      `</div></div>`;
+    head.querySelector("div").addEventListener("click", () => {
+      state.enhanceExpanded.has(p.id) ? state.enhanceExpanded.delete(p.id) : state.enhanceExpanded.add(p.id);
+      loadEnhancements();
+    });
+
+    const controls = document.createElement("div");
+    controls.style.cssText = "display:flex;gap:var(--space-3);align-items:center;flex:none";
+    const caret = document.createElement("button");
+    caret.className = "btn btn-secondary";
+    caret.textContent = expanded ? "▴" : "▾";
+    caret.title = expanded ? "Collapse" : "Edit, reorder or limit to a chapter range";
+    caret.onclick = () => {
+      state.enhanceExpanded.has(p.id) ? state.enhanceExpanded.delete(p.id) : state.enhanceExpanded.add(p.id);
+      loadEnhancements();
+    };
+    const toggle = document.createElement("button");
+    toggle.className = `ab-toggle${on ? " on" : ""}`;
+    toggle.title = on ? "Disable this pass without deleting it" : "Enable this pass";
+    toggle.innerHTML = `<span class="ab-toggle-knob"></span>`;
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      try {
+        await api(`/api/enhancements/${p.id}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: !on }),
+        });
+        await loadEnhancements();
+      } catch (e) { alert(`Could not toggle: ${e.message}`); toggle.disabled = false; }
+    };
+    const del = document.createElement("button");
+    del.className = "btn btn-secondary";
+    del.textContent = "Remove";
+    del.onclick = async () => {
+      if (!confirm("Remove this rewrite pass?")) return;
+      await api(`/api/enhancements/${p.id}`, { method: "DELETE" });
+      await loadEnhancements();
+    };
+    controls.appendChild(caret);
+    controls.appendChild(toggle);
+    controls.appendChild(del);
+    head.appendChild(controls);
+    card.appendChild(head);
+
+    if (expanded) {
+      const body = document.createElement("div");
+      body.style.cssText = "width:100%;display:flex;flex-direction:column;gap:var(--space-3);border-top:1px solid var(--color-divider);padding-top:var(--space-3)";
+      const opts = ["<option value=''>(book start)</option>"]
+        .concat(chapters.map(c => `<option value="${esc(c)}">${esc(c)}</option>`)).join("");
+      const optsEnd = ["<option value=''>(book end)</option>"]
+        .concat(chapters.map(c => `<option value="${esc(c)}">${esc(c)}</option>`)).join("");
+      body.innerHTML =
+        `<textarea class="input" rows="3" style="width:100%;resize:vertical">${esc(p.text)}</textarea>` +
+        `<div style="display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap;font-size:13px;color:var(--color-neutral-700)">` +
+        `<span>apply from</span><select class="input" style="max-width:220px">${opts}</select>` +
+        `<span>to</span><select class="input" style="max-width:220px">${optsEnd}</select>` +
+        `<span style="font-size:12px;color:var(--color-neutral-600)">leave both at the defaults for the whole book &mdash; a range means the pass only reads those chapters, so a spot fix costs a handful of calls instead of hundreds</span>` +
+        `</div>`;
+      const [textEl] = body.getElementsByTagName("textarea");
+      const [fromEl, toEl] = body.getElementsByTagName("select");
+      fromEl.value = span.from || "";
+      toEl.value = span.to || "";
+
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap";
+      const mk = (label, title, fn) => {
+        const b = document.createElement("button");
+        b.className = "btn btn-secondary";
+        b.textContent = label; b.title = title; b.onclick = fn;
+        return b;
+      };
+      const patch = async (payload, btn) => {
+        if (btn) btn.disabled = true;
+        try {
+          await api(`/api/enhancements/${p.id}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          await loadEnhancements();
+        } catch (e) { alert(`Could not save: ${e.message}`); if (btn) btn.disabled = false; }
+      };
+      const save = document.createElement("button");
+      save.className = "btn btn-primary";
+      save.textContent = "Save";
+      save.title = "Editing the text clears its pre-flight verdict, since that was taken against the old wording";
+      save.onclick = () => patch({ text: textEl.value.trim(), span: { from: fromEl.value || null, to: toEl.value || null } }, save);
+      row.appendChild(save);
+      // Reordering is free here: order is only rule priority inside one
+      // combined instruction, so moving a card invalidates nothing.
+      row.appendChild(mk("↑ Promote", "Apply earlier in the combined instruction", ev => patch({ move: -1 }, ev.target)));
+      row.appendChild(mk("↓ Demote", "Apply later in the combined instruction", ev => patch({ move: 1 }, ev.target)));
+      body.appendChild(row);
+      card.appendChild(body);
+    }
+    listEl.appendChild(card);
+  });
+
+  const complete = (data.chunking || {}).complete !== false;
+  const active = prompts.filter(p => p.enabled !== false);
+  // Blocked while a pending result is unreviewed: run_all wipes patches/pending
+  // on entry, so a second Apply would silently destroy a set you had just read
+  // through -- the review gate defeated by the button next to it.
+  runBtn.disabled = !active.length || !complete || !!pending.lines;
+  runBtn.textContent = pending.lines ? "Apply prompts (review pending first)" : "Apply prompts";
+  runBtn.title = !active.length ? "Enable at least one prompt first"
+    : (!complete ? "Finish scene chunking first -- unchunked chapters would silently be skipped"
+    : (pending.lines ? `${pending.lines} rewritten line(s) are waiting for review. Accept or Reject them first -- running again would discard them.` : ""));
+  const checkBtn = document.getElementById("enhance-check-btn");
+  checkBtn.disabled = !prompts.length;
+  checkBtn.title = prompts.length ? "Ask the model up front whether it will apply each prompt" : "Add a prompt first";
+  state.enhanceRefused = prompts.filter(p => p.check && p.check.ok === false).map((p, i) => prompts.indexOf(p) + 1);
+  discardBtn.disabled = !prompts.length && !pending.lines && !accepted.lines;
+  discardBtn.title = discardBtn.disabled ? "Nothing to discard" : "";
+
+  // Pending exists -> review gate. Accepted -> what narration actually reads.
+  for (const [id, shown] of [["enhance-diff-btn", pending.lines || accepted.lines],
+                             ["enhance-accept-btn", pending.lines],
+                             ["enhance-reject-btn", pending.lines]]) {
+    document.getElementById(id).style.display = shown ? "inline-flex" : "none";
+  }
+  state.enhancePendingLines = pending.lines;
+
+  const parts = [];
+  if (pending.lines) parts.push(`<b>${pending.lines}</b> line(s) rewritten across ${pending.chapters.length} chapter(s), awaiting review &mdash; narration is unaffected until you Accept.`);
+  if (accepted.lines) parts.push(`Live: ${accepted.lines} line(s) across ${accepted.chapters.length} chapter(s) currently narrate from rewritten text.`);
+  if (!parts.length && prompts.length) parts.push("Saved, but not applied yet &mdash; narration uses the original script.");
+  statusEl.innerHTML = parts.join("<br>");
+}
+
+async function loadEnhanceModels() {
+  const sel = document.getElementById("enhance-model");
+  if (sel.options.length) return;
+  try {
+    const { presets } = await api("/api/llm/presets");
+    sel.innerHTML = presets.map(p =>
+      `<option value="${p.id}"${p.is_default ? " selected" : ""}>${p.id} (${p.parallel}x ${p.ctx_per_slot} ctx)</option>`).join("");
+  } catch { /* llama.cpp down -- leave empty, the run falls back to the default */ }
+}
+
+// Word-level diff so a one-word edit buried in a 300-char paragraph is
+// visible. Without it the two columns read as identical and the review gate
+// stops working -- you cannot approve what you cannot see changed.
+function highlightWordDiff(before, after) {
+  const esc = s => (s || "").replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+  const A = before.split(/(\s+)/), B = after.split(/(\s+)/);
+  // Longest common subsequence over tokens; scripts lines are short enough
+  // that the O(n*m) table is irrelevant next to the network round trip.
+  const n = A.length, m = B.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const mark = (t, cls) => `<mark style="background:${cls};color:inherit;border-radius:3px;padding:0 2px">${esc(t)}</mark>`;
+  let i = 0, j = 0, outA = "", outB = "";
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { outA += esc(A[i]); outB += esc(B[j]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { outA += mark(A[i], "#8b4a3b"); i++; }
+    else { outB += mark(B[j], "#3d6b4a"); j++; }
+  }
+  while (i < n) outA += mark(A[i++], "#8b4a3b");
+  while (j < m) outB += mark(B[j++], "#3d6b4a");
+  return [outA, outB];
+}
+
+function openEnhanceDiff(stateName) {
+  api(`/api/enhancements/diff?state=${stateName}`).then(result => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ab-modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "ab-modal";
+    backdrop.appendChild(modal);
+    const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = ev => { if (ev.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    backdrop.addEventListener("click", ev => { if (ev.target === backdrop) close(); });
+    const esc = s => (s || "").replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+    modal.innerHTML =
+      `<div class="ab-modal-title">${result.total} rewritten line(s) &mdash; ${stateName}</div>` +
+      `<div class="ab-modal-sub">Original on the left, rewritten on the right. Only the text field changes; speaker, emotion and line order are never touched.` +
+      (result.total > result.rows.length ? ` Showing the first ${result.rows.length}.` : "") + `</div>` +
+      result.rows.map(r => {
+        const [b, a] = highlightWordDiff(r.before || "", r.after || "");
+        return `<div class="ab-diff-row"><div class="ab-diff-label">${esc(r.label)} #${r.index}<br><span style="opacity:.7">${esc(r.speaker)}</span></div>` +
+          `<div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--space-3);flex:1">` +
+          `<div class="ab-diff-auto">${b}</div>` +
+          `<div class="ab-diff-auto" style="border-color:var(--color-accent-700)">${a}</div></div></div>`;
+      }).join("");
+    const actions = document.createElement("div");
+    actions.className = "ab-modal-actions";
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "btn btn-secondary";
+    closeBtn.textContent = "Close";
+    closeBtn.onclick = close;
+    actions.appendChild(closeBtn);
+    modal.appendChild(actions);
+    document.body.appendChild(backdrop);
+  }).catch(e => alert(`Could not load the diff: ${e.message}`));
+}
+
+document.getElementById("enhance-diff-btn").addEventListener("click", () => {
+  openEnhanceDiff(state.enhancePendingLines ? "pending" : "accepted");
+});
+
+document.getElementById("enhance-accept-btn").addEventListener("click", async () => {
+  if (!confirm("Accept the rewrite?\n\nNarration will read the rewritten text from now on. Any chapter already rendered will need re-rendering, because its text has changed.")) return;
+  try {
+    const r = await api("/api/enhancements/accept", { method: "POST" });
+    document.getElementById("enhance-summary").innerHTML = `<div class="ab-summary">Accepted ${r.accepted} chapter patch(es).</div>`;
+    await loadEnhancements();
+  } catch (e) {
+    alert(`Could not accept: ${e.message}`);
+  }
+});
+
+document.getElementById("enhance-reject-btn").addEventListener("click", async () => {
+  if (!confirm("Throw away this rewrite? The prompts stay so you can edit and re-run.")) return;
+  try {
+    await api("/api/enhancements/reject", { method: "POST" });
+    await loadEnhancements();
+  } catch (e) {
+    alert(`Could not reject: ${e.message}`);
+  }
+});
+
+function openEnhancementModal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+  const close = () => { backdrop.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = ev => { if (ev.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  backdrop.addEventListener("click", ev => { if (ev.target === backdrop) close(); });
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">Add a rewrite pass</div>
+    <div class="ab-modal-sub">Describe the edit in plain English, as you would to a copy editor. Every prompt in the list is applied together in one pass,
+      so scope it in the sentence itself &mdash; "for Orin's lines, ..." &mdash; and the model works it out.</div>
+    <textarea class="input" id="enhance-text" rows="5" style="width:100%;resize:vertical"
+      placeholder="e.g. Replace abbreviations with spoken forms: m'lord becomes My lord, STR. becomes Strength, 1/10 becomes one out of ten."></textarea>`;
+
+  const actions = document.createElement("div");
+  actions.className = "ab-modal-actions";
+  const cancel = document.createElement("button");
+  cancel.className = "btn btn-secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = close;
+  const save = document.createElement("button");
+  save.className = "btn btn-primary";
+  save.textContent = "Save prompt";
+  save.disabled = true;
+  const textEl = modal.querySelector("#enhance-text");
+  textEl.addEventListener("input", () => { save.disabled = !textEl.value.trim(); });
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api("/api/enhancements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: textEl.value.trim() }),
+      });
+      close();
+      await loadEnhancements();
+    } catch (e) {
+      alert(`Could not save: ${e.message}`);
+      save.disabled = false;
+    }
+  };
+  actions.appendChild(cancel);
+  actions.appendChild(save);
+  modal.appendChild(actions);
+  document.body.appendChild(backdrop);
+  textEl.focus();
+}
+
+document.getElementById("enhance-add-btn").addEventListener("click", openEnhancementModal);
+
+document.getElementById("enhance-thinking").addEventListener("click", () => {
+  state.thinkingEnhance = !state.thinkingEnhance;
+  document.getElementById("enhance-thinking").classList.toggle("on", state.thinkingEnhance);
+});
+
+function enhanceRunSettings() {
+  return {
+    model: document.getElementById("enhance-model").value || null,
+    reasoning_effort: state.thinkingEnhance ? "low" : "none",
+  };
+}
+
+document.getElementById("enhance-check-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("enhance-check-btn");
+  btn.disabled = true;
+  const statusEl = document.getElementById("enhance-status");
+  statusEl.textContent = "Asking the model whether it will apply each prompt...";
+  try {
+    await api("/api/enhancements/check", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(enhanceRunSettings()),
+    });
+    await loadEnhancements();
+  } catch (e) {
+    alert(`Check failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("enhance-run-btn").addEventListener("click", async () => {
+  // The pre-flight is advisory -- it names the problem prompt but never blocks,
+  // because a model refusing the DESCRIPTION of a task it would perform is the
+  // likelier error here than the reverse.
+  const refused = state.enhanceRefused || [];
+  const warn = refused.length
+    ? `Pre-flight: prompt ${refused.join(", ")} was refused by the model.\nRunning anyway may leave that edit unapplied.\n\n`
+    : "";
+  if (!confirm(`${warn}Apply every enabled prompt as one combined pass over the whole book?\n\nThis uses the LLM, which shares the GPU with the TTS stack -- do it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept.`)) return;
+  try {
+    const { job_id } = await api("/api/enhancements/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(enhanceRunSettings()),
+    });
+    attachJob("enhance", job_id);
+  } catch (e) {
+    alert(`Could not start: ${e.message}`);
+  }
+});
+
+document.getElementById("enhance-discard-btn").addEventListener("click", async () => {
+  if (!confirm("Delete every rewrite pass and every rewritten script?\n\nNarration goes back to the original chunked text. The original scripts are untouched either way.")) return;
+  try {
+    const r = await api("/api/enhancements/discard-all", { method: "POST" });
+    document.getElementById("enhance-summary").innerHTML =
+      `<div class="ab-summary">Discarded all prompts and removed ${r.enhanced_files_removed} rewritten script(s).</div>`;
+    await loadEnhancements();
+  } catch (e) {
+    alert(`Could not discard: ${e.message}`);
+  }
+});
+
+document.getElementById("chunk-list-toggle").addEventListener("click", () => {
+  document.getElementById("chunk-list").classList.toggle("collapsed");
+});
+
+document.getElementById("chunk-reset-btn").addEventListener("click", async () => {
+  if (!confirm(
+    "Reset scene chunking? This permanently deletes all generated scripts on disk " +
+    "for this book. Characters and chapters are kept."
+  )) return;
+  const btn = document.getElementById("chunk-reset-btn");
+  btn.disabled = true;
+  try {
+    await api("/api/chunking/reset", { method: "POST" });
+    document.getElementById("chunk-summary").innerHTML = "";
+    consoleLog("Reset complete -- all scene-chunking output deleted for this book.");
+    const cfg = await refreshConfig();
+    if (cfg.book_name) await checkResumable(cfg.book_name);
+  } catch (e) {
+    alert(`Reset failed: ${e.message}`);
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("resume-btn").addEventListener("click", () => {
+  state.forceFresh = false;
+  document.getElementById("resume-banner").style.display = "none";
+  consoleLog("Resuming -- already-completed work will be skipped automatically.");
+});
+document.getElementById("start-fresh-btn").addEventListener("click", () => {
+  if (!confirm("Start fresh? This discards all Phase A/B progress for this book on the next run.")) return;
+  state.forceFresh = true;
+  document.getElementById("resume-banner").style.display = "none";
+  consoleLog("Start Fresh armed -- the next 'Cook the book' run will clear prior progress first.");
+});
+
+const fileInput = document.getElementById("file-input");
+document.getElementById("browse-btn").addEventListener("click", () => fileInput.click());
+
+const appendInput = document.getElementById("append-book-input");
+document.getElementById("append-book-btn").addEventListener("click", () => appendInput.click());
+appendInput.addEventListener("change", () => {
+  if (appendInput.files.length) appendBook(appendInput.files[0]);
+  appendInput.value = "";
+});
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  const statusEl = document.getElementById("ingest-status");
+  statusEl.textContent = `Uploading ${file.name}...`;
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const result = await api("/api/ingest", { method: "POST", body: form });
+    setDropLoaded(result.book_name, result.word_count);
+    statusEl.textContent = "";
+    await refreshConfig();
+    document.getElementById("detect-chapters-btn").disabled = false;
+    document.getElementById("reset-btn").disabled = false;
+    if (result.chapters) {
+      renderChapters(result.chapters);
+      document.getElementById("chunk-btn").disabled = false;
+    }
+    await checkResumable(result.book_name);
+    await loadHygiene();
+  } catch (e) {
+    statusEl.textContent = `Failed: ${e.message}`;
+  }
+});
+
+function renderChapters(chapterList) {
+  const el = document.getElementById("chapters-list");
+  el.innerHTML = "";
+  const tags = document.createElement("div");
+  tags.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+  const countTag = document.createElement("span");
+  countTag.className = "tag tag-accent-2";
+  countTag.textContent = `${chapterList.length} chapter(s)`;
+  tags.appendChild(countTag);
+  el.appendChild(tags);
+
+  const table = document.createElement("table");
+  table.className = "table";
+  table.style.marginTop = "12px";
+  // The Book column only appears once there's more than one book -- a normal
+  // single-book project renders exactly as it always did.
+  const multiVolume = chapterList.some(c => (c.volume || 1) !== 1);
+  table.innerHTML = multiVolume
+    ? "<tr><th>Book</th><th>#</th><th>Heading</th><th>Words</th></tr>"
+    : "<tr><th>#</th><th>Heading</th><th>Words</th></tr>";
+
+  let lastVolume = null;
+  for (const c of chapterList) {
+    const vol = c.volume || 1;
+    // A separator row at each book boundary: chapter numbers restart per
+    // book, so without it "27, 1, 2" reads like a numbering bug.
+    if (multiVolume && vol !== lastVolume) {
+      const meta = (state.volumes || []).find(v => v.volume === vol);
+      const sep = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.style.cssText = "background:var(--color-neutral-100);font-weight:700;padding-top:10px";
+      td.textContent = `Book ${vol}${meta && meta.title ? " — " + meta.title : ""}`;
+      sep.appendChild(td);
+      table.appendChild(sep);
+      lastVolume = vol;
+    }
+    const row = document.createElement("tr");
+    const cells = `<td>${c.index}</td><td>${(c.heading || "").slice(0, 70)}</td><td>${c.word_count}</td>`;
+    row.innerHTML = multiVolume ? `<td style="color:var(--color-neutral-700)">B${vol}</td>${cells}` : cells;
+    table.appendChild(row);
+  }
+  el.appendChild(table);
+}
+
+function renderVolumes(volumes, hasChapters) {
+  const section = document.getElementById("volumes-section");
+  const list = document.getElementById("volumes-list");
+  const dropZone = document.getElementById("drop-zone");
+  const appendRow = document.getElementById("append-row");
+  const warning = document.getElementById("append-warning");
+  if (!section) return;
+
+  state.volumes = volumes || [];
+  const multi = state.volumes.length > 1;
+
+  // One book: the drop zone still makes sense (it doubles as "choose a
+  // different file"). Two or more: a new file is an addition, not a
+  // replacement, so the cards take the drop zone's place and each book
+  // gets its own Replace.
+  dropZone.style.display = multi ? "none" : "";
+  section.style.display = multi ? "block" : "none";
+  appendRow.style.display = state.volumes.length ? "flex" : "none";
+  document.getElementById("append-book-btn").disabled = !hasChapters;
+  warning.textContent = !state.volumes.length ? ""
+    : !hasChapters ? "Detect chapters before adding another book."
+    : multi ? ""
+    : "Adding a book renames this book's chapters to Book 1 (B1 1.01 …). Characters, voices and emotion packs are kept.";
+
+  list.innerHTML = "";
+  if (!multi) return;
+  for (const v of state.volumes) {
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "background:var(--color-neutral-100);cursor:default;align-items:center";
+    const range = (v.chapter_start != null && v.chapter_end != null)
+      ? `chapters ${v.chapter_start}–${v.chapter_end}` : "chapters not detected";
+    const src = v.source_file ? ` · ${v.source_file}` : "";
+    const info = document.createElement("div");
+    info.style.flex = "1";
+    info.innerHTML = `<div style="font-weight:700">Book ${v.volume} — ${v.title || ""}</div>` +
+      `<div style="font-size:13px;color:var(--color-neutral-700)">${range} · ${(v.word_count || 0).toLocaleString()} words${src}</div>`;
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px";
+    const replaceBtn = document.createElement("button");
+    replaceBtn.className = "btn btn-secondary";
+    replaceBtn.style.cssText = "padding:6px 12px;font-size:13px";
+    replaceBtn.textContent = "Replace";
+    replaceBtn.title = "Swap this book's source file for a different one";
+    replaceBtn.addEventListener("click", () => replaceBook(v.volume));
+    const detectBtn = document.createElement("button");
+    detectBtn.className = "btn btn-secondary";
+    detectBtn.style.cssText = "padding:6px 12px;font-size:13px";
+    detectBtn.textContent = "Detect chapters";
+    detectBtn.title = "Re-run chapter detection for this book only, leaving the other books untouched";
+    detectBtn.addEventListener("click", () => detectBookChapters(v.volume));
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "btn ab-btn-danger";
+    removeBtn.style.cssText = "padding:6px 12px;font-size:13px";
+    removeBtn.textContent = "Remove";
+    removeBtn.title = "Remove this book from the project";
+    removeBtn.addEventListener("click", () => removeBook(v.volume));
+    actions.appendChild(detectBtn);
+    actions.appendChild(replaceBtn);
+    actions.appendChild(removeBtn);
+    card.appendChild(info);
+    card.appendChild(actions);
+    list.appendChild(card);
+  }
+}
+
+async function detectBookChapters(volume) {
+  const status = document.getElementById("append-status");
+  const info = await volumeImpactText(volume).catch(() => ({ summary: "its chapters" }));
+  if (!confirm(`Re-detect chapters for Book ${volume}?\n\nThis drops that book's ${info.summary} and re-derives its chapter boundaries. Other books are untouched.`)) return;
+  status.textContent = `Detecting chapters for Book ${volume}…`;
+  try {
+    const res = await fetch(`/api/volumes/${volume}/detect-chapters`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "detection failed");
+    status.textContent = `Book ${volume}: detected ${data.detected} chapter(s)` +
+      (data.dropped_chapters ? `, dropped ${data.dropped_chapters} old unit(s)` : "");
+    renderVolumes(data.volumes, true);
+    renderChapters(data.chapters);
+    if (typeof checkResumable === "function") checkResumable(data.book_name);
+  } catch (e) {
+    status.textContent = `Failed: ${e.message}`;
+  }
+}
+
+async function volumeImpactText(volume) {
+  const i = await api(`/api/volumes/${volume}/impact`);
+  const bits = [`${i.chapters} chapter(s)`];
+  if (i.scripted_chapters) bits.push(`${i.scripted_chapters} scripted`);
+  if (i.clips) bits.push(`${i.clips.toLocaleString()} generated clip(s)`);
+  if (i.audio_seconds) bits.push(`${(i.audio_seconds / 3600).toFixed(1)} hours of audio`);
+  return { title: i.title, summary: bits.join(", ") };
+}
+
+// Deliberately a typed confirmation, not a yes/no: removing a book can
+// destroy many hours of rendered narration, and that is unrecoverable
+// without a full re-run.
+async function confirmDestructive(volume, verb) {
+  const word = verb.toUpperCase();
+  let info;
+  try {
+    info = await volumeImpactText(volume);
+  } catch (e) {
+    info = { title: `Book ${volume}`, summary: "unknown contents" };
+  }
+  const answer = prompt(
+    `${verb} Book ${volume} — ${info.title}?\n\nThis deletes: ${info.summary}.\n` +
+    `Characters, voices and emotion packs are kept.\n\n` +
+    `Type ${word} to confirm:`);
+  return answer === word;
+}
+
+async function removeBook(volume) {
+  if (!(await confirmDestructive(volume, "Remove"))) return;
+  const status = document.getElementById("append-status");
+  status.textContent = `Removing Book ${volume}…`;
+  try {
+    const res = await fetch(`/api/volumes/${volume}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "remove failed");
+    const moved = Object.keys(data.renumbered || {}).length;
+    status.textContent = `Removed Book ${volume} (${data.removed_chapters} chapter(s))` +
+      (moved ? `, renumbered ${moved} later book(s)` : "");
+    renderVolumes(data.volumes, true);
+    renderChapters(data.chapters);
+    if (typeof checkResumable === "function") checkResumable(data.book_name);
+  } catch (e) {
+    status.textContent = `Failed: ${e.message}`;
+  }
+}
+
+function replaceBook(volume) {
+  const input = document.getElementById("replace-book-input");
+  input.onchange = async () => {
+    const file = input.files[0];
+    input.value = "";
+    if (!file) return;
+    if (!(await confirmDestructive(volume, "Replace"))) return;
+    const status = document.getElementById("append-status");
+    status.textContent = `Replacing Book ${volume}…`;
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const res = await fetch(`/api/volumes/${volume}/replace`, { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "replace failed");
+      status.textContent = `Replaced Book ${volume}: ${data.removed_chapters} old chapter(s) dropped, ${data.new_chapters} new`;
+      renderVolumes(data.volumes, true);
+      renderChapters(data.chapters);
+      if (typeof checkResumable === "function") checkResumable(data.book_name);
+    } catch (e) {
+      status.textContent = `Failed: ${e.message}`;
+    }
+  };
+  input.click();
+}
+
+async function appendBook(file) {
+  const status = document.getElementById("append-status");
+  const btn = document.getElementById("append-book-btn");
+  const form = new FormData();
+  form.append("file", file);
+  btn.disabled = true;
+  status.textContent = "Converting and appending…";
+  try {
+    const res = await fetch("/api/ingest/append", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "append failed");
+    status.textContent = `Added as Book ${data.volume} (+${data.word_count_added.toLocaleString()} words)` +
+      (data.migration && data.migration.renamed ? `, renamed ${data.migration.renamed} path(s) to Book 1` : "");
+    renderVolumes(data.volumes, true);
+    renderChapters(data.chapters);
+    // Phase A/chunking totals just grew, so the resume banner needs to be
+    // recomputed or it keeps claiming the project is fully processed.
+    if (typeof checkResumable === "function") checkResumable(data.book_name);
+    await loadHygiene();
+  } catch (e) {
+    status.textContent = `Failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("detect-chapters-btn").addEventListener("click", async () => {
+  const statusEl = document.getElementById("chapters-status");
+  statusEl.textContent = "Detecting...";
+  try {
+    const verifyEffort = state.thinkingVerify ? "low" : "none";
+    const result = await api(`/api/chapters/detect?verify=${state.verifyChapters}&reasoning_effort=${verifyEffort}`, { method: "POST" });
+    renderChapters(result.chapters);
+    if (result.issues && result.issues.length) {
+      statusEl.textContent = `${result.issues.length} possible issue(s) found -- see console.`;
+      console.warn("Chapter verify issues:", result.issues);
+    } else {
+      statusEl.textContent = "Done.";
+    }
+    document.getElementById("chunk-btn").disabled = false;
+  } catch (e) {
+    statusEl.textContent = `Failed: ${e.message}`;
+  }
+});
+
+// -- SSE job runner ------------------------------------------------------------
+
+// Formats a seconds count as e.g. "42s" or "3m07s" -- used by the
+// elapsed/ETA line under a job's progress bar.
+function formatDuration(seconds) {
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return `${m}m${String(s).padStart(2, "0")}s`;
+}
+
+// Update one narration card in place, mid-batch. Deliberately narrow: it
+// touches only the status tag and the chunk count, leaving the row's buttons
+// and any expanded detail alone, so a refresh cannot interrupt something the
+// user is doing on another chapter while a long run continues.
+function updateNarrationCard(label, { status, done_chunks, total_chunks }) {
+  const card = document.querySelector(`[data-chapter-label="${CSS.escape(label)}"]`);
+  if (!card) return;
+  const tag = card.querySelector('[data-role="status"]');
+  const chunks = card.querySelector('[data-role="chunks"]');
+  if (tag && status) {
+    tag.textContent = status;
+    tag.className = `tag ${NARRATION_STATUS_TAG[status] || "tag-neutral"}`;
+  }
+  if (chunks && total_chunks != null) chunks.textContent = `${done_chunks}/${total_chunks} chunk(s)`;
+  // Keep the cached copy in step, or the next full render would flash the
+  // stale number back before its own fetch resolves.
+  const cached = (state.narrationChapters || []).find(c => c.label === label);
+  if (cached) Object.assign(cached, { status, done_chunks, total_chunks });
+}
+
+function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, onDone, onEvent }) {
+  if (progressWrapEl) progressWrapEl.style.display = "block";
+  let etaEl = null;
+  if (progressWrapEl) {
+    etaEl = progressWrapEl.querySelector(".ab-progress-eta");
+    if (!etaEl) {
+      etaEl = document.createElement("div");
+      etaEl.className = "ab-progress-eta";
+      progressWrapEl.appendChild(etaEl);
+    }
+    etaEl.textContent = "";
+  }
+  if (cancelBtn) {
+    cancelBtn.style.display = "inline-flex";
+    cancelBtn.onclick = () => {
+      if (confirm("Cancel this job? It stops at the next checkpoint, not instantly.")) {
+        api(`/api/jobs/${jobId}/cancel`, { method: "POST" });
+        consoleLog("Cancel requested -- stopping at the next checkpoint...");
+      }
+    };
+  }
+  const summaries = [];
+  const startedAt = Date.now();
+  // Some phases (currently just B1 clustering) are one monolithic LLM call
+  // with no per-unit progress to report -- the backend marks the start of
+  // one with a "..._running" phase instead of a current/total pair. Rather
+  // than leaving the progress bar frozen at wherever the previous phase
+  // left it with no sign anything's happening, switch to a native
+  // indeterminate bar (a <progress> with no `value` renders as a busy
+  // animation) and tick elapsed time via a timer, since no further events
+  // arrive until the call actually finishes.
+  let indeterminateTimer = null;
+  let indeterminateSince = null;
+  function enterIndeterminate(label) {
+    if (indeterminateTimer) return;
+    if (progressEl) {
+      progressEl.removeAttribute("value");
+      progressEl.classList.add("ab-progress--indeterminate");
+    }
+    indeterminateSince = Date.now();
+    const tick = () => {
+      if (etaEl) etaEl.textContent = `${label} -- ${formatDuration((Date.now() - indeterminateSince) / 1000)} elapsed (no step-by-step progress for this phase)`;
+    };
+    tick();
+    indeterminateTimer = setInterval(tick, 1000);
+  }
+  function exitIndeterminate() {
+    if (indeterminateTimer) {
+      clearInterval(indeterminateTimer);
+      indeterminateTimer = null;
+    }
+  }
+  const source = new EventSource(`/api/jobs/${jobId}/events`);
+  source.onmessage = (ev) => {
+    const event = JSON.parse(ev.data);
+    if (event.message) consoleLog(event.message);
+    if (progressEl && event.total) {
+      exitIndeterminate();
+      progressEl.classList.remove("ab-progress--indeterminate");
+      progressEl.max = event.total;
+      progressEl.value = event.current || 0;
+      if (etaEl) {
+        const current = event.current || 0;
+        const elapsedS = (Date.now() - startedAt) / 1000;
+        // Rate is a running average over the whole job so far, not just the
+        // latest event -- noisy per-unit timing (some chunks/characters take
+        // far longer than others) would otherwise make the ETA jump around.
+        if (current > 0 && elapsedS >= 3) {
+          const rate = current / elapsedS;
+          const remainingS = Math.max(0, (event.total - current) / rate);
+          etaEl.textContent = `${current}/${event.total} · ${formatDuration(elapsedS)} elapsed · ~${formatDuration(remainingS)} left`;
+        } else {
+          etaEl.textContent = `${current}/${event.total}`;
+        }
+      }
+    } else if (event.phase && event.phase.endsWith("_running")) {
+      enterIndeterminate(event.message || event.phase);
+    }
+    if (event.phase && event.phase.endsWith("_complete")) {
+      exitIndeterminate();
+      summaries.push(event);
+    }
+    // Per-event hook, so a long-running job can refresh part of the page as
+    // it goes instead of only at the end. Guarded: a throwing handler must
+    // not tear down the event stream and leave the job looking dead.
+    if (onEvent) {
+      try { onEvent(event); } catch (e) { consoleLog(`progress handler error: ${e.message}`); }
+    }
+  };
+  source.addEventListener("done", (ev) => {
+    const payload = JSON.parse(ev.data);
+    source.close();
+    exitIndeterminate();
+    if (progressEl) progressEl.classList.remove("ab-progress--indeterminate");
+    if (cancelBtn) cancelBtn.style.display = "none";
+    if (etaEl) etaEl.textContent = "";
+    if (summaryEl) renderSummary(summaryEl, payload, summaries);
+    onDone(payload, summaries);
+  });
+  source.onerror = () => {
+    source.close();
+    exitIndeterminate();
+    if (cancelBtn) cancelBtn.style.display = "none";
+  };
+}
+
+function renderSummary(el, payload, summaries) {
+  if (payload.status === "failed") {
+    el.innerHTML = `<div class="ab-summary" style="border-color:#fb4934;background:rgba(251,73,52,.1)">Failed: ${payload.error}</div>`;
+    return;
+  }
+  if (!summaries.length) {
+    el.innerHTML = `<div class="ab-summary">Done (${payload.status}).</div>`;
+    return;
+  }
+  const parts = summaries.map(s => s.message).join(" ");
+  el.innerHTML = `<div class="ab-summary">${parts}</div>`;
+}
+
+// -- Step 2: characters ------------------------------------------------------------
+
+// One place describing each job kind's UI elements and what to do when it
+// finishes -- shared by the click handlers below (starting a fresh job)
+// and by reattachActiveJobs() (re-attaching to one already running after a
+// page reload, since jobs.py now keeps full history instead of a one-shot
+// queue a reload could silently drain).
+const JOB_UI = {
+  enhance: {
+    button: "enhance-run-btn",
+    progressWrap: "enhance-progress-wrap",
+    progress: "enhance-progress",
+    summary: "enhance-summary",
+    cancel: null,
+    onDone: async (payload) => {
+      const r = payload?.result || {};
+      const box = document.getElementById("enhance-summary");
+      if (r.refused) {
+        box.innerHTML = `<div class="ab-summary" style="color:#d08770"><b>The model refused this instruction.</b> Nothing was changed.<br>` +
+          `It said: <i>${(r.refusal_text || "").replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]))}</i><br>` +
+          `Reword the prompt, or pick a different model preset above &mdash; how strictly this is refused varies between them.</div>`;
+      } else if (r.refused_batches) {
+        box.innerHTML = `<div class="ab-summary" style="color:#d08770"><b>Partially refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, ` +
+          `so parts of the book were left unchanged. Review carefully before accepting &mdash; the diff will look fine, it will just be incomplete.</div>`;
+      }
+      await loadEnhancements();
+    },
+  },
+  extract: {
+    button: "cook-btn",
+    progressWrap: "cook-progress-wrap",
+    progress: "cook-progress",
+    summary: "cook-summary",
+    cancel: "cook-cancel-btn",
+    onDone: async (payload) => {
+      if (payload.status !== "failed") {
+        await loadCharacters();
+        document.getElementById("enrich-btn").disabled = false;
+      }
+    },
+  },
+  enrich: {
+    button: "enrich-btn",
+    progressWrap: "enrich-progress-wrap",
+    progress: "enrich-progress",
+    summary: "enrich-summary",
+    cancel: "enrich-cancel-btn",
+    onDone: async (payload) => {
+      if (payload.status !== "failed") await loadCharacters();
+    },
+  },
+  narration_batch: {
+    button: "narration-generate-all-btn",
+    progressWrap: "narration-progress-wrap",
+    progress: "narration-progress",
+    summary: "narration-summary",
+    cancel: "narration-cancel-btn",
+    // A batch run is hours long. Without this the chapter list only refreshes
+    // when the WHOLE run ends, so a chapter finished 40 minutes ago still
+    // shows its stale pre-run count and there is no way to tell progress from
+    // a stall. Updates just the one card, deliberately: re-fetching the whole
+    // book's status costs a TTS registry round trip per call and would run
+    // dozens of times over a long batch.
+    onEvent: (event) => {
+      if (event.phase !== "chapter_complete" || !event.label) return;
+      updateNarrationCard(event.label, {
+        status: event.chapter_status,
+        done_chunks: event.done_chunks,
+        total_chunks: event.total_chunks,
+      });
+    },
+    onDone: async () => {
+      state.narrationLoaded = false;
+      await loadNarrationStatus();
+    },
+  },
+  chunk: {
+    button: "chunk-btn",
+    progressWrap: "chunk-progress-wrap",
+    progress: "chunk-progress",
+    summary: "chunk-summary",
+    cancel: "chunk-cancel-btn",
+    onDone: () => {},
+  },
+  orphan_speakers: {
+    button: "orphan-speakers-btn",
+    progressWrap: "orphan-speakers-progress-wrap",
+    progress: "orphan-speakers-progress",
+    summary: "orphan-speakers-summary",
+    cancel: "orphan-speakers-cancel-btn",
+    onDone: async (payload) => {
+      if (payload.status !== "failed" && payload.result) {
+        const { added, failed } = payload.result;
+        const bits = [`<div class="ab-summary">Added ${added.length} fallback voice(s)${failed.length ? `, ${failed.length} failed` : ""}.</div>`];
+        if (added.length) {
+          bits.push(`<div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">${added.map(a => `${a.name} (${a.sex}/${a.age_bucket} -> ${a.archetype}, ${a.line_count} line(s))`).join("; ")}</div>`);
+        }
+        document.getElementById("orphan-speakers-summary").innerHTML = bits.join("");
+      }
+      state.narrationLoaded = false;
+      await loadNarrationStatus();
+    },
+  },
+};
+
+function attachJob(kind, jobId) {
+  const cfg = JOB_UI[kind];
+  const btn = document.getElementById(cfg.button);
+  btn.disabled = true;
+  runJob(jobId, {
+    progressWrapEl: document.getElementById(cfg.progressWrap),
+    progressEl: document.getElementById(cfg.progress),
+    summaryEl: document.getElementById(cfg.summary),
+    cancelBtn: document.getElementById(cfg.cancel),
+    onEvent: cfg.onEvent,
+    onDone: async (payload, summaries) => {
+      btn.disabled = false;
+      await cfg.onDone(payload, summaries);
+    },
+  });
+}
+
+async function reattachActiveJobs(bookName) {
+  const { jobs: active } = await api(`/api/jobs/active?book_name=${encodeURIComponent(bookName)}`);
+  for (const { job_id, kind } of active) {
+    if (JOB_UI[kind]) attachJob(kind, job_id);
+  }
+}
+
+document.getElementById("cook-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("cook-btn");
+  btn.disabled = true;
+  document.getElementById("cook-summary").innerHTML = "";
+  try {
+    const { job_id } = await api("/api/characters/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        force: state.forceFresh,
+        reasoning_effort: state.thinkingCook ? "low" : "none",
+        model: document.getElementById("cook-model").value || null,
+      }),
+    });
+    state.forceFresh = false;
+    attachJob("extract", job_id);
+  } catch (e) {
+    document.getElementById("cook-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("reset-btn").addEventListener("click", async () => {
+  if (!confirm(
+    "Reset this book's character run? This permanently deletes all extracted " +
+    "character notes, the consolidated cast, and any enrichment data on disk " +
+    "for this book. The source text and detected chapters are kept."
+  )) return;
+  const btn = document.getElementById("reset-btn");
+  btn.disabled = true;
+  try {
+    await api("/api/characters/reset", { method: "POST" });
+    document.getElementById("cook-summary").innerHTML = "";
+    document.getElementById("enrich-summary").innerHTML = "";
+    document.getElementById("enrich-btn").disabled = true;
+    await loadCharacters();
+    consoleLog("Reset complete -- all character-extraction data deleted for this book.");
+  } catch (e) {
+    alert(`Reset failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadModelPresets() {
+  const sel = document.getElementById("cook-model");
+  if (!sel) return;
+  try {
+    const { presets, default: def } = await api("/api/llm/presets");
+    sel.innerHTML = "";
+    for (const p of presets) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      // ctx_per_slot, not ctx_size: llama.cpp divides the configured
+      // ctx-size by `parallel`, and the per-slot figure is the one that
+      // decides whether a long extraction unit fits at all.
+      const ctx = p.ctx_per_slot ? `${(p.ctx_per_slot / 1000).toFixed(0)}k ctx/slot` : "ctx ?";
+      opt.textContent = `${p.id}  --  ${p.parallel} worker(s), ${ctx}`;
+      if (p.id === def) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.title = "Fewer workers with a larger per-slot context can extract long chapters that otherwise fail outright; more workers is faster when every unit already fits.";
+  } catch (e) {
+    sel.innerHTML = '<option value="">(default preset)</option>';
+  }
+}
+
+async function loadCharacters() {
+  const { characters, stats } = await api("/api/characters");
+  state.characters = characters;
+  state.selected.clear();
+  state.lastStats = stats;
+  // Cast identity/order may have changed (a merge reorders indices), so every
+  // panel that renders BY POSITION has to refetch. That comment used to sit on
+  // the neutral-voices flag alone, but renderEmotionPackStatus indexes the
+  // same way (state.emotionPackStatuses?.[i]) and its tab-switch guard only
+  // fetches when the flag is false -- so after a merge it kept showing each
+  // row a different character's pack status, permanently, until a reload.
+  state.neutralVoicesLoaded = false;
+  state.emotionPackLoaded = false;
+  state.emotionPackStatuses = null;
+  renderCharacters(stats);
+  document.getElementById("chunk-btn").disabled = characters.length === 0 || !document.getElementById("chapters-list").children.length;
+}
+
+document.getElementById("char-search").addEventListener("input", () => {
+  renderCharacters(state.lastStats);
+});
+
+function renderCastWarning(stats) {
+  const el = document.getElementById("cast-warning");
+  if (!stats || (!stats.low_words_per_character && stats.thin < 5)) {
+    el.style.display = "none";
+    return;
+  }
+  const bits = [];
+  if (stats.low_words_per_character) {
+    bits.push(`only ~${stats.words_per_character} words per character (${stats.word_count.toLocaleString()} words / ${stats.total} characters) -- unusually many for this length`);
+  }
+  if (stats.thin >= 5) {
+    bits.push(`${stats.thin} character(s) with almost no identifying information (no description, ${'≤'}1 alias, seen in ${'≤'}1 chapter)`);
+  }
+  el.textContent = `⚠ Cast looks suspicious: ${bits.join("; ")}. Worth a look before moving on.`;
+  el.style.display = "block";
+}
+
+function renderAgeSexWarning(stats) {
+  const el = document.getElementById("age-sex-warning");
+  const flagged = stats?.disagreements || [];
+  if (!flagged.length) {
+    el.style.display = "none";
+    el.onclick = null;
+    return;
+  }
+  el.style.display = "block";
+  el.textContent = `⚠ ${flagged.length} character(s) with age or sex disagreement across chapters -- click to review`;
+  el.onclick = () => openAgeSexModal(flagged);
+}
+
+function openAgeSexModal(flagged) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+
+  function closeModal() {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKeydown);
+  }
+  function onKeydown(ev) {
+    if (ev.key === "Escape") closeModal();
+  }
+  document.addEventListener("keydown", onKeydown);
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) closeModal();
+  });
+
+  function valueChip(index, field, value) {
+    return `<button class="btn btn-secondary ab-value-chip" data-apply-index="${index}" data-apply-field="${field}" data-apply-value="${escapeHtml(value)}" style="padding:3px 10px;font-size:12px">${escapeHtml(value)}</button>`;
+  }
+
+  const rowsHtml = flagged.map(f => `
+    <div class="ab-diff-row" data-flag-index="${f.index}" style="flex-direction:column;align-items:stretch;gap:8px">
+      <div class="ab-diff-label">${f.name}</div>
+      <div class="ab-diff-auto" style="display:flex;flex-direction:column;gap:6px">
+        ${f.age_disagreement ? `<div>age: ${f.age_values.map(v => valueChip(f.index, "age", v)).join(" ")}</div>` : ""}
+        ${f.sex_disagreement ? `<div>sex: ${f.sex_values.map(v => valueChip(f.index, "sex", v)).join(" ")}</div>` : ""}
+      </div>
+      <div class="ab-suggestion" style="display:none;font-size:13px"></div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-secondary" data-suggest-index="${f.index}" style="padding:4px 10px;font-size:12px">Suggest</button>
+        <button class="btn btn-secondary" data-jump-index="${f.index}" style="padding:4px 10px;font-size:12px">Jump to character</button>
+      </div>
+    </div>
+  `).join("");
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">${flagged.length} character(s) with age/sex disagreement</div>
+    <div class="ab-modal-sub">These characters' per-chapter notes gave conflicting raw age/sex values before consolidation picked one --
+      worth a quick sanity check, since consolidation favors whichever value appeared most, not whichever was best-evidenced
+      (a condescending nickname like "kid" repeated a few times can outvote a single correct observation). Click a value to fill it
+      in, or Suggest to re-run consolidation for just this character with the current (evidence-aware) prompt.</div>
+    <div style="display:flex;flex-direction:column;gap:var(--space-4)">${rowsHtml}</div>
+  `;
+
+  // Selections accumulate in the modal instead of each click closing it and
+  // jumping to a card: with 8 flagged characters that was 8 round trips to
+  // resolve what is really one review pass.
+  const picks = new Map();   // `${index}:${field}` -> value
+
+  function pickKey(index, field) { return `${index}:${field}`; }
+
+  function refreshSubmit() {
+    const submit = modal.querySelector("#agesex-submit");
+    if (!submit) return;
+    submit.style.display = picks.size ? "inline-flex" : "none";
+    submit.textContent = `Submit ${picks.size} change(s)`;
+  }
+
+  function wireChips(root) {
+    root.querySelectorAll(".ab-value-chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const index = Number(btn.dataset.applyIndex);
+        const field = btn.dataset.applyField;
+        const value = btn.dataset.applyValue;
+        const key = pickKey(index, field);
+        const already = picks.get(key) === value;
+        // One value per (character, field) -- clear siblings first.
+        modal.querySelectorAll(`.ab-value-chip[data-apply-index="${index}"][data-apply-field="${field}"]`)
+          .forEach(sib => sib.classList.remove("btn-primary"));
+        if (already) {
+          picks.delete(key);
+        } else {
+          picks.set(key, value);
+          btn.classList.add("btn-primary");
+        }
+        refreshSubmit();
+      });
+    });
+  }
+  wireChips(modal);
+
+  async function submitPicks() {
+    const submit = modal.querySelector("#agesex-submit");
+    submit.disabled = true;
+    submit.textContent = "Saving...";
+    // Group by character: one PATCH each, carrying the chosen value AND
+    // clearing that field's disagreement flag -- the warning list is built
+    // from those flags, so clearing them is what makes a resolved character
+    // disappear from it rather than nagging forever.
+    const byIndex = new Map();
+    for (const [key, value] of picks) {
+      const [index, field] = key.split(":");
+      const patch = byIndex.get(index) || {};
+      patch[field] = value;
+      patch[`${field}_disagreement`] = false;
+      byIndex.set(index, patch);
+    }
+    const failed = [];
+    for (const [index, patch] of byIndex) {
+      try {
+        await api(`/api/characters/${index}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+      } catch (e) {
+        failed.push(`${index}: ${e.message}`);
+      }
+    }
+    closeModal();
+    if (failed.length) alert(`Some changes failed:\n${failed.join("\n")}`);
+    // Reload so the warning bubble recomputes from the saved flags -- if
+    // nothing is left flagged, renderAgeSexWarning hides it entirely.
+    await loadCharacters();
+    consoleLog(`Age/sex review: applied ${picks.size - failed.length} change(s) across ${byIndex.size} character(s).`);
+  }
+
+  modal.querySelectorAll("[data-jump-index]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      closeModal();
+      jumpToCharacterCard(Number(btn.dataset.jumpIndex));
+    });
+  });
+
+  modal.querySelectorAll("[data-suggest-index]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const index = Number(btn.dataset.suggestIndex);
+      btn.disabled = true;
+      const originalLabel = btn.textContent;
+      btn.textContent = "Thinking…";
+      try {
+        const { job_id } = await api(`/api/characters/${index}/suggest`, { method: "POST" });
+        const payload = await attachNeutralVoiceJob(job_id);
+        if (payload.status !== "done") {
+          alert(`Suggestion failed: ${payload.error || "unknown error"}`);
+          return;
+        }
+        const suggestion = payload.result;
+        const row = modal.querySelector(`.ab-diff-row[data-flag-index="${index}"]`);
+        const box = row.querySelector(".ab-suggestion");
+        box.style.display = "block";
+        box.innerHTML = `
+          <div style="color:var(--color-neutral-700);margin-bottom:4px">Suggested (re-consolidated with the current prompt):</div>
+          <div>age: ${valueChip(index, "age", suggestion.age)} &nbsp; sex: ${valueChip(index, "sex", suggestion.sex)}</div>
+        `;
+        wireChips(box);
+      } catch (e) {
+        alert(`Suggest failed: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
+    });
+  });
+
+  const actions = document.createElement("div");
+  actions.className = "ab-modal-actions";
+  // Submit lives in the modal's existing actions row -- adding a second row
+  // is what produced two Close buttons. Hidden until something is selected.
+  const submitBtn = document.createElement("button");
+  submitBtn.className = "btn btn-primary";
+  submitBtn.id = "agesex-submit";
+  submitBtn.style.display = "none";
+  submitBtn.onclick = submitPicks;
+  actions.appendChild(submitBtn);
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "btn btn-secondary";
+  closeBtn.textContent = "Close";
+  closeBtn.dataset.readOnlyOk = "1";
+  closeBtn.onclick = closeModal;
+  actions.appendChild(closeBtn);
+  modal.appendChild(actions);
+
+  document.body.appendChild(backdrop);
+}
+
+function jumpToCharacterCard(index) {
+  showStep(1);
+  document.getElementById("char-search").value = "";
+  renderCharacters(state.lastStats);
+  const card = document.getElementById(`character-card-${index}`);
+  if (!card) return;
+  const groupBody = card.closest(".ab-collapse-body");
+  if (groupBody) groupBody.classList.remove("collapsed");
+  card.querySelector(".props").style.display = "block";
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+  card.classList.add("ab-jump-highlight");
+  setTimeout(() => card.classList.remove("ab-jump-highlight"), 2000);
+}
+
+const ENRICHED_FIELDS = ["pitch", "characteristics"];
+
+function characterMatchesQuery(c, query) {
+  if (!query) return true;
+  if ((c.name || "").toLowerCase().includes(query)) return true;
+  return (c.aliases || []).some(a => a.toLowerCase().includes(query));
+}
+
+// Narrator pinned to the top of every character list, everywhere one's
+// rendered -- returns indices into state.characters (not the characters
+// themselves), so callers that need index-stable identity (checkbox
+// selection, save, generate -- see the index-vs-name note above
+// renderCharacters) can iterate this instead of state.characters directly
+// without disturbing what "index" actually means for any of that.
+function narratorFirstOrder() {
+  return state.characters
+    .map((c, index) => index)
+    .sort((a, b) => {
+      const aIsNarrator = state.characters[a].name === "Narrator";
+      const bIsNarrator = state.characters[b].name === "Narrator";
+      if (aIsNarrator === bIsNarrator) return a - b;  // stable otherwise
+      return aIsNarrator ? -1 : 1;
+    });
+}
+
+// Identified by position in state.characters, not by name -- names aren't
+// unique (a cast can have several literal "Unknown" entries, exactly the
+// kind of junk merge exists to clean up), so a name-keyed Set/PATCH
+// silently collapsed distinct characters together. See server.py's
+// merge_characters/update_character docstrings. Every card keeps its
+// *true* index into state.characters regardless of search filtering or
+// which group (main/supporting) it renders into -- checkbox selection,
+// save, and merge all address characters by that real index.
+function buildCharacterCard(index) {
+  const c = state.characters[index];
+  const card = document.createElement("div");
+  card.id = `character-card-${index}`;
+  const initial = (c.name || "?")[0].toUpperCase();
+  const isEnriched = ENRICHED_FIELDS.every(f => c[f] !== undefined);
+  const hasDisagreement = c.age_disagreement || c.sex_disagreement;
+  const isArchetype = c.voice_mode === "archetype";
+  card.innerHTML = `
+    <div class="ab-char-card" style="background:var(--color-neutral-100)">
+      <div style="display:flex;gap:12px;align-items:center">
+        <input type="checkbox" data-index="${index}" style="width:18px;height:18px">
+        <div style="width:44px;height:44px;border-radius:999px;background:var(--color-accent-2-200);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--color-accent-2-900)">${initial}</div>
+        <div>
+          <div style="font-weight:700;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            ${c.name}
+            ${isEnriched ? '<span class="tag tag-accent-2">enriched</span>' : ""}
+            ${hasDisagreement ? '<span class="tag tag-warn">⚠ age/sex</span>' : ""}
+            ${isArchetype ? `<span class="tag tag-neutral">→ ${c.archetype}</span>` : ""}
+          </div>
+          <div style="font-size:13px;color:var(--color-neutral-700)">${(c.aliases || []).slice(0, 4).join(", ")}</div>
+        </div>
+      </div>
+      <span class="toggle-expand" style="font-weight:700;color:var(--color-accent-700);cursor:pointer">▾</span>
+    </div>
+    <div class="props" style="display:none;padding:var(--space-4);border:1px solid var(--color-divider);border-top:none;border-radius:0 0 var(--radius-lg) var(--radius-lg)">
+      <div class="ab-edit-row"><span class="ab-prop-label">chapters</span><span>${(c.chapters_present || []).join(", ")}</span></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">age</span><input class="input" data-field="age" value="${c.age ?? ""}"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">sex</span><input class="input" data-field="sex" value="${c.sex ?? ""}"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">voice_description</span><textarea class="input" data-field="voice_description" style="min-height:56px">${c.voice_description ?? ""}</textarea></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">character_arc</span><textarea class="input" data-field="character_arc" style="min-height:70px">${c.character_arc ?? ""}</textarea></div>
+      ${isEnriched ? `
+      <div class="ab-edit-row"><span class="ab-prop-label">pitch</span><span>${c.pitch ?? ""}</span></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">characteristics</span><span>${(c.characteristics || []).join(", ")}</span></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">vocal_trait</span><span>${c.vocal_trait ?? "(none)"}</span></div>
+      ` : ""}
+      <div class="ab-edit-row"><span class="ab-prop-label">voice_mode</span><span>${c.voice_mode ?? "individual"}${isArchetype ? ` (${c.archetype})` : ""}</span></div>
+      <button class="btn btn-primary" style="margin-top:10px" data-save="${index}">Save changes</button>
+    </div>
+  `;
+  card.querySelector(".ab-char-card").addEventListener("click", (ev) => {
+    if (ev.target.tagName === "INPUT") return;
+    const props = card.querySelector(".props");
+    props.style.display = props.style.display === "none" ? "block" : "none";
+  });
+  card.querySelector("input[type=checkbox]").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const i = Number(ev.target.dataset.index);
+    if (ev.target.checked) state.selected.add(i); else state.selected.delete(i);
+    document.getElementById("merge-btn").style.display = state.selected.size >= 2 ? "inline-flex" : "none";
+  });
+  card.querySelector("[data-save]").addEventListener("click", async (ev) => {
+    const i = Number(ev.target.dataset.save);
+    const updates = {};
+    card.querySelectorAll("[data-field]").forEach(input => { updates[input.dataset.field] = input.value; });
+    await api(`/api/characters/${i}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    });
+    await loadCharacters();
+  });
+  return card;
+}
+
+function renderCharacters(stats) {
+  const query = document.getElementById("char-search").value.trim().toLowerCase();
+  renderCastWarning(stats);
+  renderAgeSexWarning(stats);
+
+  const mainEl = document.getElementById("character-list-main");
+  const supportingEl = document.getElementById("character-list-supporting");
+  mainEl.innerHTML = "";
+  supportingEl.innerHTML = "";
+
+  let mainCount = 0, supportingCount = 0, mainVisible = 0, supportingVisible = 0;
+  for (const index of narratorFirstOrder()) {
+    const c = state.characters[index];
+    const isSupporting = c.voice_mode === "archetype";
+    if (isSupporting) supportingCount++; else mainCount++;
+    if (!characterMatchesQuery(c, query)) continue;
+    const card = buildCharacterCard(index);
+    if (isSupporting) {
+      supportingEl.appendChild(card);
+      supportingVisible++;
+    } else {
+      mainEl.appendChild(card);
+      mainVisible++;
+    }
+  }
+  document.getElementById("char-count-main").textContent = query ? `${mainVisible} / ${mainCount}` : mainCount;
+  document.getElementById("char-count-supporting").textContent = query ? `${supportingVisible} / ${supportingCount}` : supportingCount;
+}
+
+document.getElementById("char-list-toggle-main").addEventListener("click", () => {
+  document.getElementById("character-list-main").classList.toggle("collapsed");
+});
+document.getElementById("char-list-toggle-supporting").addEventListener("click", () => {
+  document.getElementById("character-list-supporting").classList.toggle("collapsed");
+});
+
+// -- Step 4: seed_vc emotion taxonomy ------------------------------------------------------------
+
+// Mirrors lib/voice_samples.py's EMOTIONS -- order matters only for a
+// stable pill layout, not for correctness (the backend validates against
+// its own copy regardless of what order the UI sends).
+const VOICE_EMOTIONS = [
+  "neutral", "amused", "awe", "contemptuous", "despairing", "fearful",
+  "furious", "joyful", "pensive", "sad", "sensual", "surprised",
+  "tender", "tense", "triumphant", "weary",
+];
+
+// -- Step 3: neutral voice generation ------------------------------------------------------------
+
+// Mirrors lib/voice_generation.py's SIMILARITY_THRESHOLD_DEFAULT -- the
+// conventional speaker-verification same-speaker threshold, cross-checked
+// against this cast by cast_neutral_similarity.py (see PROJECT_PLAN.md
+// item 33). Just the initial value shown in the editable field, not
+// enforced client-side -- the server default (whatever the field is left
+// at, or blank) is what actually governs a check.
+const SIMILARITY_THRESHOLD_DEFAULT = 0.7;
+
+async function loadNeutralVoices() {
+  const { statuses } = await api("/api/voices/neutral/status");
+  state.neutralVoiceStatuses = statuses;
+  state.neutralVoicesLoaded = true;
+  renderNeutralVoices();
+}
+
+// Lightweight per-card job attachment -- unlike the page-level job kinds
+// (extract/enrich/chunk), a single neutral-voice generation doesn't need a
+// shared progress bar or reconnect-after-reload support (it's a single
+// fast TTS call, not a multi-hour stage), just "wait for done, then
+// refresh." Still goes through the same job/SSE endpoint as everything
+// else -- reused, not duplicated.
+function attachNeutralVoiceJob(jobId) {
+  return new Promise((resolve) => {
+    const source = new EventSource(`/api/jobs/${jobId}/events`);
+    source.onmessage = (ev) => {
+      const event = JSON.parse(ev.data);
+      if (event.message) consoleLog(event.message);
+    };
+    source.addEventListener("done", (ev) => {
+      source.close();
+      const payload = JSON.parse(ev.data);
+      if (payload.status === "failed") alert(`Generation failed: ${payload.error}`);
+      resolve(payload);
+    });
+    source.onerror = () => {
+      source.close();
+      resolve({ status: "failed", error: "connection lost" });
+    };
+  });
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function renderNeutralVoices() {
+  const listEl = document.getElementById("neutral-voice-list");
+  const player = document.getElementById("neutral-voice-player");
+  listEl.innerHTML = "";
+
+  // Supporting-cast characters (voice_mode="archetype") use a shared
+  // generic-cast voice instead -- they never need an individually
+  // generated neutral clip, so they're excluded from this list entirely
+  // (not just visually de-emphasized), same for the "Generate all missing"
+  // button below.
+  const mainCastIndices = state.characters
+    .map((c, i) => i)
+    .filter(i => state.characters[i].voice_mode !== "archetype");
+  const statuses = mainCastIndices.map(i => state.neutralVoiceStatuses?.[i]).filter(Boolean);
+  const missingCount = statuses.filter(s => !s.exists).length;
+  const generatedCount = statuses.filter(s => s.exists).length;
+  document.getElementById("neutral-voice-count").textContent = mainCastIndices.length;
+
+  const generateAllBtn = document.getElementById("neutral-generate-all-btn");
+  generateAllBtn.disabled = missingCount === 0;
+  generateAllBtn.title = missingCount === 0 ? "Every main-cast character already has a neutral clip" : "";
+
+  const similarityBtn = document.getElementById("neutral-similarity-btn");
+  similarityBtn.disabled = generatedCount < 2;
+  similarityBtn.title = generatedCount < 2 ? "Generate at least two neutral clips first" : "";
+
+  const thresholdInput = document.getElementById("neutral-similarity-threshold");
+  if (thresholdInput.value === "") thresholdInput.value = SIMILARITY_THRESHOLD_DEFAULT;
+
+  renderSimilarityWarning();
+
+  const query = document.getElementById("neutral-voice-search").value.trim().toLowerCase();
+  for (const index of narratorFirstOrder()) {
+    const c = state.characters[index];
+    if (c.voice_mode === "archetype") continue;
+    if (!characterMatchesQuery(c, query)) continue;
+    const status = state.neutralVoiceStatuses?.[index]
+      || { exists: false, is_enriched: false, metadata: null, instruct_preview: null, reference_text_default: "", temperature_default: 0.72 };
+    const meta = status.metadata || {};
+
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "flex-direction:column;align-items:stretch;gap:10px;cursor:default";
+
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;gap:8px";
+    header.innerHTML = `
+      <div style="font-weight:700;flex:1">${c.name}</div>
+      <span class="tag ${status.exists ? "tag-accent-2" : "tag-warn"}">${status.exists ? "generated" : "no clip"}</span>
+    `;
+
+    const genBtn = document.createElement("button");
+    genBtn.className = "btn btn-primary";
+    genBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    genBtn.textContent = status.exists ? "Regenerate" : "Generate";
+    if (!status.is_enriched) {
+      genBtn.disabled = true;
+      genBtn.title = "Enrich this character first (Step 2)";
+    }
+    header.appendChild(genBtn);
+
+    const playBtn = document.createElement("button");
+    playBtn.className = "btn btn-secondary";
+    playBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    playBtn.textContent = "▶ Play";
+    playBtn.dataset.readOnlyOk = "1";
+    playBtn.disabled = !status.exists;
+    playBtn.addEventListener("click", () => {
+      player.src = `/api/voices/neutral/audio?character=${encodeURIComponent(c.name)}&t=${Date.now()}`;
+      player.style.display = "block";
+      player.play();
+    });
+    header.appendChild(playBtn);
+
+    const uploadToggleBtn = document.createElement("button");
+    uploadToggleBtn.className = "btn btn-secondary";
+    uploadToggleBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    uploadToggleBtn.textContent = "Upload";
+    uploadToggleBtn.title = "Use an existing audio file (a recording, or a clip already processed elsewhere) as this character's neutral voice instead of generating one";
+    header.appendChild(uploadToggleBtn);
+
+    const chevron = document.createElement("span");
+    chevron.textContent = "▾";
+    chevron.style.cssText = "font-weight:700;color:var(--color-accent-700);cursor:pointer";
+    header.appendChild(chevron);
+    card.appendChild(header);
+
+    const body = document.createElement("div");
+    body.style.cssText = "display:none;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--color-divider)";
+    body.innerHTML = `
+      <div class="ab-edit-row"><span class="ab-prop-label">text</span><textarea class="input" data-field="text" style="min-height:70px"></textarea></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">seed</span><input class="input" type="number" data-field="seed"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">temperature</span><input class="input" type="number" step="0.01" data-field="temperature"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">instruct</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
+      <div class="ab-seed-warning" style="display:none;color:var(--color-accent-700);font-size:12px"></div>
+      <div class="ab-upload-row" style="border-top:1px solid var(--color-divider);padding-top:8px;margin-top:4px">
+        <div class="ab-edit-row"><span class="ab-prop-label">upload clip</span>
+          <div style="display:flex;gap:8px;align-items:center;flex:1;flex-wrap:wrap">
+            <input type="file" accept="audio/*" data-field="upload-file" style="flex:1;min-width:200px">
+            <button class="btn btn-secondary" data-upload-btn style="padding:6px 14px;font-size:13px;white-space:nowrap">Upload &amp; use</button>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">Uses the "text" field above as the clip's exact transcript -- required, cloning conditions on it. Overwrites any existing neutral clip for this character.</div>
+      </div>
+    `;
+    body.querySelector('[data-field="text"]').value = meta.text ?? status.reference_text_default;
+    const seedInput = body.querySelector('[data-field="seed"]');
+    seedInput.value = meta.seed ?? "";
+    seedInput.placeholder = "auto-assigned on generate";
+    body.querySelector('[data-field="temperature"]').value = meta.temperature ?? status.temperature_default;
+    const instructField = body.querySelector('[data-field="instruct"]');
+    instructField.value = meta.instruct ?? status.instruct_preview ?? "";
+    if (!status.is_enriched) instructField.placeholder = "not enriched yet -- enrich this character first, or write one by hand";
+    card.appendChild(body);
+
+    header.addEventListener("click", (ev) => {
+      if (ev.target === genBtn || ev.target === playBtn || ev.target === uploadToggleBtn) return;
+      body.style.display = body.style.display === "none" ? "flex" : "none";
+    });
+    uploadToggleBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      body.style.display = "flex";
+      body.querySelector(".ab-upload-row").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+
+    // Seed-collision warning -- purely client-side (state.characters already
+    // has every character's voice_seed), non-blocking. seed-vc's downstream
+    // identity conversion can still tell two same-seed characters apart, so
+    // this is informational, not a hard stop -- the user can proceed anyway.
+    const warnEl = body.querySelector(".ab-seed-warning");
+    function checkSeedCollision() {
+      const val = seedInput.value ? Number(seedInput.value) : null;
+      if (val === null) {
+        warnEl.style.display = "none";
+        return;
+      }
+      const collisions = state.characters.filter((other, j) => j !== index && other.voice_seed === val);
+      if (collisions.length) {
+        warnEl.textContent = `⚠ Seed ${val} is also used by ${collisions.map(o => o.name).join(", ")}. You can proceed anyway.`;
+        warnEl.style.display = "block";
+      } else {
+        warnEl.style.display = "none";
+      }
+    }
+    seedInput.addEventListener("input", checkSeedCollision);
+    checkSeedCollision();
+
+    genBtn.addEventListener("click", async () => {
+      genBtn.disabled = true;
+      const originalLabel = genBtn.textContent;
+      genBtn.textContent = "Generating…";
+      try {
+        const textVal = body.querySelector('[data-field="text"]').value;
+        const seedVal = seedInput.value;
+        const tempVal = body.querySelector('[data-field="temperature"]').value;
+        const instructVal = instructField.value;
+        const { job_id } = await api("/api/voices/neutral/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            index,
+            text: textVal || undefined,
+            seed: seedVal !== "" ? Number(seedVal) : undefined,
+            temperature: tempVal !== "" ? Number(tempVal) : undefined,
+            instruct: instructVal || undefined,
+          }),
+        });
+        await attachNeutralVoiceJob(job_id);
+        await loadCharacters();   // voice_seed may have just been persisted
+        state.similarityResult = null;  // a changed clip can change any pair's score
+        await loadNeutralVoices();
+      } catch (e) {
+        alert(`Generate failed: ${e.message}`);
+        genBtn.disabled = false;
+        genBtn.textContent = originalLabel;
+      }
+    });
+
+    const uploadFileInput = body.querySelector('[data-field="upload-file"]');
+    const uploadBtn = body.querySelector("[data-upload-btn]");
+    uploadBtn.addEventListener("click", async () => {
+      if (!uploadFileInput.files.length) {
+        alert("Choose an audio file first.");
+        return;
+      }
+      const refText = body.querySelector('[data-field="text"]').value.trim();
+      if (!refText) {
+        alert("The \"text\" field above is required for an upload -- it must be the clip's exact transcript.");
+        return;
+      }
+      uploadBtn.disabled = true;
+      const originalLabel = uploadBtn.textContent;
+      uploadBtn.textContent = "Uploading…";
+      try {
+        const formData = new FormData();
+        formData.append("index", index);
+        formData.append("reference_text", refText);
+        if (seedInput.value !== "") formData.append("seed", seedInput.value);
+        formData.append("file", uploadFileInput.files[0]);
+        const { job_id } = await api("/api/voices/neutral/upload", { method: "POST", body: formData });
+        await attachNeutralVoiceJob(job_id);
+        await loadCharacters();
+        state.similarityResult = null;
+        await loadNeutralVoices();
+      } catch (e) {
+        alert(`Upload failed: ${e.message}`);
+      } finally {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = originalLabel;
+      }
+    });
+
+    listEl.appendChild(card);
+  }
+}
+
+document.getElementById("neutral-voice-list-toggle").addEventListener("click", () => {
+  document.getElementById("neutral-voice-list").classList.toggle("collapsed");
+});
+
+document.getElementById("neutral-voice-search").addEventListener("input", (ev) => {
+  if (ev.target.value.trim()) document.getElementById("neutral-voice-list").classList.remove("collapsed");
+  renderNeutralVoices();
+});
+
+document.getElementById("neutral-generate-all-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Generating…";
+  try {
+    const { job_id } = await api("/api/voices/neutral/generate-all", { method: "POST" });
+    await attachNeutralVoiceJob(job_id);
+    await loadCharacters();
+    state.similarityResult = null;
+    await loadNeutralVoices();
+  } catch (e) {
+    alert(`Batch generation failed: ${e.message}`);
+  } finally {
+    btn.textContent = originalLabel;
+    // disabled state itself gets recomputed by the loadNeutralVoices() render above
+  }
+});
+
+document.getElementById("neutral-similarity-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  const thresholdInput = document.getElementById("neutral-similarity-threshold");
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Checking…";
+  try {
+    const threshold = thresholdInput.value !== "" ? Number(thresholdInput.value) : undefined;
+    const result = await api("/api/voices/neutral/similarity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threshold }),
+    });
+    state.similarityResult = result;
+    renderSimilarityWarning();
+  } catch (e) {
+    alert(`Similarity check failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  }
+});
+
+function renderSimilarityWarning() {
+  const warningEl = document.getElementById("neutral-similarity-warning");
+  const result = state.similarityResult;
+  if (!result) {
+    warningEl.style.display = "none";
+    warningEl.onclick = null;
+    return;
+  }
+  if (result.flagged.length === 0) {
+    warningEl.style.display = "block";
+    warningEl.style.cursor = "default";
+    warningEl.style.background = "var(--color-accent-2-100)";
+    warningEl.style.borderColor = "var(--color-accent-2)";
+    warningEl.textContent = `Check OK, no similar voices found (threshold ${result.threshold.toFixed(2)}, ${result.checked.length} clip(s) compared)`;
+    warningEl.onclick = null;
+    return;
+  }
+  warningEl.style.display = "block";
+  warningEl.style.cursor = "pointer";
+  warningEl.style.background = "var(--color-accent-100)";
+  warningEl.style.borderColor = "var(--color-accent-500)";
+  warningEl.textContent =
+    `⚠ ${result.flagged.length} voice pair(s) at or above ${result.threshold.toFixed(2)} similarity -- click to view`;
+  warningEl.onclick = () => openSimilarityModal(result);
+}
+
+function openSimilarityModal(result) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+
+  function closeModal() {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKeydown);
+  }
+  function onKeydown(ev) {
+    if (ev.key === "Escape") closeModal();
+  }
+  document.addEventListener("keydown", onKeydown);
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) closeModal();
+  });
+
+  const rowsHtml = result.flagged.map(p => `
+    <div class="ab-diff-row">
+      <div class="ab-diff-label">${p.a} / ${p.b}</div>
+      <div class="ab-diff-auto">similarity ${p.score.toFixed(3)}</div>
+    </div>
+  `).join("");
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">${result.flagged.length} similar voice pair(s) -- threshold ${result.threshold.toFixed(2)}</div>
+    <div class="ab-modal-sub">These characters' neutral clips scored at or above the same-speaker threshold in CAMPPlus
+      speaker-embedding space (the encoder seed-vc itself uses for identity) -- they risk sounding like the same person
+      downstream. Worst pairs first.</div>
+    <div style="display:flex;flex-direction:column;gap:var(--space-3)">${rowsHtml}</div>
+  `;
+
+  const actions = document.createElement("div");
+  actions.className = "ab-modal-actions";
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "btn btn-secondary";
+  closeBtn.textContent = "Close";
+  closeBtn.dataset.readOnlyOk = "1";
+  closeBtn.onclick = closeModal;
+  actions.appendChild(closeBtn);
+  modal.appendChild(actions);
+
+  document.body.appendChild(backdrop);
+}
+
+// -- Step 3: generic emotion pool (shared, project-wide) ------------------------------------------------------------
+
+async function loadEmotionPool() {
+  const { clips } = await api("/api/voices/pool/clips");
+  state.poolClips = clips;
+  state.poolLoaded = true;
+  renderEmotionPool();
+}
+
+function renderEmotionPool() {
+  const listEl = document.getElementById("pool-clip-list");
+  const player = document.getElementById("pool-clip-player");
+  listEl.innerHTML = "";
+
+  const clips = state.poolClips || [];
+  const missingCount = clips.filter(c => !c.exists).length;
+  document.getElementById("pool-clip-count").textContent = clips.length;
+  const generateAllBtn = document.getElementById("pool-generate-all-btn");
+  generateAllBtn.disabled = missingCount === 0;
+  generateAllBtn.title = missingCount === 0 ? "Every pool clip already exists" : "";
+
+  let lastIdentity = null;
+  for (const clip of clips) {
+    if (clip.identity !== lastIdentity) {
+      lastIdentity = clip.identity;
+      const groupHeader = document.createElement("div");
+      groupHeader.className = "card-kicker";
+      groupHeader.style.cssText = "margin-top:var(--space-2)";
+      groupHeader.textContent = clip.identity;
+      listEl.appendChild(groupHeader);
+    }
+
+    const meta = clip.metadata || {};
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "flex-direction:column;align-items:stretch;gap:10px;cursor:default";
+
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;gap:8px";
+    header.innerHTML = `
+      <div style="font-weight:700;flex:1">${clip.emotion}</div>
+      <span class="tag ${clip.exists ? "tag-accent-2" : "tag-warn"}">${clip.exists ? "generated" : "no clip"}</span>
+    `;
+
+    const genBtn = document.createElement("button");
+    genBtn.className = "btn btn-primary";
+    genBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    genBtn.textContent = clip.exists ? "Regenerate" : "Generate";
+    header.appendChild(genBtn);
+
+    const playBtn = document.createElement("button");
+    playBtn.className = "btn btn-secondary";
+    playBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    playBtn.textContent = "▶ Play";
+    playBtn.dataset.readOnlyOk = "1";
+    playBtn.disabled = !clip.exists;
+    playBtn.addEventListener("click", () => {
+      player.src = `/api/voices/pool/audio?identity=${encodeURIComponent(clip.identity)}&emotion=${encodeURIComponent(clip.emotion)}&t=${Date.now()}`;
+      player.style.display = "block";
+      player.play();
+    });
+    header.appendChild(playBtn);
+
+    const chevron = document.createElement("span");
+    chevron.textContent = "▾";
+    chevron.style.cssText = "font-weight:700;color:var(--color-accent-700);cursor:pointer";
+    header.appendChild(chevron);
+    card.appendChild(header);
+
+    const body = document.createElement("div");
+    body.style.cssText = "display:none;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--color-divider)";
+    body.innerHTML = `
+      <div class="ab-edit-row"><span class="ab-prop-label">text</span><textarea class="input" data-field="text" style="min-height:70px"></textarea></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">seed</span><input class="input" type="number" data-field="seed"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">temperature</span><input class="input" type="number" step="0.01" data-field="temperature"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">instruct</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
+    `;
+    body.querySelector('[data-field="text"]').value = meta.text ?? clip.reference_text_default;
+    body.querySelector('[data-field="seed"]').value = meta.seed ?? clip.seed_default;
+    body.querySelector('[data-field="temperature"]').value = meta.temperature ?? clip.temperature_default;
+    const instructField = body.querySelector('[data-field="instruct"]');
+    instructField.value = meta.instruct ?? clip.instruct_preview ?? "";
+    card.appendChild(body);
+
+    header.addEventListener("click", (ev) => {
+      if (ev.target === genBtn || ev.target === playBtn) return;
+      body.style.display = body.style.display === "none" ? "flex" : "none";
+    });
+
+    genBtn.addEventListener("click", async () => {
+      genBtn.disabled = true;
+      const originalLabel = genBtn.textContent;
+      genBtn.textContent = "Generating…";
+      try {
+        const textVal = body.querySelector('[data-field="text"]').value;
+        const seedVal = body.querySelector('[data-field="seed"]').value;
+        const tempVal = body.querySelector('[data-field="temperature"]').value;
+        const instructVal = instructField.value;
+        const { job_id } = await api("/api/voices/pool/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            identity: clip.identity, emotion: clip.emotion,
+            text: textVal || undefined,
+            seed: seedVal !== "" ? Number(seedVal) : undefined,
+            temperature: tempVal !== "" ? Number(tempVal) : undefined,
+            instruct: instructVal || undefined,
+          }),
+        });
+        await attachNeutralVoiceJob(job_id);
+        state.poolLoaded = false;
+        await loadEmotionPool();
+      } catch (e) {
+        alert(`Generate failed: ${e.message}`);
+        genBtn.disabled = false;
+        genBtn.textContent = originalLabel;
+      }
+    });
+
+    listEl.appendChild(card);
+  }
+}
+
+document.getElementById("pool-clip-list-toggle").addEventListener("click", () => {
+  document.getElementById("pool-clip-list").classList.toggle("collapsed");
+});
+
+document.getElementById("pool-generate-all-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Generating…";
+  try {
+    const { job_id } = await api("/api/voices/pool/generate-all", { method: "POST" });
+    await attachNeutralVoiceJob(job_id);
+    state.poolLoaded = false;
+    await loadEmotionPool();
+  } catch (e) {
+    alert(`Batch generation failed: ${e.message}`);
+  } finally {
+    btn.textContent = originalLabel;
+  }
+});
+
+// -- Step 3: generic archetype pool (shared, project-wide, narration-ready) ------------------------------------------------------------
+
+async function loadArchetypePool() {
+  const { archetypes } = await api("/api/voices/archetypes/status");
+  state.archetypes = archetypes;
+  state.archetypePoolLoaded = true;
+  renderArchetypePool();
+}
+
+function renderArchetypePool() {
+  const listEl = document.getElementById("archetype-list");
+  const player = document.getElementById("archetype-player");
+  listEl.innerHTML = "";
+
+  const archetypes = state.archetypes || [];
+  document.getElementById("archetype-count").textContent = archetypes.length;
+
+  const neutralMissing = archetypes.filter(a => !a.neutral.exists).length;
+  const neutralBtn = document.getElementById("archetype-neutral-generate-all-btn");
+  neutralBtn.disabled = neutralMissing === 0;
+  neutralBtn.title = neutralMissing === 0 ? "Every archetype already has a neutral clip" : "";
+
+  const packMissing = archetypes.filter(a => a.emotion_pack.count < a.emotion_pack.total).length;
+  const packBtn = document.getElementById("archetype-pack-generate-all-btn");
+  packBtn.disabled = packMissing === 0;
+  packBtn.title = packMissing === 0 ? "Every archetype already has a full emotion pack" : "";
+
+  for (const a of archetypes) {
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "flex-direction:column;align-items:stretch;gap:10px;cursor:default";
+
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;cursor:pointer";
+    header.innerHTML = `
+      <div style="font-weight:700;flex:1">${a.name}</div>
+      <span class="tag tag-neutral">${a.sex} / ${a.age_bucket}</span>
+      <span class="tag ${a.neutral.exists ? "tag-accent-2" : "tag-warn"}">neutral: ${a.neutral.exists ? "generated" : "no clip"}</span>
+      <span class="tag ${a.emotion_pack.count === a.emotion_pack.total ? "tag-accent-2" : "tag-warn"}">pack: ${a.emotion_pack.count}/${a.emotion_pack.total}</span>
+    `;
+
+    // Always present (not conditional on having pack clips) -- the seed
+    // field needs to exist even for an archetype with no clips generated
+    // yet, and this is also where a manually-typed seed override lives.
+    // text/temperature/instruct mirror the main-cast neutral-voice card's
+    // same fields exactly (renderNeutralVoices above) -- added so an
+    // archetype stuck on the acoustic gate can be poked at manually the
+    // same way a real character already can, instead of only ever
+    // resolving seed+the computed default instruct.
+    const meta = a.neutral.metadata || {};
+    const body = document.createElement("div");
+    body.style.cssText = "display:none;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--color-divider)";
+    body.innerHTML = `
+      <div class="ab-edit-row"><span class="ab-prop-label">text</span><textarea class="input" data-field="text" style="min-height:70px"></textarea></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">seed</span><input class="input" type="number" data-field="seed" style="max-width:160px"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">temperature</span><input class="input" type="number" step="0.01" data-field="temperature" style="max-width:160px"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">instruct</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
+      <div style="font-size:12px;color:var(--color-neutral-700)">Leave seed blank on Regenerate to draw a fresh random seed automatically; enter a specific value to pin one instead.</div>
+      <div class="ab-emotion-clips" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+    `;
+    body.querySelector('[data-field="text"]').value = meta.text ?? a.neutral.reference_text_default ?? "";
+    const seedInput = body.querySelector('[data-field="seed"]');
+    seedInput.value = a.voice_seed ?? "";
+    seedInput.placeholder = "random on regenerate";
+    body.querySelector('[data-field="temperature"]').value = meta.temperature ?? a.neutral.temperature_default ?? "";
+    const instructField = body.querySelector('[data-field="instruct"]');
+    instructField.value = meta.instruct ?? a.neutral.instruct_preview ?? "";
+    const clipsContainer = body.querySelector(".ab-emotion-clips");
+    for (const clip of a.emotion_pack.clips || []) {
+      if (!clip.exists) continue;
+      const clipBtn = document.createElement("button");
+      clipBtn.className = "btn btn-secondary";
+      clipBtn.style.cssText = "padding:4px 10px;font-size:12px";
+      clipBtn.textContent = `▶ ${clip.emotion}`;
+      clipBtn.dataset.readOnlyOk = "1";
+      clipBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        player.src = `/api/voice-samples/audio?character=${encodeURIComponent(a.name)}&emotion=${encodeURIComponent(clip.emotion)}&t=${Date.now()}`;
+        player.style.display = "block";
+        player.play();
+      });
+      clipsContainer.appendChild(clipBtn);
+    }
+
+    const neutralGenBtn = document.createElement("button");
+    neutralGenBtn.className = "btn btn-secondary";
+    neutralGenBtn.style.cssText = "padding:6px 12px;font-size:13px";
+    neutralGenBtn.textContent = a.neutral.exists ? "Regen neutral" : "Gen neutral";
+    neutralGenBtn.title = a.neutral.exists
+      ? "Regenerating draws a fresh random seed by default -- generation is deterministic, so reusing the same seed can never fix a wrong-sounding voice. Enter a specific seed below to override instead."
+      : "";
+    neutralGenBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      neutralGenBtn.disabled = true;
+      try {
+        const seedVal = seedInput.value.trim();
+        const textVal = body.querySelector('[data-field="text"]').value;
+        const tempVal = body.querySelector('[data-field="temperature"]').value;
+        const instructVal = instructField.value;
+        const { job_id } = await api("/api/voices/archetypes/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: a.name, stage: "neutral",
+            seed: seedVal !== "" ? Number(seedVal) : undefined,
+            text: textVal || undefined,
+            temperature: tempVal !== "" ? Number(tempVal) : undefined,
+            instruct: instructVal || undefined,
+          }),
+        });
+        await attachNeutralVoiceJob(job_id);
+        state.archetypePoolLoaded = false;
+        await loadArchetypePool();
+      } catch (e) {
+        alert(`Generate failed: ${e.message}`);
+        neutralGenBtn.disabled = false;
+      }
+    });
+    header.appendChild(neutralGenBtn);
+
+    const packGenBtn = document.createElement("button");
+    packGenBtn.className = "btn btn-primary";
+    packGenBtn.style.cssText = "padding:6px 12px;font-size:13px";
+    packGenBtn.textContent = a.emotion_pack.count > 0 ? "Regen pack" : "Gen pack";
+    packGenBtn.disabled = !a.neutral.exists;
+    packGenBtn.title = a.neutral.exists ? "" : "Generate the neutral voice first";
+    packGenBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      packGenBtn.disabled = true;
+      try {
+        const { job_id } = await api("/api/voices/archetypes/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: a.name, stage: "emotion_pack" }),
+        });
+        await attachNeutralVoiceJob(job_id);
+        state.archetypePoolLoaded = false;
+        await loadArchetypePool();
+      } catch (e) {
+        alert(`Generate failed: ${e.message}`);
+        packGenBtn.disabled = false;
+      }
+    });
+    header.appendChild(packGenBtn);
+
+    const playBtn = document.createElement("button");
+    playBtn.className = "btn btn-secondary";
+    playBtn.style.cssText = "padding:6px 12px;font-size:13px";
+    playBtn.textContent = "▶ neutral";
+    playBtn.dataset.readOnlyOk = "1";
+    playBtn.disabled = !a.neutral.exists;
+    playBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      player.src = `/api/voices/neutral/audio?character=${encodeURIComponent(a.name)}&t=${Date.now()}`;
+      player.style.display = "block";
+      player.play();
+    });
+    header.appendChild(playBtn);
+
+    card.appendChild(header);
+    card.appendChild(body);
+    header.addEventListener("click", (ev) => {
+      if (ev.target === neutralGenBtn || ev.target === packGenBtn || ev.target === playBtn) return;
+      body.style.display = body.style.display === "none" ? "flex" : "none";
+    });
+
+    listEl.appendChild(card);
+  }
+}
+
+document.getElementById("archetype-list-toggle").addEventListener("click", () => {
+  document.getElementById("archetype-list").classList.toggle("collapsed");
+});
+
+document.getElementById("archetype-neutral-generate-all-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Generating…";
+  try {
+    const { job_id } = await api("/api/voices/archetypes/generate-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stage: "neutral" }),
+    });
+    await attachNeutralVoiceJob(job_id);
+    state.archetypePoolLoaded = false;
+    await loadArchetypePool();
+  } catch (e) {
+    alert(`Batch generation failed: ${e.message}`);
+  } finally {
+    btn.textContent = originalLabel;
+  }
+});
+
+document.getElementById("archetype-pack-generate-all-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Generating…";
+  try {
+    const { job_id } = await api("/api/voices/archetypes/generate-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stage: "emotion_pack" }),
+    });
+    await attachNeutralVoiceJob(job_id);
+    state.archetypePoolLoaded = false;
+    await loadArchetypePool();
+  } catch (e) {
+    alert(`Batch generation failed: ${e.message}`);
+  } finally {
+    btn.textContent = originalLabel;
+  }
+});
+
+// -- Cast tiering (main vs. supporting cast) ------------------------------------------------------------
+
+async function computeLineCounts() {
+  const btn = document.getElementById("tally-lines-btn");
+  btn.disabled = true;
+  try {
+    const result = await api("/api/characters/line-counts");
+    state.lineCounts = result.counts;
+    state.charCounts = result.chars || {};
+    state.chapterCounts = result.chapters || {};
+    const chunking = result.chunking || { complete: true };
+    const applyBtn = document.getElementById("apply-cast-tier-btn");
+    // An unchunked chapter contributes no lines, which is indistinguishable
+    // from "this character never speaks" -- so tiering now would quietly
+    // demote real characters. Same condition the endpoint enforces.
+    applyBtn.disabled = !chunking.complete;
+    applyBtn.title = chunking.complete
+      ? ""
+      : `Scene chunking is ${chunking.done}/${chunking.total} -- finish it first, or characters in the remaining chapters will be demoted by mistake`;
+    const unmatchedCount = Object.keys(result.unmatched).length;
+    state.castTallyNote = `Tallied ${Object.keys(result.counts).length} character(s)` +
+      (unmatchedCount ? ` (${unmatchedCount} unmatched speaker label(s) -- see console log)` : "") +
+      (chunking.complete ? "" :
+        ` -- but scene chunking is only ${chunking.done}/${chunking.total}. Apply split is disabled until it finishes, otherwise characters in the unchunked chapters count as zero lines and get demoted.`);
+    renderCastTierPreview();
+    if (unmatchedCount) consoleLog(`Unmatched speakers: ${JSON.stringify(result.unmatched)}`);
+  } catch (e) {
+    alert(`Line count failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.getElementById("tally-lines-btn").addEventListener("click", computeLineCounts);
+
+function castTierSettings() {
+  return {
+    min_chars: Number(document.getElementById("cast-tier-min-chars").value) || 0,
+    min_chapters: Number(document.getElementById("cast-tier-min-chapters").value) || 0,
+  };
+}
+
+// Live preview of the split, recomputed client-side from the same two numbers
+// the endpoint applies -- so the rule is something you can see the effect of
+// BEFORE it demotes anyone. Worth the duplicated arithmetic: classify-cast
+// rewrites every character's voice_mode, and a demoted character that already
+// has clips will sound different from the finished audiobook on any
+// re-render, which is not a thing to discover afterwards.
+function renderCastTierPreview() {
+  const summary = document.getElementById("cast-tier-summary");
+  const { min_chars, min_chapters } = castTierSettings();
+  if (!state.lineCounts) return;
+  // Both required to stay main cast -- failing EITHER demotes.
+  const isWalkOn = n => (state.charCounts[n] || 0) < min_chars
+    || (state.chapterCounts[n] || 0) < min_chapters;
+
+  const names = Object.keys(state.lineCounts).filter(n => n !== "Narrator");
+  const demoted = names.filter(isWalkOn);
+  const main = names.length - demoted.length;
+
+  // Only list what actually CHANGES. Listing every demoted character means
+  // listing the whole supporting cast (79 rows here), most of which was
+  // already supporting and is not news -- the wall of text buries the two
+  // rows that cost something.
+  const isIndividual = new Set((state.characters || []).filter(c => c.voice_mode === "individual").map(c => c.name));
+  const losing = demoted.filter(n => isIndividual.has(n));
+  const gaining = names.filter(n => !isWalkOn(n) && !isIndividual.has(n));
+
+  const row = (n, tag) => `<tr><td style="padding:2px 10px 2px 0">${n}${tag}</td>` +
+    `<td style="padding:2px 10px 2px 0;text-align:right">${(state.charCounts[n] || 0).toLocaleString()} chars</td>` +
+    `<td style="padding:2px 10px 2px 0;text-align:right">${state.chapterCounts[n] || 0} chap</td>` +
+    `<td style="padding:2px 0;text-align:right;color:var(--color-neutral-600)">${state.lineCounts[n]} lines</td></tr>`;
+
+  summary.style.display = "block";
+  summary.innerHTML = `<div>${state.castTallyNote || ""}</div>` +
+    `<div style="margin-top:6px"><b>${main}</b> main cast (own voice) &middot; <b>${demoted.length}</b> supporting (shared archetype).</div>` +
+    (losing.length
+      ? `<div style="margin-top:10px;color:#d08770"><b>${losing.length}</b> would LOSE an already-generated voice and move onto a shared one ` +
+        `&mdash; they will sound different from any chapter already rendered:</div>` +
+        `<table style="margin-top:4px;font-size:12px">` +
+        losing.sort((a, b) => (state.charCounts[b] || 0) - (state.charCounts[a] || 0)).map(n => row(n, "")).join("") + `</table>`
+      : "") +
+    (gaining.length
+      ? `<div style="margin-top:10px"><b>${gaining.length}</b> would be promoted and need a voice generated:</div>` +
+        `<table style="margin-top:4px;font-size:12px">` +
+        gaining.sort((a, b) => (state.charCounts[b] || 0) - (state.charCounts[a] || 0)).map(n => row(n, "")).join("") + `</table>`
+      : "") +
+    (losing.length || gaining.length
+      ? ""
+      : `<div style="margin-top:8px">No character changes tier at these settings.</div>`);
+}
+
+for (const id of ["cast-tier-min-chars", "cast-tier-min-chapters"]) {
+  document.getElementById(id).addEventListener("input", renderCastTierPreview);
+}
+renderCastTierPreview();  // keep the "at least N chapters" hint honest before any tally
+
+document.getElementById("apply-cast-tier-btn").addEventListener("click", async () => {
+  const settings = castTierSettings();
+  const { min_chars, min_chapters } = settings;
+  if (!confirm(`Reclassify every character: staying main cast needs at least ${min_chars} spoken character(s) AND at least ` +
+      `${min_chapters} chapter(s) -- failing either one means a shared archetype voice. Continue?`)) return;
+  const btn = document.getElementById("apply-cast-tier-btn");
+  btn.disabled = true;
+  try {
+    const result = await api("/api/characters/classify-cast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
+    });
+    const supportingCount = result.applied.filter(a => a.voice_mode === "archetype").length;
+    const walkOns = result.walk_ons || [];
+    document.getElementById("cast-tier-summary").innerHTML =
+      `Applied: ${result.applied.length - supportingCount} main cast, ${supportingCount} supporting cast ` +
+      `(main cast needs ${min_chars}+ spoken characters and ${min_chapters}+ chapters).` +
+      (walkOns.length ? `<div style="margin-top:6px">Demoted as walk-ons: ${walkOns.join(", ")}.</div>` : "");
+    await loadCharacters();
+  } catch (e) {
+    alert(`Apply split failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("discard-voices-btn").addEventListener("click", async () => {
+  const supportingCount = state.characters.filter(c => c.voice_mode === "archetype").length;
+  if (!supportingCount) {
+    alert("No supporting-cast characters yet -- apply a cast split first.");
+    return;
+  }
+  if (!confirm(`Delete individually-generated voice files (neutral + emotion pack) for all ${supportingCount} supporting-cast character(s)? This deletes real files, but regenerating later is still possible -- their voice_seed is kept.`)) return;
+  const btn = document.getElementById("discard-voices-btn");
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Discarding…";
+  try {
+    const { job_id } = await api("/api/characters/discard-unused-voices", { method: "POST" });
+    const payload = await attachNeutralVoiceJob(job_id);
+    const summary = document.getElementById("cast-tier-summary");
+    summary.style.display = "block";
+    if (payload.status === "done") {
+      const result = payload.result;
+      summary.textContent = `Discarded voices for ${result.discarded.length} character(s), ${result.untouched.length} had nothing to remove.`;
+    } else {
+      summary.textContent = `Discard failed: ${payload.error || "unknown error"}`;
+    }
+    state.neutralVoicesLoaded = false;
+    state.emotionPackLoaded = false;
+  } catch (e) {
+    alert(`Discard failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  }
+});
+
+// -- Step 4: seed_vc (per-character emotion pack conversion) ------------------------------------------------------------
+
+// Starting point for a per-emotion clip's tunable seed-vc parameters when no
+// metadata has been recorded yet (or when switching the engine selector to a
+// version that clip wasn't actually generated with).
+//
+// These are only a fallback for a server too old to send them: the real
+// values arrive with GET /api/emotion-pack/status as `defaults`, because a
+// hardcoded copy here silently drifts from lib/emotion_conversion.py -- as it
+// did, showing 100 steps / 0.7 cfg long after the pipeline moved to 15 / 0.5.
+let SEED_VC_V1_DEFAULTS = { diffusion_steps: 15, inference_cfg_rate: 0.5, length_adjust: 1.0, f0_condition: true, auto_f0_adjust: true };
+let SEED_VC_V2_DEFAULTS = { diffusion_steps: 100, similarity_cfg_rate: 0.7, intelligibility_cfg_rate: 0.7, convert_style: false, length_adjust: 1.0 };
+
+// Whether the seed-vc container was started with SEEDVC_ENABLE_F0=1. null =
+// the server didn't say (older build), which is shown as unknown rather than
+// guessed either way -- the F0 params are hard-rejected when it's off.
+let seedVcF0Available = null;
+
+function renderSeedVcDefaults() {
+  const el = document.getElementById("seedvc-defaults");
+  if (!el) return;
+  const d = SEED_VC_V1_DEFAULTS;
+  const f0 = d.f0_condition
+    ? `<strong>F0 conditioning on</strong>${d.auto_f0_adjust ? ", auto-adjust on (pitch pinned to the character)" : ", auto-adjust <strong>off</strong> (keeps the source register -- expressive but drifts identity)"}`
+    : "<strong>F0 conditioning off</strong> (emotions collapse toward one register)";
+  let warn = "";
+  if (seedVcF0Available === false && d.f0_condition) {
+    warn = `<div style="margin-top:6px;color:#fb4934">⚠ This seed-vc container was started without <code>SEEDVC_ENABLE_F0=1</code>, so the F0 settings will be rejected. Restart it with that variable set.</div>`;
+  } else if (seedVcF0Available === null) {
+    warn = `<div style="margin-top:6px;color:var(--color-neutral-700)">F0 support not reported by this seed-vc build — if generation fails with a 400, restart the container with <code>SEEDVC_ENABLE_F0=1</code>.</div>`;
+  }
+  el.innerHTML = `<strong>Conversion settings</strong> (seed-vc ${"v1"}): ${d.diffusion_steps} steps, cfg ${d.inference_cfg_rate}. ${f0}.${warn}`;
+}
+
+// Which character cards are currently expanded -- tracked across re-
+// renders (unlike the Voice tab's cards) because regenerating a single
+// emotion clip here re-fetches and fully rebuilds the whole list, and
+// losing the expand state on every single-clip regenerate would mean
+// re-clicking through 15 other emotions to get back to where you were.
+state.expandedEmotionPackCards = new Set();
+
+// Mirrors lib/emotion_conversion.py's CONSISTENCY_THRESHOLD_DEFAULT.
+const CONSISTENCY_THRESHOLD_DEFAULT = 0.85;
+
+// Per-character consistency-check results, keyed by index -- persisted
+// across re-renders same as expandedEmotionPackCards, and explicitly
+// invalidated wherever that character's clips actually change (both the
+// per-character and per-emotion regenerate handlers below), since a stale
+// result would otherwise keep showing after the thing it measured changed.
+state.emotionConsistencyResults = {};
+
+async function loadEmotionPackStatus() {
+  const [packs, poolStatus] = await Promise.all([
+    api("/api/emotion-pack/status"),
+    api("/api/emotion-pack/pool-status"),
+  ]);
+  state.emotionPackStatuses = packs.statuses;
+  state.emotionPoolStatus = poolStatus;
+  // Take the backend's own constants when it sends them, so the tuning
+  // fields start from what a pack-level generate would actually use.
+  if (packs.defaults?.v1) SEED_VC_V1_DEFAULTS = packs.defaults.v1;
+  if (packs.defaults?.v2) SEED_VC_V2_DEFAULTS = packs.defaults.v2;
+  if (packs.f0_available !== undefined) seedVcF0Available = packs.f0_available;
+  renderSeedVcDefaults();
+  state.emotionPackLoaded = true;
+  renderEmotionPackStatus();
+}
+
+// Builds one emotion's Play button + (for non-neutral emotions) its
+// engine selector, tunable parameter fields, and Regenerate button. The
+// parameter fields swap to the appropriate set for whichever engine is
+// currently selected -- v1 (diffusion_steps/inference_cfg_rate) vs v2
+// (diffusion_steps/similarity_cfg_rate/intelligibility_cfg_rate/
+// convert_style), both sharing length_adjust.
+function buildEmotionRow(index, characterName, clip, player) {
+  const row = document.createElement("div");
+  row.style.cssText = "border:1px solid var(--color-divider);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px";
+
+  const header = document.createElement("div");
+  header.style.cssText = "display:flex;align-items:center;gap:8px";
+  header.innerHTML = `
+    <div style="font-weight:600;flex:1">${clip.emotion}</div>
+    <span class="tag ${clip.exists ? "tag-accent-2" : "tag-warn"}">${clip.exists ? "generated" : "no clip"}</span>
+  `;
+  const playBtn = document.createElement("button");
+  playBtn.className = "btn btn-secondary";
+  playBtn.style.cssText = "padding:4px 10px;font-size:12px";
+  playBtn.textContent = "▶ Play";
+  playBtn.dataset.readOnlyOk = "1";
+  playBtn.disabled = !clip.exists;
+  playBtn.addEventListener("click", () => {
+    player.src = `/api/voice-samples/audio?character=${encodeURIComponent(characterName)}&emotion=${encodeURIComponent(clip.emotion)}&t=${Date.now()}`;
+    player.style.display = "block";
+    player.play();
+  });
+  header.appendChild(playBtn);
+  row.appendChild(header);
+
+  if (clip.emotion === "neutral") return row;  // plain copy of the anchor -- no seed-vc parameters to tune
+
+  const meta = clip.metadata || {};
+  const controls = document.createElement("div");
+  controls.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;padding-top:6px;border-top:1px solid var(--color-divider)";
+
+  const versionLabel = document.createElement("label");
+  versionLabel.style.cssText = "display:flex;align-items:center;gap:4px";
+  versionLabel.innerHTML = `engine <select class="input" style="width:auto;padding:4px 8px;font-size:12px"><option value="v1">v1</option><option value="v2">v2</option></select>`;
+  const versionSelect = versionLabel.querySelector("select");
+  versionSelect.value = meta.version || "v1";
+  controls.appendChild(versionLabel);
+
+  const paramsContainer = document.createElement("div");
+  paramsContainer.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
+  controls.appendChild(paramsContainer);
+
+  function renderParamFields(version) {
+    paramsContainer.innerHTML = "";
+    const defaults = version === "v1" ? SEED_VC_V1_DEFAULTS : SEED_VC_V2_DEFAULTS;
+    const useStored = meta.version === version;  // only trust recorded values if they came from this same engine
+    const fields = version === "v1"
+      ? [["diffusion_steps", "steps"], ["inference_cfg_rate", "cfg"], ["length_adjust", "length"]]
+      : [["diffusion_steps", "steps"], ["similarity_cfg_rate", "sim cfg"], ["intelligibility_cfg_rate", "intel cfg"], ["length_adjust", "length"]];
+    for (const [key, label] of fields) {
+      const val = useStored && meta[key] !== undefined ? meta[key] : defaults[key];
+      const l = document.createElement("label");
+      l.style.cssText = "display:flex;align-items:center;gap:4px";
+      l.innerHTML = `${label} <input class="input" type="number" step="${key === "diffusion_steps" ? "1" : "0.01"}" data-field="${key}" style="width:64px;padding:4px 6px;font-size:12px" value="${val}">`;
+      paramsContainer.appendChild(l);
+    }
+    if (version === "v2") {
+      const checked = (useStored && meta.convert_style !== undefined ? meta.convert_style : defaults.convert_style) ? "checked" : "";
+      const cbLabel = document.createElement("label");
+      cbLabel.style.cssText = "display:flex;align-items:center;gap:4px";
+      cbLabel.innerHTML = `<input type="checkbox" data-field="convert_style" ${checked}> convert_style`;
+      paramsContainer.appendChild(cbLabel);
+    }
+    if (version === "v1") {
+      // v1-only, and only honoured with SEEDVC_ENABLE_F0=1 on the container.
+      // f0_condition is what carries the source's pitch contour through
+      // conversion at all; auto_f0_adjust then pins the result to this
+      // character's own register. Turning auto OFF is the expressive setting
+      // and the one that drifts identity -- measured, so the titles say so
+      // rather than leaving it to be rediscovered by ear.
+      const f0Fields = [
+        ["f0_condition", "f0_condition",
+         "Carry the source performance's pitch contour through conversion. Off collapses every emotion toward one register."],
+        ["auto_f0_adjust", "auto_f0_adjust",
+         "Pin the converted clip's pitch to this character's own register. Off keeps the source performer's register: much more expressive, but the character stops sounding like themselves when shouting."],
+      ];
+      for (const [key, label, title] of f0Fields) {
+        const stored = useStored && meta[key] !== undefined ? meta[key] : defaults[key];
+        const l = document.createElement("label");
+        l.style.cssText = "display:flex;align-items:center;gap:4px";
+        l.title = title;
+        l.innerHTML = `<input type="checkbox" data-field="${key}" ${stored ? "checked" : ""}> ${label}`;
+        if (seedVcF0Available === false) {
+          l.querySelector("input").disabled = true;
+          l.title = "This seed-vc container was started without SEEDVC_ENABLE_F0=1, so these are rejected.";
+          l.style.opacity = "0.5";
+        }
+        paramsContainer.appendChild(l);
+      }
+      const ps = useStored && meta.pitch_shift !== undefined ? meta.pitch_shift : 0;
+      const psLabel = document.createElement("label");
+      psLabel.style.cssText = "display:flex;align-items:center;gap:4px";
+      psLabel.title = "Semitones to transpose, only applied when f0_condition is on. 0 = no shift.";
+      psLabel.innerHTML = `pitch <input class="input" type="number" step="1" data-field="pitch_shift" style="width:56px;padding:4px 6px;font-size:12px" value="${ps}">`;
+      if (seedVcF0Available === false) psLabel.style.opacity = "0.5";
+      paramsContainer.appendChild(psLabel);
+    }
+  }
+  renderParamFields(versionSelect.value);
+  versionSelect.addEventListener("change", () => renderParamFields(versionSelect.value));
+
+  const regenBtn = document.createElement("button");
+  regenBtn.className = "btn btn-primary";
+  regenBtn.style.cssText = "padding:4px 10px;font-size:12px";
+  regenBtn.textContent = clip.exists ? "Regenerate" : "Generate";
+  regenBtn.addEventListener("click", async () => {
+    regenBtn.disabled = true;
+    const originalLabel = regenBtn.textContent;
+    regenBtn.textContent = "Generating…";
+    try {
+      const body = { index, emotion: clip.emotion, version: versionSelect.value };
+      paramsContainer.querySelectorAll("[data-field]").forEach(el => {
+        body[el.dataset.field] = el.type === "checkbox" ? el.checked : Number(el.value);
+      });
+      const { job_id } = await api("/api/emotion-pack/generate-clip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      await attachNeutralVoiceJob(job_id);
+      state.expandedEmotionPackCards.add(index);
+      delete state.emotionConsistencyResults[index];  // this character's clips just changed -- any prior check is stale
+      state.emotionPackLoaded = false;
+      await loadEmotionPackStatus();
+    } catch (e) {
+      alert(`Generate failed: ${e.message}`);
+      regenBtn.disabled = false;
+      regenBtn.textContent = originalLabel;
+    }
+  });
+  controls.appendChild(regenBtn);
+  row.appendChild(controls);
+
+  return row;
+}
+
+function openConsistencyModal(characterName, result) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+
+  function closeModal() {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKeydown);
+  }
+  function onKeydown(ev) {
+    if (ev.key === "Escape") closeModal();
+  }
+  document.addEventListener("keydown", onKeydown);
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) closeModal();
+  });
+
+  const rowsHtml = result.flagged.map(p => `
+    <div class="ab-diff-row">
+      <div class="ab-diff-label">${p.a} / ${p.b}</div>
+      <div class="ab-diff-auto">similarity ${p.score.toFixed(3)}</div>
+    </div>
+  `).join("");
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">${characterName}: ${result.flagged.length} inconsistent clip pair(s) -- threshold ${result.threshold.toFixed(2)}</div>
+    <div class="ab-modal-sub">These emotion clips scored below the same-person threshold against each other in CAMPPlus
+      speaker-embedding space -- they risk sounding like someone other than the rest of ${characterName}'s pack.
+      Worst pairs first; consider regenerating a flagged emotion, possibly with different seed-vc parameters.</div>
+    <div style="display:flex;flex-direction:column;gap:var(--space-3)">${rowsHtml}</div>
+  `;
+
+  const actions = document.createElement("div");
+  actions.className = "ab-modal-actions";
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "btn btn-secondary";
+  closeBtn.textContent = "Close";
+  closeBtn.dataset.readOnlyOk = "1";
+  closeBtn.onclick = closeModal;
+  actions.appendChild(closeBtn);
+  modal.appendChild(actions);
+
+  document.body.appendChild(backdrop);
+}
+
+// The per-character "Check Similarity" row shown at the top of an expanded
+// card's body -- the intra-character opposite of the Voice tab's cross-
+// character similarity check (see check_character_emotion_consistency's
+// docstring): here a HIGH score is good (same person), so a pair scoring
+// BELOW the threshold is what gets flagged.
+function buildConsistencyCheckControls(index, characterName) {
+  const wrap = document.createElement("div");
+  wrap.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--color-divider)";
+
+  const checkBtn = document.createElement("button");
+  checkBtn.className = "btn btn-secondary";
+  checkBtn.style.cssText = "padding:6px 14px;font-size:13px";
+  checkBtn.textContent = "Check Similarity";
+  checkBtn.dataset.readOnlyOk = "1";  // reads existing clips, writes nothing
+
+  const thresholdInput = document.createElement("input");
+  thresholdInput.className = "input";
+  thresholdInput.type = "number";
+  thresholdInput.step = "0.01";
+  thresholdInput.min = "0";
+  thresholdInput.max = "1";
+  thresholdInput.style.cssText = "width:80px;padding:6px 8px;font-size:13px";
+  thresholdInput.value = CONSISTENCY_THRESHOLD_DEFAULT;
+
+  const thresholdLabel = document.createElement("label");
+  thresholdLabel.style.cssText = "display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)";
+  thresholdLabel.textContent = "threshold";
+  thresholdLabel.appendChild(thresholdInput);
+
+  const resultEl = document.createElement("div");
+  resultEl.className = "ab-summary";
+  resultEl.style.cssText = "display:none;width:100%;cursor:pointer";
+
+  function renderResult() {
+    const result = state.emotionConsistencyResults[index];
+    if (!result) {
+      resultEl.style.display = "none";
+      resultEl.onclick = null;
+      return;
+    }
+    if (result.flagged.length === 0) {
+      resultEl.style.display = "block";
+      resultEl.style.cursor = "default";
+      resultEl.style.background = "var(--color-accent-2-100)";
+      resultEl.style.borderColor = "var(--color-accent-2)";
+      resultEl.textContent = `Check OK, every clip sounds consistent (threshold ${result.threshold.toFixed(2)}, ${result.checked.length} clip(s) compared)`;
+      resultEl.onclick = null;
+      return;
+    }
+    resultEl.style.display = "block";
+    resultEl.style.cursor = "pointer";
+    resultEl.style.background = "var(--color-accent-100)";
+    resultEl.style.borderColor = "var(--color-accent-500)";
+    resultEl.textContent = `⚠ ${result.flagged.length} clip pair(s) sound like a different person -- below ${result.threshold.toFixed(2)} -- click to view`;
+    resultEl.onclick = () => openConsistencyModal(characterName, result);
+  }
+  renderResult();
+
+  checkBtn.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    checkBtn.disabled = true;
+    const originalLabel = checkBtn.textContent;
+    checkBtn.textContent = "Checking…";
+    try {
+      const threshold = thresholdInput.value !== "" ? Number(thresholdInput.value) : undefined;
+      const result = await api("/api/emotion-pack/check-consistency", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index, threshold }),
+      });
+      state.emotionConsistencyResults[index] = result;
+      renderResult();
+    } catch (e) {
+      alert(`Similarity check failed: ${e.message}`);
+    } finally {
+      checkBtn.disabled = false;
+      checkBtn.textContent = originalLabel;
+    }
+  });
+
+  wrap.appendChild(checkBtn);
+  wrap.appendChild(thresholdLabel);
+  wrap.appendChild(resultEl);
+  return wrap;
+}
+
+function renderEmotionPackStatus() {
+  const listEl = document.getElementById("emotion-pack-list");
+  const bannerEl = document.getElementById("emotion-pool-banner");
+  const generateAllBtn = document.getElementById("emotion-pack-generate-all-btn");
+  const player = document.getElementById("emotion-pack-player");
+  listEl.innerHTML = "";
+
+  const pool = state.emotionPoolStatus;
+  if (pool && !pool.ready) {
+    bannerEl.style.display = "block";
+    bannerEl.textContent =
+      `⚠ Shared emotion pool not ready -- male missing [${pool.male.missing.join(", ") || "none"}], ` +
+      `female missing [${pool.female.missing.join(", ") || "none"}]. Run generate_generic_emotion_pool.py once before using this stage.`;
+    generateAllBtn.disabled = true;
+    generateAllBtn.title = "Shared emotion pool isn't ready yet";
+    return;
+  }
+  bannerEl.style.display = "none";
+
+  // Supporting-cast characters (voice_mode="archetype") use the shared
+  // generic-cast pack instead -- excluded from this list entirely, same
+  // rationale as renderNeutralVoices.
+  const mainCastIndices = state.characters
+    .map((c, i) => i)
+    .filter(i => state.characters[i].voice_mode !== "archetype");
+  const statuses = mainCastIndices.map(i => state.emotionPackStatuses?.[i]).filter(Boolean);
+  const missingCount = statuses.filter(s => s.count < s.total).length;
+  document.getElementById("emotion-pack-count").textContent = mainCastIndices.length;
+  generateAllBtn.disabled = missingCount === 0;
+  generateAllBtn.title = missingCount === 0 ? "Every main-cast character already has a full emotion pack" : "";
+
+  const query = document.getElementById("emotion-pack-search").value.trim().toLowerCase();
+  for (const index of narratorFirstOrder()) {
+    const c = state.characters[index];
+    if (c.voice_mode === "archetype") continue;
+    if (!characterMatchesQuery(c, query)) continue;
+    const status = state.emotionPackStatuses?.[index] || { count: 0, total: VOICE_EMOTIONS.length, clips: [] };
+    const complete = status.count === status.total;
+
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "flex-direction:column;align-items:stretch;gap:10px;cursor:default";
+
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;gap:8px";
+    header.innerHTML = `
+      <div style="font-weight:700;flex:1">${c.name}</div>
+      <span class="tag ${complete ? "tag-accent-2" : "tag-warn"}">${status.count}/${status.total}</span>
+    `;
+
+    const genBtn = document.createElement("button");
+    genBtn.className = "btn btn-primary";
+    genBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    genBtn.textContent = complete ? "Regenerate all" : "Generate";
+    genBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      genBtn.disabled = true;
+      const originalLabel = genBtn.textContent;
+      genBtn.textContent = "Generating…";
+      try {
+        const { job_id } = await api("/api/emotion-pack/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index, force: complete }),
+        });
+        await attachNeutralVoiceJob(job_id);
+        state.expandedEmotionPackCards.add(index);
+        delete state.emotionConsistencyResults[index];  // this character's clips just changed -- any prior check is stale
+        state.emotionPackLoaded = false;
+        await loadEmotionPackStatus();
+      } catch (e) {
+        alert(`Generate failed: ${e.message}`);
+        genBtn.disabled = false;
+        genBtn.textContent = originalLabel;
+      }
+    });
+    header.appendChild(genBtn);
+
+    const chevron = document.createElement("span");
+    chevron.textContent = "▾";
+    chevron.style.cssText = "font-weight:700;color:var(--color-accent-700);cursor:pointer";
+    header.appendChild(chevron);
+    card.appendChild(header);
+
+    const body = document.createElement("div");
+    body.style.cssText = "display:none;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--color-divider)";
+    body.appendChild(buildConsistencyCheckControls(index, c.name));
+    const clips = status.clips || [];
+    for (const clip of clips) {
+      body.appendChild(buildEmotionRow(index, c.name, clip, player));
+    }
+    card.appendChild(body);
+
+    const isExpanded = state.expandedEmotionPackCards.has(index);
+    body.style.display = isExpanded ? "flex" : "none";
+    header.addEventListener("click", (ev) => {
+      if (ev.target === genBtn) return;
+      const nowOpen = body.style.display === "none";
+      body.style.display = nowOpen ? "flex" : "none";
+      if (nowOpen) state.expandedEmotionPackCards.add(index);
+      else state.expandedEmotionPackCards.delete(index);
+    });
+
+    listEl.appendChild(card);
+  }
+}
+
+document.getElementById("emotion-pack-list-toggle").addEventListener("click", () => {
+  document.getElementById("emotion-pack-list").classList.toggle("collapsed");
+});
+
+document.getElementById("emotion-pack-search").addEventListener("input", (ev) => {
+  if (ev.target.value.trim()) document.getElementById("emotion-pack-list").classList.remove("collapsed");
+  renderEmotionPackStatus();
+});
+
+document.getElementById("emotion-pack-generate-all-btn").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  const originalLabel = btn.textContent;
+  btn.textContent = "Generating…";
+  try {
+    const { job_id } = await api("/api/emotion-pack/generate-all", { method: "POST" });
+    await attachNeutralVoiceJob(job_id);
+    state.emotionPackLoaded = false;
+    await loadEmotionPackStatus();
+  } catch (e) {
+    alert(`Batch generation failed: ${e.message}`);
+  } finally {
+    btn.textContent = originalLabel;
+  }
+});
+
+
+// -- Characters without a clear identity ------------------------------------
+
+async function loadIdentityList() {
+  const list = document.getElementById("identity-list");
+  const count = document.getElementById("identity-count");
+  if (!list) return;
+  list.innerHTML = "Loading...";
+  let data;
+  try {
+    data = await api("/api/characters/unresolved-speakers");
+  } catch (e) {
+    list.innerHTML = `<div style="color:var(--color-neutral-700)">Couldn't load: ${e.message}</div>`;
+    return;
+  }
+  state.identityData = data;
+  const rows = [
+    ...data.unresolved.map(r => ({ kind: "unresolved", label: r.speaker, sub: `${r.line_count} line(s), unmatched`,
+                                   samples: r.samples, suggestions: r.suggestions })),
+    ...data.auto_assigned.map(a => ({ kind: "auto", label: a.name, sub: `auto-assigned ${a.archetype || "?"}`,
+                                      samples: a.samples, suggestions: [] })),
+  ];
+  count.textContent = `${data.unresolved.length} unmatched / ${data.auto_assigned.length} auto-assigned`;
+  list.innerHTML = "";
+  if (!rows.length) {
+    list.innerHTML = '<div style="color:var(--color-neutral-700)">Nothing to review -- every speaker resolves to a character.</div>';
+    return;
+  }
+  for (const row of rows) {
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "flex-direction:column;align-items:stretch;gap:8px;cursor:default";
+    const samples = (row.samples || []).map(t => `<div style="font-size:12px;color:var(--color-neutral-700)">&ldquo;${t.replace(/</g, "&lt;")}&rdquo;</div>`).join("");
+    card.innerHTML = `<div style="display:flex;align-items:center;gap:8px">
+        <span style="font-weight:700">${row.label}</span>
+        <span class="tag ${row.kind === "unresolved" ? "tag-warn" : "tag-neutral"}">${row.sub}</span>
+      </div>${samples}`;
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px";
+
+    const charSel = document.createElement("select");
+    charSel.className = "input";
+    charSel.style.cssText = "padding:5px 8px;font-size:13px;max-width:230px";
+    charSel.innerHTML = '<option value="">-- attach to character --</option>' +
+      (row.suggestions || []).map(n => `<option value="${n}">${n}  (suggested)</option>`).join("") +
+      data.characters.map(n => `<option value="${n}">${n}</option>`).join("");
+
+    const archSel = document.createElement("select");
+    archSel.className = "input";
+    archSel.style.cssText = "padding:5px 8px;font-size:13px;max-width:230px";
+    archSel.innerHTML = '<option value="">-- or pick an archetype --</option>' +
+      data.archetypes.map(a => `<option value="${a}">${a}</option>`).join("");
+
+    const apply = document.createElement("button");
+    apply.className = "btn btn-secondary";
+    apply.style.cssText = "padding:5px 12px;font-size:13px";
+    apply.textContent = "Apply";
+    apply.addEventListener("click", () => assignSpeaker(row, charSel.value, archSel.value, apply));
+
+    const narr = document.createElement("button");
+    narr.className = "btn btn-secondary";
+    narr.style.cssText = "padding:5px 12px;font-size:13px";
+    narr.textContent = "→ Narrator";
+    narr.title = "Treat these lines as narration rather than a character";
+    narr.addEventListener("click", () => assignSpeaker(row, "", "", narr, "narrator"));
+
+    actions.appendChild(charSel);
+    actions.appendChild(archSel);
+    actions.appendChild(apply);
+    actions.appendChild(narr);
+    card.appendChild(actions);
+    list.appendChild(card);
+  }
+}
+
+async function assignSpeaker(row, character, archetype, btn, forceMode) {
+  // The raw script label is what must be attached, not the display name --
+  // an auto-assigned stub is named e.g. "Man In Coveralls" while the script
+  // still says "MAN IN COVERALLS", and only the latter matches at synthesis.
+  const speaker = row.kind === "unresolved" ? row.label : row.label.toUpperCase();
+  let mode = forceMode || (character ? "alias" : archetype ? "archetype" : null);
+  if (!mode) { alert("Pick a character or an archetype first."); return; }
+  const target = mode === "alias" ? character : mode === "archetype" ? archetype : "";
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/characters/assign-speaker", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ speaker, target, mode }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "assign failed");
+    await loadIdentityList();
+    await loadCharacters();
+  } catch (e) {
+    alert(`Assign failed: ${e.message}`);
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("identity-header").addEventListener("click", () => {
+  const body = document.getElementById("identity-body");
+  body.classList.toggle("collapsed");
+  if (!body.classList.contains("collapsed") && !state.identityData) loadIdentityList();
+});
+document.getElementById("identity-refresh-btn").addEventListener("click", loadIdentityList);
+
+// -- Step 5: Recording booth (final chapter narration) ------------------------------------------------------------
+
+const NARRATION_STATUS_TAG = {
+  done: "tag-accent-2", partial: "tag-warn", pending: "tag-neutral",
+  blocked: "tag-warn", needs_rechunk: "tag-warn", not_chunked: "tag-neutral",
+  tts_unreachable: "tag-warn",
+};
+
+async function loadNarrationStatus() {
+  const { chapters } = await api("/api/narration/status");
+  state.narrationChapters = chapters;
+  state.narrationLoaded = true;
+  renderNarrationStatus();
+}
+
+function renderNarrationStatus() {
+  const listEl = document.getElementById("narration-list");
+  const player = document.getElementById("narration-player");
+  listEl.innerHTML = "";
+
+  const chapters = state.narrationChapters || [];
+  const generateAllBtn = document.getElementById("narration-generate-all-btn");
+  const anyReady = chapters.some(c => c.status !== "not_chunked" && c.status !== "needs_rechunk" && c.status !== "done");
+  generateAllBtn.disabled = chapters.length === 0 || !anyReady;
+
+  for (const chapter of chapters) {
+    const card = document.createElement("div");
+    card.className = "ab-char-card";
+    card.style.cssText = "flex-direction:column;align-items:stretch;gap:10px;cursor:default";
+
+    // Stable hooks so a finished chapter can be updated in place mid-batch
+    // (see JOB_UI.narration_batch.onEvent) without re-rendering the list.
+    card.dataset.chapterLabel = chapter.label;
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;gap:8px";
+    header.innerHTML = `
+      <div style="font-weight:700;flex:1">Chapter ${chapter.label}</div>
+      <span class="tag ${chapter.accepted ? "tag-accent-2" : (NARRATION_STATUS_TAG[chapter.status] || "tag-neutral")}" data-role="status">${chapter.accepted && chapter.status === "partial" ? "accepted" : chapter.status}</span>
+      <span style="font-size:12px;color:var(--color-neutral-700)" data-role="chunks">${chapter.done_chunks}/${chapter.total_chunks} chunk(s)</span>
+    `;
+
+    // tts_unreachable is a server-down report, not a chapter problem -- it
+    // says nothing about whether this chapter is chunked or has voices, so
+    // it can't be generated from and mustn't be read as either.
+    const ttsDown = chapter.status === "tts_unreachable";
+    const notReady = chapter.status === "not_chunked" || chapter.status === "needs_rechunk" || ttsDown;
+    const genBtn = document.createElement("button");
+    genBtn.className = "btn btn-primary";
+    genBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    genBtn.textContent = chapter.status === "done" || chapter.status === "partial" ? "Regenerate" : "Generate";
+    if (notReady) {
+      genBtn.disabled = true;
+      if (ttsDown) genBtn.title = "The TTS server is unreachable -- start it (Start TTS, top of page) before generating";
+      else genBtn.title = chapter.status === "not_chunked" ? "Run scene chunking for this chapter first (Step 2)" : "Re-run scene chunking for this chapter first (Step 2)";
+    }
+    header.appendChild(genBtn);
+
+    // "Accepted" opts a chapter out of Generate all. For chapters whose
+    // remaining failures provably cannot succeed (bare URLs in back matter
+    // hit the runaway cap on every seed), retrying them every run is pure
+    // cost -- but the chapter should still read as deliberate, not done.
+    if (chapter.status === "partial" || chapter.accepted) {
+      const acceptWrap = document.createElement("label");
+      acceptWrap.style.cssText = "display:flex;align-items:center;gap:6px;font-size:12px;color:var(--color-neutral-700)";
+      const acceptBtn = document.createElement("button");
+      acceptBtn.className = "ab-toggle" + (chapter.accepted ? " on" : "");
+      acceptBtn.innerHTML = '<span class="ab-toggle-knob"></span>';
+      acceptBtn.title = "Treat this chapter as finished -- Generate all will skip it";
+      acceptBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        acceptBtn.disabled = true;
+        try {
+          const res = await fetch("/api/narration/accept-chapter", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label: chapter.label, accepted: !chapter.accepted }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "failed");
+          state.narrationLoaded = false;
+          await loadNarrationStatus();
+        } catch (e) {
+          alert(`Failed: ${e.message}`);
+          acceptBtn.disabled = false;
+        }
+      });
+      acceptWrap.appendChild(acceptBtn);
+      acceptWrap.appendChild(document.createTextNode("accepted"));
+      // The header itself is the expand/collapse hit area (see below), so the
+      // toggle must not double as "show details".
+      acceptWrap.addEventListener("click", ev => ev.stopPropagation());
+      header.appendChild(acceptWrap);
+    }
+
+    const playBtn = document.createElement("button");
+    playBtn.className = "btn btn-secondary";
+    playBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    playBtn.textContent = "▶ Play";
+    playBtn.dataset.readOnlyOk = "1";
+    playBtn.disabled = !chapter.has_audio;
+    playBtn.addEventListener("click", () => {
+      player.src = `/api/narration/audio?label=${encodeURIComponent(chapter.label)}&t=${Date.now()}`;
+      player.style.display = "block";
+      player.play();
+    });
+    header.appendChild(playBtn);
+
+    // On demand, not part of the status payload: it decodes every short clip
+    // in the chapter. Report-only -- it never regenerates anything (see
+    // lib/audio_qc.py for why the rule hasn't earned that yet).
+    const doubledBtn = document.createElement("button");
+    doubledBtn.className = "btn btn-secondary";
+    doubledBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    doubledBtn.textContent = "Check doubled";
+    doubledBtn.title = "Find clips that say their text twice -- the runaway cap can't catch these, "
+      + "because doubling a short clip still leaves it well under its length ceiling";
+    doubledBtn.disabled = chapter.done_chunks === 0;
+    doubledBtn.dataset.readOnlyOk = "1";  // reads rendered clips, writes nothing
+    doubledBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      doubledBtn.disabled = true;
+      const original = doubledBtn.textContent;
+      doubledBtn.textContent = "Checking…";
+      try {
+        const r = await api(`/api/narration/doubled?label=${encodeURIComponent(chapter.label)}`);
+        let box = card.querySelector(".ab-doubled-result");
+        if (!box) {
+          box = document.createElement("div");
+          box.className = "ab-doubled-result ab-summary";
+          box.style.cssText = "margin-top:8px;font-size:12px";
+          card.appendChild(box);
+        }
+        if (!r.flagged.length) {
+          box.style.borderColor = "var(--color-accent-2)";
+          box.innerHTML = `No doubled clips found (${r.checked} short clip(s) checked of ${r.total_units}).`;
+        } else {
+          box.style.borderColor = "#fabd2f";
+          box.innerHTML = `<strong>${r.flagged.length} clip(s) look doubled</strong> `
+            + `(${r.checked} short clip(s) checked). Regenerate these by hand if they sound wrong:<br>`
+            + r.flagged.map(f =>
+                `&nbsp;&nbsp;#${f.index} <code>${escapeHtml(f.text)}</code> — ${f.seconds}s vs ${f.expected_seconds}s expected `
+                + `(${f.duration_ratio}×), ${f.bursts} bursts where the text justifies ${f.text_segments}`
+              ).join("<br>");
+        }
+      } catch (e) {
+        alert(`Check failed: ${e.message}`);
+      } finally {
+        doubledBtn.disabled = false;
+        doubledBtn.textContent = original;
+      }
+    });
+    header.appendChild(doubledBtn);
+
+    const hasDetails = chapter.failed_chunks.length || Object.keys(chapter.unmatched).length || Object.keys(chapter.blocked).length;
+    const chevron = document.createElement("span");
+    chevron.textContent = hasDetails ? "▾" : "";
+    chevron.style.cssText = "font-weight:700;color:var(--color-accent-700);cursor:pointer;min-width:14px";
+    header.appendChild(chevron);
+    card.appendChild(header);
+
+    if (hasDetails) {
+      const body = document.createElement("div");
+      body.style.cssText = "display:none;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--color-divider);font-size:12px;color:var(--color-neutral-700)";
+      const bits = [];
+      if (chapter.failed_chunks.length) {
+        bits.push(`<div><strong>Failed chunks:</strong> ${chapter.failed_chunks.map(f => `#${f.index} (${f.error || "unknown error"})`).join(", ")}</div>`);
+      }
+      if (Object.keys(chapter.unmatched).length) {
+        bits.push(`<div><strong>Unmatched speakers:</strong> ${Object.entries(chapter.unmatched).map(([s, n]) => `${s} (${n} line(s))`).join(", ")}</div>`);
+      }
+      if (Object.keys(chapter.blocked).length) {
+        bits.push(`<div><strong>Blocked characters:</strong> ${Object.entries(chapter.blocked).map(([c2, reason]) => `${c2}: ${reason}`).join("; ")}</div>`);
+      }
+      body.innerHTML = bits.join("");
+      card.appendChild(body);
+      header.addEventListener("click", (ev) => {
+        if (ev.target === genBtn || ev.target === playBtn) return;
+        body.style.display = body.style.display === "none" ? "flex" : "none";
+      });
+    }
+
+    genBtn.addEventListener("click", async () => {
+      genBtn.disabled = true;
+      const originalLabel = genBtn.textContent;
+      genBtn.textContent = "Generating…";
+      try {
+        const { job_id } = await api("/api/narration/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: chapter.label }),
+        });
+        await attachNeutralVoiceJob(job_id);
+        state.narrationLoaded = false;
+        await loadNarrationStatus();
+      } catch (e) {
+        alert(`Generate failed: ${e.message}`);
+        genBtn.disabled = false;
+        genBtn.textContent = originalLabel;
+      }
+    });
+
+    listEl.appendChild(card);
+  }
+}
+
+document.getElementById("narration-generate-all-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("narration-generate-all-btn");
+  btn.disabled = true;
+  document.getElementById("narration-summary").innerHTML = "";
+  try {
+    const { job_id } = await api("/api/narration/generate-all", { method: "POST" });
+    attachJob("narration_batch", job_id);
+  } catch (e) {
+    document.getElementById("narration-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("orphan-speakers-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("orphan-speakers-btn");
+  btn.disabled = true;
+  document.getElementById("orphan-speakers-summary").innerHTML = "";
+  try {
+    const { job_id } = await api("/api/narration/resolve-orphan-speakers", { method: "POST" });
+    attachJob("orphan_speakers", job_id);
+  } catch (e) {
+    document.getElementById("orphan-speakers-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
+
+// Scalar/short fields worth a per-field diff choice when merging. Aliases
+// and chapters_present are deliberately excluded here -- they're unioned
+// automatically instead (see openMergeModal), there's no real "conflict"
+// to resolve for either. The enrichment fields (is_human onward) only
+// show up as a row when at least one selected character actually has
+// them -- most won't, if they haven't been through "Enrich voice
+// profiles" yet.
+// `type: "text"` fields (the free-text narrative ones) allow picking
+// *multiple* source values, concatenated together -- e.g. two chapters'
+// independently-written voice_description snippets both being worth
+// keeping. Every other field stays single-pick: a character can't
+// meaningfully have two "sex" values at once, and the enrichment fields
+// (pitch etc.) come from a fixed vocabulary where picking one source's
+// whole value makes more sense than blending text.
+const MERGE_FIELDS = [
+  { key: "name", label: "Name" },
+  { key: "age", label: "Age" },
+  { key: "sex", label: "Sex" },
+  { key: "voice_description", label: "Voice description", type: "text" },
+  { key: "character_arc", label: "Character arc", type: "text" },
+  { key: "is_human", label: "Is human" },
+  { key: "age_bucket", label: "Age bucket" },
+  { key: "age_number", label: "Age number" },
+  { key: "pitch", label: "Pitch" },
+  { key: "pitch_source", label: "Pitch source" },
+  { key: "characteristics", label: "Characteristics" },
+  { key: "vocal_trait", label: "Vocal trait" },
+];
+
+// null means "nothing worth showing a chip for" -- an empty/"unknown"
+// value shouldn't get its own diff option, there's nothing to pick.
+// `keepUnknown` is for the name field specifically: a character literally
+// named "Unknown" is exactly the case merge exists to clean up, so that
+// value still needs to be pickable -- filtering it out the same way as an
+// unset age/sex left no way to ever pick a name and merge became
+// permanently stuck disabled.
+function formatMergeFieldValue(v, { keepUnknown = false } = {}) {
+  if (v === null || v === undefined) return null;
+  if (Array.isArray(v)) return v.length ? v.join(", ") : null;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  const s = String(v).trim();
+  if (!s || (!keepUnknown && s.toLowerCase() === "unknown")) return null;
+  return s;
+}
+
+// Perforce-style diff/merge: every field starts blank (discarded) rather
+// than pre-picking a "best" candidate -- the point is a deliberate choice
+// per field, including choosing to keep nothing, which is exactly what's
+// needed to consolidate a pile of thin/junk characters into one entry
+// without also keeping whichever one happened to have *a* non-"unknown"
+// voice_description. Requested directly in place of the old one-click
+// auto-merge (which always guessed "first non-unknown value wins").
+function openMergeModal(indices) {
+  const members = indices.map(i => state.characters[i]).filter(Boolean);
+  if (members.length < 2) return;
+
+  // Single-pick fields: picked[key] is a member index. Text fields:
+  // picked[key] is a Set of member indices (order-independent -- joined in
+  // member order at merge time, not click order).
+  const picked = {};
+
+  // Adopt mode: one member is the parent and survives VERBATIM, the rest
+  // become aliases. Not just a convenience over picking every field by hand
+  // -- it is the only safe way to merge a character that owns a voice.
+  // MERGE_FIELDS is the field-picker's whole vocabulary and it does not
+  // include voice_seed/voice_mode/archetype, so a hand-built merge starts
+  // from {} and drops them with no chip to click and no warning. Live, that
+  // meant merging anything into the Narrator silently discarded its
+  // voice_seed -- the identity behind every narration clip in the book.
+  // Spreading the parent object keeps whatever it has, including fields no
+  // one thought to list here.
+  let parentIdx = null;
+
+  const aliases = [];
+  for (const m of members) for (const a of m.aliases || []) if (!aliases.includes(a)) aliases.push(a);
+  const chaptersPresent = Array.from(new Set(members.flatMap(m => m.chapters_present || []))).sort();
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+
+  function closeModal() {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKeydown);
+  }
+  function onKeydown(ev) {
+    if (ev.key === "Escape") closeModal();
+  }
+  document.addEventListener("keydown", onKeydown);
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) closeModal();
+  });
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">Merge ${members.length} characters</div>
+    <div class="ab-modal-sub">Either <b>adopt into one character</b> -- it survives exactly as it is, including its voice, and the others
+      become aliases of it -- or pick which character's value to keep per field, where unpicked fields are discarded rather than guessed.
+      Voice description/character arc allow picking more than one source, concatenated. Aliases and chapters are combined automatically.</div>
+    <div class="ab-diff-row"><div class="ab-diff-label">Auto-combined</div>
+      <div class="ab-diff-auto">Aliases: ${aliases.join(", ") || "(none)"}<br>Chapters: ${chaptersPresent.join(", ") || "(none)"}</div>
+    </div>
+    <div class="ab-diff-row">
+      <div class="ab-diff-label">Or merge as a brand-new name</div>
+      <input class="input" id="merge-new-name" placeholder="Leave blank to use a picked name below instead">
+    </div>`;
+
+  const newNameRow = modal.querySelector("#merge-new-name").closest(".ab-diff-row");
+
+  const parentRow = document.createElement("div");
+  parentRow.className = "ab-diff-row";
+  parentRow.innerHTML = `<div class="ab-diff-label">Adopt into</div>`;
+  const parentOptions = document.createElement("div");
+  parentOptions.className = "ab-diff-options";
+  parentRow.appendChild(parentOptions);
+  modal.insertBefore(parentRow, newNameRow);
+
+  const rowsEl = document.createElement("div");
+  rowsEl.style.cssText = "display:flex;flex-direction:column;gap:var(--space-3)";
+  modal.appendChild(rowsEl);
+
+  // Children keep nothing but their names, which become the parent's aliases
+  // -- that is what makes their script lines resolve to the parent, since
+  // resolve_chapter_units maps raw speaker labels through the alias index at
+  // render time. The scripts themselves are never touched, so no re-chunk.
+  function childAliasNames() {
+    const parent = members[parentIdx];
+    const out = aliases.slice();
+    for (const m of members) {
+      if (m === parent) continue;
+      if (m.name && m.name !== parent.name && !out.includes(m.name)) out.push(m.name);
+    }
+    return out.filter(a => a !== parent.name);
+  }
+
+  function refreshMode() {
+    const adopting = parentIdx !== null;
+    rowsEl.style.display = adopting ? "none" : "";
+    newNameRow.style.display = adopting ? "none" : "";
+    acceptAsBtn.style.display = adopting ? "none" : "";
+    acceptBtn.disabled = adopting ? false : picked.name === undefined;
+    acceptBtn.textContent = adopting ? `Adopt into ${members[parentIdx].name}` : "Accept merge";
+    parentRow.querySelector(".ab-diff-auto")?.remove();
+    if (adopting) {
+      const note = document.createElement("div");
+      note.className = "ab-diff-auto";
+      note.textContent = `${members[parentIdx].name} is kept as-is. Discarded and turned into aliases: ${childAliasNames()
+        .filter(a => members.some(m => m.name === a)).join(", ")}`;
+      parentRow.appendChild(note);
+    }
+  }
+
+  members.forEach((m, i) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "ab-diff-chip";
+    chip.textContent = m.name || "(unnamed)";
+    chip.addEventListener("click", () => {
+      const wasSelected = parentIdx === i;
+      parentOptions.querySelectorAll(".ab-diff-chip").forEach(c => c.classList.remove("selected"));
+      parentIdx = wasSelected ? null : i;
+      if (!wasSelected) chip.classList.add("selected");
+      refreshMode();
+    });
+    parentOptions.appendChild(chip);
+  });
+
+  const usedFields = MERGE_FIELDS.filter(f =>
+    members.some(m => formatMergeFieldValue(m[f.key], { keepUnknown: f.key === "name" }) !== null)
+  );
+
+  const actions = document.createElement("div");
+  actions.className = "ab-modal-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.className = "btn btn-secondary";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.onclick = closeModal;
+  const acceptBtn = document.createElement("button");
+  acceptBtn.className = "btn btn-primary";
+  acceptBtn.textContent = "Accept merge";
+  acceptBtn.disabled = true;
+  const acceptAsBtn = document.createElement("button");
+  acceptAsBtn.className = "btn btn-primary";
+  acceptAsBtn.textContent = "Accept merge as new name";
+  acceptAsBtn.disabled = true;
+
+  const newNameInput = modal.querySelector("#merge-new-name");
+  newNameInput.addEventListener("input", () => {
+    acceptAsBtn.disabled = !newNameInput.value.trim();
+  });
+
+  for (const field of usedFields) {
+    const row = document.createElement("div");
+    row.className = "ab-diff-row";
+    const label = document.createElement("div");
+    label.className = "ab-diff-label";
+    label.textContent = field.label;
+    row.appendChild(label);
+    const options = document.createElement("div");
+    options.className = "ab-diff-options";
+    row.appendChild(options);
+
+    if (field.type === "text") picked[field.key] = new Set();
+
+    const seenValues = new Set(); // skip a second chip for an identical value
+    members.forEach((m, i) => {
+      const display = formatMergeFieldValue(m[field.key], { keepUnknown: field.key === "name" });
+      if (display === null || seenValues.has(display)) return;
+      seenValues.add(display);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "ab-diff-chip";
+      chip.textContent = display;
+      chip.addEventListener("click", () => {
+        if (field.type === "text") {
+          const set = picked[field.key];
+          if (set.has(i)) { set.delete(i); chip.classList.remove("selected"); }
+          else { set.add(i); chip.classList.add("selected"); }
+        } else {
+          const wasSelected = picked[field.key] === i;
+          options.querySelectorAll(".ab-diff-chip").forEach(c => c.classList.remove("selected"));
+          if (wasSelected) {
+            delete picked[field.key];
+          } else {
+            picked[field.key] = i;
+            chip.classList.add("selected");
+          }
+        }
+        acceptBtn.disabled = parentIdx === null && picked.name === undefined;
+      });
+      options.appendChild(chip);
+    });
+    rowsEl.appendChild(row);
+  }
+
+  function buildMerged(nameOverride) {
+    if (parentIdx !== null) {
+      // Spread the whole parent, not a field-by-field copy -- see parentIdx's
+      // comment: anything MERGE_FIELDS doesn't know about must survive.
+      return { ...members[parentIdx], aliases: childAliasNames(), chapters_present: chaptersPresent };
+    }
+    const merged = { aliases, chapters_present: chaptersPresent };
+    for (const field of usedFields) {
+      if (field.type === "text") {
+        const chosen = Array.from(picked[field.key]).sort((a, b) => a - b).map(i => members[i][field.key]);
+        if (chosen.length) merged[field.key] = chosen.join(" ");
+      } else if (picked[field.key] !== undefined) {
+        merged[field.key] = members[picked[field.key]][field.key];
+      }
+    }
+    if (nameOverride) merged.name = nameOverride;
+    return merged;
+  }
+
+  async function submitMerge(merged, triggerBtn) {
+    acceptBtn.disabled = true;
+    acceptAsBtn.disabled = true;
+    try {
+      await api("/api/characters/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ indices, merged }),
+      });
+      closeModal();
+      document.getElementById("merge-btn").style.display = "none";
+      await loadCharacters();
+    } catch (e) {
+      alert(`Merge failed: ${e.message}`);
+      acceptBtn.disabled = parentIdx === null && picked.name === undefined;
+      acceptAsBtn.disabled = !newNameInput.value.trim();
+    }
+  }
+
+  acceptBtn.onclick = () => submitMerge(buildMerged());
+  acceptAsBtn.onclick = () => submitMerge(buildMerged(newNameInput.value.trim()));
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(acceptAsBtn);
+  actions.appendChild(acceptBtn);
+  modal.appendChild(actions);
+
+  document.body.appendChild(backdrop);
+}
+
+document.getElementById("merge-btn").addEventListener("click", () => {
+  openMergeModal(Array.from(state.selected));
+});
+
+document.getElementById("enrich-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("enrich-btn");
+  btn.disabled = true;
+  document.getElementById("enrich-summary").innerHTML = "";
+  try {
+    const enrichEffort = state.thinkingEnrich ? "low" : "none";
+    const { job_id } = await api(`/api/characters/enrich?reasoning_effort=${enrichEffort}`, { method: "POST" });
+    attachJob("enrich", job_id);
+  } catch (e) {
+    document.getElementById("enrich-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
+
+// -- Step 2: scene chunking ------------------------------------------------------------
+
+document.getElementById("chunk-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("chunk-btn");
+  btn.disabled = true;
+  document.getElementById("chunk-summary").innerHTML = "";
+  try {
+    const chunkEffort = state.thinkingChunk ? "low" : "none";
+    const { job_id } = await api(`/api/chunking/run?reasoning_effort=${chunkEffort}`, { method: "POST" });
+    attachJob("chunk", job_id);
+  } catch (e) {
+    document.getElementById("chunk-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
+
+// -- init ------------------------------------------------------------
+
+(async () => {
+  const cfg = await refreshConfig();
+  loadModelPresets();
+  refreshEndpointsSummary();
+  if (cfg.book_name) {
+    document.getElementById("detect-chapters-btn").disabled = false;
+    document.getElementById("reset-btn").disabled = false;
+    setDropLoaded(cfg.book_name, null);
+    const { chapters: existingChapters } = await api("/api/chapters");
+    if (existingChapters) renderChapters(existingChapters);
+    await loadCharacters();
+    if (state.characters.length) document.getElementById("enrich-btn").disabled = false;
+    await checkResumable(cfg.book_name);
+    await reattachActiveJobs(cfg.book_name);
+    await loadHygiene();
+  }
+  showStep(0);
+  pollStatus();
+})();

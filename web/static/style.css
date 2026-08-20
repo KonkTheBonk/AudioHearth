@@ -1,0 +1,177 @@
+/* Lifted from interface/Audiobook Studio - Gruvbox Dark (standalone-src).dc.html's
+   <style> block -- real portable CSS custom properties + component classes,
+   not the <x-dc>/{{ }} templating runtime (that's a proprietary "do not
+   edit" design-tool export, see PROJECT_PLAN.md's web-interface notes). */
+:root{
+  --radius-md:14px;
+  --radius-lg:18px;
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;--space-8:32px;
+  --font-heading:'JetBrains Mono',monospace;
+  --font-body:'Inter',system-ui,sans-serif;
+}
+:root{
+  color-scheme:dark;
+  --color-bg:#1d2021; --color-surface:#282828; --color-surface-2:#3c3836; --color-text:#ebdbb2;
+  --color-accent:#fe8019; --color-accent-2:#b8bb26; --color-divider:#504945;
+  --color-accent-100:rgba(254,128,25,.14); --color-accent-200:rgba(254,128,25,.24); --color-accent-300:rgba(254,128,25,.4);
+  --color-accent-500:#fe8019; --color-accent-700:#fabd2f; --color-accent-900:#ffcc99;
+  --color-accent-2-100:rgba(184,187,38,.14); --color-accent-2-200:rgba(184,187,38,.26); --color-accent-2-900:#d5dc6c;
+  --color-neutral-100:#3c3836; --color-neutral-200:#504945; --color-neutral-300:#665c54; --color-neutral-700:#a89984; --color-neutral-800:#d5c4a1;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.5); --shadow-md:0 3px 12px rgba(0,0,0,.55); --shadow-lg:0 14px 34px rgba(0,0,0,.6);
+}
+/* Without this, any element combining width:100% with padding/border (e.g.
+   .input below) renders wider than its container by exactly that padding+
+   border -- found live: every textarea/number-input in a card was
+   overflowing its card's right edge by ~14px, invisible until a card
+   narrow enough (or content full enough) made it obvious. */
+*,*::before,*::after{box-sizing:border-box}
+.nav{display:flex;align-items:center;gap:12px;padding:10px 0}
+.nav-brand{font-family:var(--font-heading);font-weight:700;font-size:17px}
+.card{display:flex;flex-direction:column;gap:8px;padding:var(--space-3);border-radius:var(--radius-md);background:var(--color-surface);border:1px solid var(--color-divider)}
+.card-kicker{font-family:var(--font-heading);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--color-accent)}
+.card-title{font-family:var(--font-heading);font-weight:700;font-size:19px}
+.card-body{color:var(--color-neutral-700);font-size:14px}
+.elev-sm{box-shadow:var(--shadow-sm)}
+.elev-md{box-shadow:var(--shadow-md)}
+.elev-lg{box-shadow:var(--shadow-lg)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 16px;border-radius:8px;border:1px solid var(--color-divider);background:transparent;color:var(--color-text);font-family:var(--font-body);font-size:14px;cursor:pointer}
+.btn:hover{border-color:var(--color-neutral-300)}
+.btn-primary{background:var(--color-accent);color:var(--color-bg);border-color:var(--color-accent);font-weight:700}
+.btn-primary:hover{filter:brightness(1.1)}
+.btn-primary:active{filter:brightness(0.85)}
+.btn-secondary:hover{background:rgba(235,219,178,.06)}
+.btn-ghost{border:none;color:var(--color-accent-700);padding-inline:4px;background:none}
+.btn-ghost:hover{background:rgba(254,128,25,.1)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.tag{display:inline-flex;align-items:center;padding:3px 10px;border-radius:6px;font-size:12px;font-family:var(--font-heading)}
+.tag-neutral{background:var(--color-neutral-200);color:var(--color-neutral-800)}
+.tag-outline{border:1px solid var(--color-accent);color:var(--color-accent-700)}
+.tag-accent-2{background:var(--color-accent-2-100);color:var(--color-accent-2-900)}
+.tag-warn{background:var(--color-accent-200);color:var(--color-accent-900)}
+.ab-jump-highlight{outline:2px solid var(--color-accent-500);outline-offset:2px}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:13px;font-weight:600;color:var(--color-neutral-800)}
+.input{width:100%;min-height:36px;padding:6px 10px;font:inherit;font-size:14px;color:var(--color-text);background:var(--color-surface-2);border:1px solid var(--color-divider);border-radius:8px}
+.input:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
+.table{width:100%;border-collapse:collapse;font-size:13px}
+.table th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-neutral-700);padding:8px;border-bottom:1px solid var(--color-divider);font-family:var(--font-heading)}
+.table td{padding:8px;border-bottom:1px solid var(--color-divider)}
+a:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:var(--font-body)}
+a{color:var(--color-accent-700)}
+a:hover{color:var(--color-accent-900)}
+.ab-wrap{max-width:1240px;margin:0 auto;padding:var(--space-6) var(--space-6) var(--space-8);min-height:100vh}
+.ab-step-btn{display:flex;align-items:center;gap:10px;flex:1;padding:10px 4px;background:none;border:none;cursor:pointer;font-family:var(--font-body);text-align:left;color:var(--color-text);min-width:0}
+.ab-step-num{width:30px;height:30px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-weight:700;flex:none;background:var(--color-neutral-200);color:var(--color-neutral-800)}
+.ab-step-num.active{background:var(--color-accent);color:var(--color-bg)}
+.ab-step-num.done{background:var(--color-accent-2);color:var(--color-bg)}
+.ab-char-card{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:var(--space-3) var(--space-4);flex-shrink:0;cursor:pointer;border:1px solid var(--color-divider);border-radius:var(--radius-lg)}
+.ab-toggle{width:44px;height:26px;border-radius:999px;position:relative;cursor:pointer;flex:none;border:none;padding:0;background:var(--color-neutral-300)}
+.ab-toggle.on{background:var(--color-accent)}
+.ab-toggle-knob{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:999px;background:#fff;transition:left .15s ease;box-shadow:var(--shadow-sm)}
+.ab-toggle.on .ab-toggle-knob{left:21px}
+.ab-prop-row{display:grid;grid-template-columns:140px 1fr;gap:12px;padding:6px 0;font-size:14px;align-items:start}
+.ab-prop-label{color:var(--color-neutral-700);font-size:13px}
+.ab-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;background:var(--color-neutral-200);font-size:13px;margin:2px 4px 2px 0}
+@keyframes ab-spin{to{transform:rotate(360deg)}}
+.ab-spin{animation:ab-spin 0.9s linear infinite;display:inline-block}
+.ab-progress-log{background:#101112;border-radius:8px;padding:var(--space-3);font-family:var(--font-heading);font-size:12px;max-height:220px;overflow-y:auto;white-space:pre-wrap;color:var(--color-accent-2)}
+.ab-drop{border:2px dashed var(--color-accent-300);border-radius:var(--radius-lg);padding:var(--space-6);text-align:center;margin-top:var(--space-4);background:var(--color-accent-100);transition:background .15s ease,border-color .15s ease;min-height:148px;display:flex;flex-direction:column;justify-content:center;box-sizing:border-box}
+.ab-drop.loaded{border:2px solid var(--color-accent-2);background:var(--color-accent-2-100)}
+.ab-drop-title{font-weight:700;font-size:16px}
+.ab-drop-sub{font-size:13px;color:var(--color-neutral-700);margin-top:4px}
+.ab-drop-check{font-size:22px;line-height:1}
+
+/* -- nav: sticky + status panel -- */
+.ab-nav-sticky{position:sticky;top:0;z-index:40;background:var(--color-bg);padding-top:var(--space-2)}
+.ab-status-panel{display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12px;font-family:var(--font-heading);color:var(--color-neutral-700);margin-left:auto}
+.ab-status-item{display:flex;align-items:center;gap:5px}
+.ab-vram-bar{width:70px;height:6px;border-radius:999px;-webkit-appearance:none;appearance:none;border:none;overflow:hidden;background:var(--color-neutral-200);vertical-align:middle}
+.ab-vram-bar::-webkit-progress-bar{background:var(--color-neutral-200)}
+.ab-vram-bar::-webkit-progress-value{background:var(--color-accent);border-radius:999px;transition:background-color .2s ease}
+.ab-vram-bar::-moz-progress-bar{background:var(--color-accent)}
+.ab-vram-bar.high::-webkit-progress-value{background:#fb4934}
+.ab-vram-bar.high::-moz-progress-bar{background:#fb4934}
+.ab-status-dot{width:8px;height:8px;border-radius:999px;background:var(--color-neutral-300);flex:none}
+.ab-status-dot.on{background:var(--color-accent-2)}
+.ab-status-dot.busy{background:var(--color-accent)}
+.ab-btn-danger{border-color:#fb4934;color:#fb4934}
+.ab-btn-danger:hover{background:rgba(251,73,52,.12)}
+.ab-stop-row{display:flex;justify-content:flex-end;gap:8px;padding:6px 0 10px}
+
+/* -- read-only mode (AUDIOBOOK_READ_ONLY -- see web/access.py) -- */
+.ab-readonly-banner{display:flex;align-items:center;gap:10px;margin-top:var(--space-4);padding:10px 16px;border:1px solid #fabd2f;border-radius:var(--radius-lg);background:rgba(250,189,47,.12);font-size:13px}
+/* Disabled is set on the elements themselves so they can't be clicked even
+   with the stylesheet off; this only makes that state legible. */
+.ab-readonly button:disabled,.ab-readonly input:disabled{opacity:.45;cursor:not-allowed}
+
+/* -- back to top -- */
+.ab-to-top{position:fixed;right:24px;bottom:24px;width:44px;height:44px;border-radius:999px;background:var(--color-accent);color:var(--color-bg);border:none;cursor:pointer;display:none;align-items:center;justify-content:center;font-size:16px;box-shadow:var(--shadow-lg);z-index:50}
+.ab-to-top.visible{display:flex}
+
+/* -- bottom console -- */
+.ab-console-wrap{position:fixed;left:0;right:0;bottom:0;z-index:45;background:var(--color-surface);border-top:1px solid var(--color-divider);transition:height .15s ease}
+.ab-console-header{display:flex;align-items:center;gap:10px;padding:6px var(--space-4);cursor:pointer;font-family:var(--font-heading);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--color-neutral-700)}
+.ab-console-body{height:160px;overflow-y:auto;padding:0 var(--space-4) var(--space-3);font-family:var(--font-heading);font-size:11px;white-space:pre-wrap;color:var(--color-accent-2);display:none}
+.ab-console-wrap.open .ab-console-body{display:block}
+.ab-page-bottom-spacer{height:40px}
+
+/* -- progress bar -- */
+.ab-progress{width:100%;height:8px;border-radius:999px;-webkit-appearance:none;appearance:none;border:none;overflow:hidden;background:var(--color-neutral-200);margin-top:6px}
+.ab-progress::-webkit-progress-bar{background:var(--color-neutral-200)}
+.ab-progress::-webkit-progress-value{background:var(--color-accent);border-radius:999px}
+.ab-progress::-moz-progress-bar{background:var(--color-accent)}
+.ab-progress-eta{margin-top:4px;font-size:12px;color:var(--color-neutral-700);font-family:var(--font-heading)}
+
+/* Steps like B1 clustering are one monolithic LLM call with no
+   current/total to report -- stripping -webkit-appearance above for the
+   determinate bar also kills the browser's native indeterminate animation,
+   so this is an explicit substitute: a moving stripe, applied via JS while
+   waiting on that kind of call (see runJob's enterIndeterminate). */
+.ab-progress--indeterminate{background:linear-gradient(90deg, var(--color-neutral-200) 0%, var(--color-accent) 50%, var(--color-neutral-200) 100%);background-size:200% 100%;animation:ab-progress-sweep 1.4s ease-in-out infinite}
+@keyframes ab-progress-sweep{0%{background-position:200% 0}100%{background-position:-200% 0}}
+
+/* -- merge-diff modal -- */
+.ab-modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:100;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;padding:var(--space-8) var(--space-4)}
+.ab-modal{width:100%;max-width:760px;background:var(--color-surface);border:1px solid var(--color-divider);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:var(--space-6);display:flex;flex-direction:column;gap:var(--space-4)}
+.ab-modal-title{font-family:var(--font-heading);font-weight:700;font-size:16px}
+.ab-modal-sub{font-size:13px;color:var(--color-neutral-700)}
+.ab-diff-row{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--color-divider);padding-top:var(--space-3)}
+.ab-diff-label{font-family:var(--font-heading);font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--color-neutral-700)}
+.ab-diff-options{display:flex;flex-wrap:wrap;gap:8px}
+.ab-diff-chip{text-align:left;max-width:100%;border:1px solid var(--color-divider);background:var(--color-neutral-100);color:var(--color-text);border-radius:10px;padding:6px 10px;font-size:13px;cursor:pointer;white-space:pre-wrap}
+.ab-diff-chip:hover{border-color:var(--color-accent-300)}
+.ab-diff-chip.selected{border-color:var(--color-accent-2);background:var(--color-accent-2-100);color:var(--color-accent-2-900)}
+.ab-diff-auto{font-size:13px;color:var(--color-neutral-800);background:var(--color-neutral-100);border-radius:10px;padding:8px 10px}
+.ab-modal-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:var(--space-2)}
+
+/* -- summary card -- */
+.ab-summary{background:var(--color-accent-2-100);border:1px solid var(--color-accent-2);border-radius:var(--radius-md);padding:var(--space-4);font-size:13px;margin-top:var(--space-3)}
+
+/* -- collapsible/scrollable container -- */
+.ab-collapse-header{display:flex;align-items:center;gap:10px;cursor:pointer;padding:4px 0}
+.ab-collapse-rule{flex:1;height:1px;background:var(--color-divider)}
+.ab-section-title{font-size:13px;font-weight:700}
+/* scrollbar-gutter keeps the reserved space constant whether or not the
+   list is actually tall enough to scroll -- without it, the cards' right
+   edge shifts (and drifts out of alignment with the search bar above,
+   which isn't scrollable and has no gutter of its own) depending on
+   character count. */
+/* display:flex lives here, not inline on each element -- an inline
+   `style="display:flex"` would always beat .collapsed's `display:none`
+   below (inline declarations outrank any non-!important class selector,
+   compound or not), silently breaking every collapse toggle. */
+.ab-collapse-body{display:flex;flex-direction:column;max-height:480px;overflow-y:auto;scrollbar-gutter:stable}
+.ab-collapse-body.collapsed{display:none}
+
+/* -- help card -- */
+.ab-help{background:var(--color-neutral-100);border-radius:var(--radius-md);padding:var(--space-3) var(--space-4);font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-4);cursor:pointer}
+.ab-help-title{font-weight:700;color:var(--color-text);display:flex;justify-content:space-between}
+
+/* -- resume banner -- */
+.ab-resume-banner{background:var(--color-accent-100);border:1px solid var(--color-accent-300);border-radius:var(--radius-md);padding:var(--space-4);margin-top:var(--space-4)}
+
+/* -- editable field row -- */
+.ab-edit-row{display:grid;grid-template-columns:140px 1fr;gap:12px;padding:4px 0;align-items:start}
+.ab-edit-row input, .ab-edit-row textarea{width:100%}
+.ab-disabled-panel{opacity:.5;pointer-events:none;filter:grayscale(0.4)}

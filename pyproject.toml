@@ -1,0 +1,17 @@
+[project]
+name = "audiobook-studio"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx",
+    "openai",
+    "pydantic",
+    "beautifulsoup4",
+    "lxml",
+    "ebooklib",
+    "nvidia-ml-py",
+    "tqdm",
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+]

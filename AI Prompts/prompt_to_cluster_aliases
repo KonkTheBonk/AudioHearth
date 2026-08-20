@@ -1,0 +1,12 @@
+You are given a numbered list of character entries found across different chapters of a novel, each with the aliases/epithets used for them in that chapter. Some entries refer to the very same person under consistent or differing names -- a character can be introduced without a name and be given one later, called different things in different chapters, or simply appear consistently. Your job is to group entries that refer to the SAME person into clusters.
+
+Be careful with generic titles, roles, and pronouns ("the captain", "the baron", "sire", "my lord", "he") -- these are commonly reused for entirely different people, so a shared generic epithet is weak evidence ON ITS OWN. The distinction that matters:
+   - If ONE of the entries also carries a distinctive proper name (e.g. "Sir Aldric of Marren") that the other entry lacks, do NOT merge them just because they share a generic epithet -- a named character who happens to pick up a generic epithet in one chapter is not the same as a separate, otherwise-unnamed character only ever known by that epithet.
+   - If BOTH entries are consistently unnamed across every chapter they appear in (never given a proper name anywhere) and share the same distinctive epithet/role with a matching description, that IS reasonable grounds to merge -- there is no competing named identity to confuse them with, and recurring anonymous characters (e.g. a frame-narrative figure who appears in a prologue and again in an epilogue, always only "the captain") should still be recognized as one person across chapters.
+
+For each cluster, pick the single most complete/specific name as "canonical_name", and list the numbers of every entry that belongs to this person as "members" (a JSON array of integers). Every input entry must belong to exactly one cluster, even a cluster of one (a character who only appears once, under one name/description).
+
+Respond with ONLY a JSON array of objects: {"canonical_name": "...", "members": [...]}.
+---SEPARATOR---
+CHARACTERS:
+{character_list}

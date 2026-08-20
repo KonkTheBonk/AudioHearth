@@ -1,0 +1,236 @@
+"""Where the three model servers live -- one resolution point for every
+caller in the project.
+
+Why this module exists at all: `tts.py` and `seed_vc.py` already accepted a
+`base_url` on every public function, and `llm.py` didn't accept one anywhere
+(the address was baked into `chat()`). Neither shape was usable from a UI.
+Threading an address down from a settings panel through ~30 call sites would
+have meant touching every stage of the pipeline; instead the three client
+modules ask *here* at call time, and the settings panel only writes this
+module's file. A call site that wants a specific server can still pass
+`base_url=` explicitly and this is bypassed entirely -- that's still how the
+benchmark scripts point at a scratch server.
+
+Resolution order, highest first:
+
+  1. an explicit `base_url=` argument at the call site
+  2. the service's environment variable (AUDIOBOOK_LLM_URL etc.) -- for a
+     containerized/deployed run where the address is part of the deployment,
+     not a user preference. Reported as `locked_by_env` so the UI can show
+     the field as read-only instead of silently ignoring an edit.
+  3. this module's config file
+  4. the built-in default (localhost, the ports this project has always used)
+
+The stored shape is a LIST of backends per service, of which only the first
+enabled one is used today. That is deliberate: the eventual goal is running
+several llama.cpp/ollama deployments across a LAN at once (a laptop's GPU and
+a desktop's GPU pulling from the same queue), and a list that happens to have
+one entry migrates into that without a config-format change or a migration
+step. Nothing in this module distributes work across the list -- picking a
+second backend up is a scheduler's job, and that scheduler doesn't exist yet.
+"""
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+CONFIG_PATH = Path(os.environ.get(
+    "AUDIOBOOK_ENDPOINTS",
+    Path(__file__).resolve().parent.parent / "endpoints.json",
+))
+
+# label/help are here rather than in the frontend so the CLI and the web UI
+# describe the same thing, and so adding a fourth service is a one-line change.
+SERVICES = {
+    "llm": {
+        "label": "LLM",
+        "default": "http://localhost:8080/v1",
+        "env": "AUDIOBOOK_LLM_URL",
+        "help": "OpenAI-compatible chat completions -- llama.cpp's server, ollama, "
+                "vLLM, or anything else that serves /v1/chat/completions. Include the /v1.",
+        "probe": "/models",
+    },
+    "tts": {
+        "label": "TTS",
+        "default": "http://localhost:8090",
+        "env": "AUDIOBOOK_TTS_URL",
+        "help": "The Qwen3-TTS server from /mnt/SteamSSD/ai-tts. Not OpenAI-compatible -- "
+                "this is that specific service's own API.",
+        "probe": "/health",
+    },
+    "seed_vc": {
+        "label": "seed-vc",
+        "default": "http://localhost:8091",
+        "env": "AUDIOBOOK_SEED_VC_URL",
+        "help": "The seed-vc voice-conversion server. Runs behind the `vc` compose "
+                "profile, so it is often deliberately down.",
+        "probe": "/health",
+    },
+}
+
+
+class EndpointError(ValueError):
+    """A rejected address. Message is written to be shown to a user as-is."""
+
+
+def _normalize(url: str) -> str:
+    """Validate and canonicalize one address, or raise EndpointError.
+
+    Deliberately strict about scheme and host and deliberately relaxed about
+    everything else: the whole point of this setting is pointing at whatever
+    machine on the LAN happens to be serving, so no allowlist of hosts is
+    possible here. The strictness that does matter is rejecting a value that
+    would fail confusingly *later* -- a bare "localhost:8080" parses with an
+    empty scheme and would be requested as a relative path.
+    """
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        raise EndpointError("Address is empty.")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise EndpointError(
+            f"{url!r} needs to start with http:// or https:// "
+            "(a bare host:port isn't a URL)."
+        )
+    if not parsed.hostname:
+        raise EndpointError(f"{url!r} has no host.")
+    if parsed.query or parsed.fragment:
+        raise EndpointError(f"{url!r} should be a base address -- no query string or #fragment.")
+    return url
+
+
+def _blank() -> dict:
+    return {name: {"backends": []} for name in SERVICES}
+
+
+def load() -> dict:
+    """The stored file, merged onto the empty shape. Never writes -- a project
+    that has never opened the settings panel has no endpoints.json at all, and
+    reading one must not create it."""
+    data = _blank()
+    if CONFIG_PATH.is_file():
+        try:
+            stored = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return data
+        for name in SERVICES:
+            entry = stored.get(name)
+            if isinstance(entry, dict) and isinstance(entry.get("backends"), list):
+                data[name]["backends"] = [b for b in entry["backends"] if isinstance(b, dict) and b.get("base_url")]
+    return data
+
+
+def save(data: dict) -> None:
+    import fileio
+    fileio.atomic_write_text(CONFIG_PATH, json.dumps(data, indent=2))
+
+
+def env_override(service: str) -> str:
+    return (os.environ.get(SERVICES[service]["env"]) or "").strip().rstrip("/") or None
+
+
+def base_url(service: str) -> str:
+    """The address `service` should be called on right now. Resolution order
+    is in the module docstring. Never raises -- a malformed stored value falls
+    back to the default rather than breaking every call in the pipeline."""
+    if service not in SERVICES:
+        raise KeyError(f"Unknown service {service!r} -- expected one of {sorted(SERVICES)}")
+    override = env_override(service)
+    if override:
+        return override
+    for backend in load()[service]["backends"]:
+        if backend.get("enabled", True):
+            try:
+                return _normalize(backend["base_url"])
+            except EndpointError:
+                continue
+    return SERVICES[service]["default"]
+
+
+def backends(service: str) -> list:
+    """Every configured backend for a service, in order. Only the first
+    enabled one is used today (see the module docstring) -- this exists so
+    the future multi-backend scheduler has something to read, and so the UI
+    can show what has been staged for it."""
+    return load()[service]["backends"]
+
+
+def set_backends(service: str, entries: list) -> dict:
+    """Replace one service's backend list. Validates every address before
+    writing anything, so a typo in the second row can't leave the first row
+    saved and the panel half-applied."""
+    if service not in SERVICES:
+        raise EndpointError(f"Unknown service {service!r}.")
+    cleaned = []
+    for i, entry in enumerate(entries or []):
+        if not isinstance(entry, dict):
+            raise EndpointError(f"Backend {i + 1} isn't an object.")
+        cleaned.append({
+            "base_url": _normalize(entry.get("base_url")),
+            "enabled": bool(entry.get("enabled", True)),
+            "label": (entry.get("label") or "").strip()[:60],
+        })
+    data = load()
+    data[service]["backends"] = cleaned
+    save(data)
+    return data
+
+
+def describe() -> dict:
+    """Everything the settings panel needs in one call: what each service is,
+    what it resolves to right now, and *why* it resolves to that."""
+    out = {}
+    for name, meta in SERVICES.items():
+        override = env_override(name)
+        out[name] = {
+            "label": meta["label"],
+            "help": meta["help"],
+            "default": meta["default"],
+            "env_var": meta["env"],
+            "locked_by_env": bool(override),
+            "active": base_url(name),
+            "backends": backends(name),
+        }
+    return out
+
+
+def probe(service: str, url: str = None, timeout: float = 5.0) -> dict:
+    """Is something answering there? Used by the settings panel's Test button.
+
+    Reports `reachable` (the HTTP request completed at all) separately from
+    `ok` (it answered the way this specific service should), because those
+    fail for different reasons and want different advice: an unreachable
+    address is usually a typo or a service that isn't up, while reachable-but-
+    wrong is usually the right machine and the wrong port.
+    """
+    import httpx
+    if service not in SERVICES:
+        raise EndpointError(f"Unknown service {service!r}.")
+    target = _normalize(url) if url else base_url(service)
+    probe_path = SERVICES[service]["probe"]
+    result = {"service": service, "base_url": target, "reachable": False, "ok": False, "detail": ""}
+    try:
+        response = httpx.get(f"{target}{probe_path}", timeout=timeout)
+    except httpx.HTTPError as e:
+        result["detail"] = f"No answer from {target} ({type(e).__name__})."
+        return result
+    result["reachable"] = True
+    if response.status_code >= 400:
+        result["detail"] = f"{target}{probe_path} answered HTTP {response.status_code} -- reachable, but not this service."
+        return result
+    try:
+        payload = response.json()
+    except ValueError:
+        result["detail"] = f"{target}{probe_path} answered, but not with JSON -- probably not {SERVICES[service]['label']}."
+        return result
+
+    result["ok"] = True
+    if service == "llm":
+        models = [m.get("id") for m in (payload.get("data") or []) if isinstance(m, dict)]
+        result["models"] = models
+        result["detail"] = f"{len(models)} model(s) served." if models else "Reachable, but serving no models."
+        result["ok"] = bool(models)
+    else:
+        loaded = payload.get("model") or payload.get("loaded_model")
+        result["detail"] = f"Healthy (loaded: {loaded})." if loaded else "Healthy."
+    return result

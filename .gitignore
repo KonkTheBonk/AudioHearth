@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+
+# Editor / agent state. .claude/settings.json embeds the absolute vault path
+# in every permission entry, so the whole directory stays out.
+.claude/
+.continue/
+
+# Working material kept deliberately out of version control: model-discovery
+# notes, one-off experiments, audits, scratch files. Moved here rather than
+# deleted -- see docs/ for the maintained documentation.
+local/
+
+# Book data. This is the important one: <name>.txt is the full text of a
+# copyrighted novel and _uploads/ holds the original epub/pdf. Nothing in
+# here may ever be committed.
+web/data/
+
+# Machine-local configuration, written by the app at runtime.
+web/config.json
+web/config-backup.json
+endpoints.json
+
+# Logs
+*.log
+
+# Cloudflare tunnel: only the .example is tracked. config.yml names the real
+# hostname and the credentials JSON is a secret.
+deploy/cloudflared/config.yml
+deploy/cloudflared/*.json
+
+# OS
+.DS_Store
+Thumbs.db

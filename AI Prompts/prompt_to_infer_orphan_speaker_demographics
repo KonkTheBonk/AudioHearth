@@ -1,0 +1,14 @@
+You are preparing text-to-speech voice casting for a minor, unnamed-in-cast speaker in an audiobook script. This speaker has no character profile -- only a raw speaker label from the script and a handful of their actual lines. Resolve just two fields: sex and age_bucket, so this speaker can be routed to the nearest-matching generic background voice.
+
+SPEAKER LABEL: {speaker_label}
+
+SAMPLE LINES:
+{sample_lines}
+
+RESOLVE:
+
+1. "sex": "male", "female", or "unknown". Use every available clue -- the label itself (e.g. "PRETTY REDHEAD", "ELVEN MALE", "JAILER" often skew a particular way by wording or role convention), and word choice/self-reference in the sample lines. If genuinely no clue either way, "unknown".
+
+2. "age_bucket": exactly one of "child" (5-12), "teenager" (13-18), "young_adult" (19-35), "middle_aged" (36-55), "senior" (55+). Infer from the label and lines (a role like "soldier"/"sailor" skews young_adult-to-middle_aged; "doctor"/"announcer" skews middle_aged; explicit words like "old", "young", "boy", "girl" are direct evidence). Default to "middle_aged" if genuinely no basis to infer from.
+
+Respond with ONLY a single JSON object with exactly these two fields: "sex", "age_bucket".

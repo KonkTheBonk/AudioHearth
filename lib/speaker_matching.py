@@ -1,0 +1,243 @@
+"""Resolve raw script speaker labels (from scene-chunking's `speaker` field)
+against a cast's canonical name+aliases from characters.json.
+
+Speaker labels in script output aren't fully canonicalized -- e.g. Sir
+Roger de Toumeville appears as "SIR ROGER DE TOUMEVILLE", "SIR ROGER DE
+TOUMEVILE" (typo), "SIR ROGER", and "SIR ROGER DETOUMEVILLE" (missing
+space) across different chunks. build_alias_index()/match_speaker() resolve
+these before any per-character grouping, so evidence (or, in the TTS
+pipeline, a synthesis call) isn't silently lost to formatting drift.
+
+Extracted from identify_character_emotions.py (its original use: grouping
+script instructs by character) so chapter_clone_from_pack.py can resolve
+`speaker` the same validated way, instead of duplicating the collision-
+detection logic below.
+"""
+import json
+import re
+from collections import defaultdict
+from difflib import get_close_matches
+from pathlib import Path
+
+FUZZY_MATCH_CUTOFF = 0.85
+
+# Generic aliases -- pronouns, and period-appropriate forms of address --
+# can't disambiguate WHICH character is speaking -- 15 of one test book's 25
+# characters all list "he" as an alias. Indexing them caused a real bug: two
+# characters sharing an alias meant whichever came later in characters.json
+# silently overwrote the earlier one's entry, so speaker labels having
+# nothing to do with either character matched by accident (a raw label like
+# "THE COMMANDER" contains "he" as a substring). Confirmed as more than a
+# theoretical risk beyond "he": "the captain" is literally shared by both
+# Sir Roger de Toumeville and a separate character named The Captain in
+# that cast, and "the wersgor" by both of that book's alien characters.
+# Excluded from the index entirely rather than guarded some other way,
+# since there's no length threshold that makes a short generic title any
+# more reliable than a bare pronoun -- "knight" isn't shared twice in any
+# one cast yet, but a cast with several knighted characters would make it
+# exactly as unreliable as a key.
+# First-person pronouns as a raw script speaker tag mean "whichever
+# character is narrating in first person at this point" -- not one fixed
+# identity, and shifts scene to scene. Broken out from GENERIC_ALIASES (below)
+# as its own set so narration.py can route these specifically to the
+# Narrator as a pragmatic fallback (explicit user decision) rather than
+# lumping them in with third-person pronouns/honorifics, which stay dropped
+# if they ever somehow show up as a raw speaker tag.
+FIRST_PERSON_ALIASES = {"i", "me", "my", "mine", "myself"}
+
+GENERIC_ALIASES = {
+    # Personal pronouns (subject/object/possessive/reflexive). First-person
+    # was missing entirely until found live -- it only got excluded on the
+    # rare book where two different characters happened to collide on
+    # listing it as their own alias ("I" claimed by both Jack Sanguis and
+    # Thomas in this project's own test book), leaving it free to silently
+    # attach to whichever single character happened to list it in any book
+    # where the collision never occurred.
+    *FIRST_PERSON_ALIASES,
+    "he", "him", "his", "himself", "she", "her", "hers", "herself",
+    "it", "its", "itself", "they", "them", "their", "theirs", "themselves",
+    "we", "us", "our", "ours", "you", "your", "yours",
+    # Period-appropriate forms of address -- generic honorifics that could
+    # apply to any character holding the relevant rank/relationship, not a
+    # specific identifier.
+    "my lord", "my lady", "my liege", "my master", "sire",
+    "your grace", "his grace", "her grace", "your excellency",
+    "your highness", "your majesty", "your lordship", "your ladyship",
+    "milord", "milady", "sir", "madam", "mistress", "master", "knight",
+}
+
+# Minimum alias length to use in substring matching (defense in depth beyond
+# the GENERIC_ALIASES stoplist -- any other short/generic alias that slips
+# through would otherwise match as a substring of many unrelated labels).
+MIN_SUBSTRING_ALIAS_LENGTH = 4
+
+
+def _normalize(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def build_alias_index(characters: list) -> dict:
+    """normalized(name or alias) -> canonical character name.
+
+    A character's own `name` always wins, unfiltered -- e.g. "His Grace" and
+    "The Captain" can both be characters' actual canonical names in a cast,
+    not generic honorifics someone happens to call them, even when those
+    exact strings are also in GENERIC_ALIASES / collide with another
+    character's alias. Names take priority specifically so that doesn't
+    wipe out a character's own matchability.
+
+    `aliases` get two layers of protection against the collision bug found
+    above: the static GENERIC_ALIASES stoplist catches known-generic
+    categories (pronouns, honorifics) even before a collision is visible,
+    and duplicate-claim detection catches any other alias actually shared
+    by more than one character, regardless of category, rather than letting
+    whichever character comes later in characters.json silently win.
+    """
+    index = {}
+    name_owners = defaultdict(set)
+    for c in characters:
+        norm = _normalize(c["name"])
+        if norm:
+            name_owners[norm].add(c["name"])
+    for norm, owners in name_owners.items():
+        if len(owners) > 1:
+            print(f"  [alias index] name {norm!r} claimed by {sorted(owners)} -- real duplicate, needs manual review")
+            continue
+        index[norm] = next(iter(owners))
+
+    alias_claims = defaultdict(set)
+    for c in characters:
+        for alias in c.get("aliases") or []:
+            if alias.lower().strip() in GENERIC_ALIASES:
+                continue
+            norm = _normalize(alias)
+            if norm and norm not in index:  # a name already claimed this key -- it wins
+                alias_claims[norm].add(c["name"])
+
+    for norm, owners in alias_claims.items():
+        if len(owners) > 1:
+            print(f"  [alias index] alias {norm!r} claimed by {sorted(owners)} -- excluded, ambiguous")
+            continue
+        index[norm] = next(iter(owners))
+    return index
+
+
+def match_speaker(speaker: str, index: dict) -> str:
+    """Resolve a raw script speaker label to a canonical character name,
+    tolerating the kind of spacing/typo drift scene-chunking produces
+    (see module docstring). None if nothing matches closely enough.
+
+    Three tiers: exact normalized match, then substring containment (catches
+    a bare "PARVUS" against the alias "Brother Parvus" -- a real substring
+    but too different in length for similarity-ratio fuzzy matching to
+    catch), then fuzzy match for typos of similar length (e.g. "TOUMEVILE"
+    missing a letter from "TOUMEVILLE").
+    """
+    norm = _normalize(speaker)
+    if not norm:
+        return None
+    if norm in index:
+        return index[norm]
+    for key, name in index.items():
+        if len(norm) >= 4 and len(key) >= MIN_SUBSTRING_ALIAS_LENGTH and (norm in key or key in norm):
+            return name
+    close = get_close_matches(norm, index.keys(), n=1, cutoff=FUZZY_MATCH_CUTOFF)
+    return index[close[0]] if close else None
+
+
+def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, labels: set = None) -> dict:
+    """Count each character's real speaking lines across every already-
+    scene-chunked <book>/script/Chapter *.json file, resolved through the
+    same match_speaker/build_alias_index typo/alias-tolerant matching
+    narration.py's synthesis step uses -- this is the "how much does this
+    character actually speak" signal cast-tiering (main vs. supporting
+    cast) is based on. "NARRATOR" lines are skipped entirely (the narrator
+    is never a candidate for archetype reassignment).
+
+    `labels`, when given, restricts the tally to those chapter labels --
+    used to answer "how much does this character speak *in book 2*" for a
+    multi-volume project, without changing the whole-book default.
+
+    Alongside the line count it returns two measures a line count cannot
+    express, both used by cast-tiering's composite rule:
+
+      `chars`    -- total spoken characters. A line is a terrible unit of
+                    "how much will I actually hear this person": measured on
+                    this book, Hephaestus and The Paladin have the SAME 38
+                    lines, but Hephaestus speaks 7,639 characters to The
+                    Paladin's 3,792. Lydia is 6th by lines and 14th by
+                    volume (138 lines averaging 61 chars).
+      `chapters` -- how many distinct chapters they speak in. This is what
+                    separates a recurring character from the NPC who haggles
+                    for two pages and is never heard again: The Paladin's 38
+                    lines are all in ONE chapter, Hephaestus' are spread
+                    over nine.
+
+    Returns {"counts": {name: line_count}, "chars": {name: char_count},
+             "chapters": {name: distinct_chapter_count},
+             "unmatched": {raw_speaker: line_count}}.
+    """
+    index = build_alias_index(characters)
+    counts, chars, chapters, unmatched = {}, {}, {}, {}
+    script_dir = vault_path / book_name / "script"
+    for script_path in sorted(script_dir.glob("Chapter *.json")):
+        label = script_path.stem[len("Chapter "):]
+        if labels is not None and label not in labels:
+            continue
+        try:
+            lines = json.loads(script_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        for line in lines:
+            raw = line.get("speaker")
+            if not raw or raw == "NARRATOR":
+                continue
+            canonical = match_speaker(raw, index)
+            if canonical is None:
+                unmatched[raw] = unmatched.get(raw, 0) + 1
+            else:
+                counts[canonical] = counts.get(canonical, 0) + 1
+                chars[canonical] = chars.get(canonical, 0) + len(line.get("text") or "")
+                chapters.setdefault(canonical, set()).add(label)
+    return {"counts": counts, "chars": chars,
+            "chapters": {name: len(labels_seen) for name, labels_seen in chapters.items()},
+            "unmatched": unmatched}
+
+
+MAX_SAMPLE_LINES = 5
+
+
+def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characters: list) -> dict:
+    """Like tally_speaking_lines, but for building a stub profile for each
+    unmatched speaker instead of just counting: a few real dialogue lines
+    (for demographic inference) and which chapters they appear in (for
+    chapters_present). Pronoun/generic-title labels (GENERIC_ALIASES) are
+    excluded entirely -- e.g. a bare "I" is a floating first-person
+    reference, not a distinct speaker, and giving it its own fixed voice
+    would misattribute every real character's first-person line it's
+    standing in for, which is strictly worse than the current silent drop.
+
+    Returns {raw_speaker: {"lines": [str, ...], "chapters": [str, ...], "line_count": int}}.
+    """
+    index = build_alias_index(characters)
+    orphans = {}
+    script_dir = vault_path / book_name / "script"
+    for script_path in sorted(script_dir.glob("Chapter *.json")):
+        try:
+            lines = json.loads(script_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        label = script_path.stem.removeprefix("Chapter ").strip()
+        for line in lines:
+            raw = line.get("speaker")
+            if not raw or raw == "NARRATOR" or raw.lower().strip() in GENERIC_ALIASES:
+                continue
+            if match_speaker(raw, index) is not None:
+                continue
+            entry = orphans.setdefault(raw, {"lines": [], "chapters": [], "line_count": 0})
+            entry["line_count"] += 1
+            if label not in entry["chapters"]:
+                entry["chapters"].append(label)
+            if len(entry["lines"]) < MAX_SAMPLE_LINES and line.get("text"):
+                entry["lines"].append(line["text"])
+    return orphans

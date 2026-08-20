@@ -1,0 +1,246 @@
+"""Minimal background-job tracking for long-running pipeline stages.
+
+No task-queue framework (Celery/RQ) -- matches this project's existing
+preference for plain `ThreadPoolExecutor`-style concurrency over a heavier
+dependency, and at this scale (one job running at a time in practice, since
+every stage already serializes on the shared LLM/TTS/seed-vc servers
+anyway) a thread-per-job model is enough.
+
+Each job keeps a full, append-only `history` of its structured progress
+events (dicts, see character_modeling.py's run_phase_a docstring for the
+event shape) rather than a one-shot `Queue`. Found live why this matters:
+a `Queue` is consumed as it's read, so a client that reloads the page mid-
+job (or a background executor thread left dangling by a dropped
+connection) can silently eat events a *new* connection would never see
+again -- the job kept running server-side the whole time, but the UI lost
+all track of it. `stream_events(job_id, start_index)` instead replays
+`history` from any index and then polls forward -- a reconnecting client
+just asks for the full history from 0, a live one continues from wherever
+it left off.
+
+Each job also gets a `threading.Event` for graceful cancellation -- see
+`cancel()`. A Python thread can't be forcibly interrupted from outside, so
+this only stops a job at whatever checkpoint the underlying lib function
+checks it at (between chunks/units, not mid-call) -- bounded by however
+long the in-flight LLM call takes. For a call that's actually stuck (not
+just slow), the real fix is force-stopping the LLM server itself
+(web/server.py's /api/llm/force-stop), not this event.
+"""
+import asyncio
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+import seed_vc
+import tts
+
+POLL_INTERVAL = 0.3  # seconds between history-catch-up checks in stream_events
+
+# _jobs otherwise grows for the process's entire lifetime, retaining every
+# job's full event history -- fine for a short session, not for one left
+# running for days. Pruned down to MAX_RETAINED_JOBS - PRUNE_MARGIN (not
+# right at the cap) so pruning doesn't fire on almost every subsequent job
+# start once the cap is first reached.
+MAX_RETAINED_JOBS = 200
+PRUNE_MARGIN = 50
+
+
+@dataclass
+class Job:
+    id: str
+    book_name: Optional[str] = None
+    kind: Optional[str] = None  # "extract" | "chunk" | "enrich" -- lets the UI know which panel to re-attach to
+    history: list = field(default_factory=list)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    status: str = "running"  # running -> done | failed | cancelled
+    error: Optional[str] = None
+    result: object = None
+    created_at: float = field(default_factory=time.monotonic)
+    _hist_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def push(self, event: dict) -> None:
+        with self._hist_lock:
+            self.history.append(event)
+
+    def history_from(self, index: int) -> list:
+        with self._hist_lock:
+            return self.history[index:]
+
+
+_jobs: dict[str, Job] = {}
+_lock = threading.Lock()
+
+
+class BookBusyError(Exception):
+    """Raised by start() when a job is already running for the same book --
+    found live: running two extraction jobs back to back (a resumability
+    test, immediately re-triggering before the first had actually finished
+    Phase B2 in the background) raced both onto the same Characters/*.md
+    files, re-consolidating characters the first job hadn't gotten to yet
+    but the second one's hash-check had no way to know were "already
+    claimed." Resumability's hash-checking prevents *redoing* genuinely
+    complete work, but nothing previously stopped two jobs from racing on
+    the same in-progress book at once -- this closes that gap directly,
+    rather than trying to make concurrent writes to the same files safe.
+    """
+
+
+def _prune_locked() -> None:
+    """Caller must hold _lock. Drops the oldest *finished* jobs once the
+    total exceeds MAX_RETAINED_JOBS -- never touches a job that's still
+    running, so this can't break reconnect-after-reload for an in-progress
+    or just-finished job (the just-finished one is always among the most
+    recent, never among the ones pruned).
+    """
+    if len(_jobs) <= MAX_RETAINED_JOBS:
+        return
+    finished = sorted(
+        (j for j in _jobs.values() if j.status != "running"),
+        key=lambda j: j.created_at,
+    )
+    n_to_drop = len(_jobs) - (MAX_RETAINED_JOBS - PRUNE_MARGIN)
+    for j in finished[:max(n_to_drop, 0)]:
+        del _jobs[j.id]
+
+
+def _release_gpu_when_idle() -> None:
+    """Hand the card back once the last running job finishes.
+
+    The TTS server's own `TTS_IDLE_UNLOAD_SECONDS=600` watchdog is not a
+    substitute, confirmed live: it only fires after 600s with *no requests
+    at all*, and every `/api/status` poll, `chapter_status()` call and
+    `_registered_voices()` lookup touches the server and resets its idle
+    timer. A browser tab left open on the status panel therefore pins a
+    model in VRAM indefinitely -- observed holding ~10.7GB of VoiceDesign
+    with nothing running at all, on a 16GB card where the next LLM stage
+    wants ~13GB. That's the exact collision the one-model-at-a-time rule
+    exists to prevent (see TTS_SETUP.md), so it can't be left to a timer
+    that a UI poll silently defeats.
+
+    Only unloads when *nothing* is left running. `start()` registers a job
+    with status "running" before its thread is launched, so a job that has
+    been queued but hasn't begun executing is still visible here -- there's
+    no window where a pending job looks like an idle system.
+
+    Best-effort by design: a failure to unload must never turn a finished
+    job into a failed one, and seed-vc in particular is profile-gated and
+    frequently not running at all (see ai-tts/docker-compose.yaml), so an
+    unreachable service here is an ordinary outcome, not an error.
+    """
+    with _lock:
+        if any(j.status == "running" for j in _jobs.values()):
+            return
+    for unload in (tts.unload, seed_vc.unload):
+        try:
+            unload()
+        except Exception:
+            pass
+
+
+def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
+    """Run `fn(progress_callback=..., cancel_event=...)` in a background
+    thread, return its job id. `fn` should be a small lambda/partial closing
+    over whatever it needs (vault, book, etc.) and forwarding both kwargs
+    straight through to the underlying lib function -- every lib pipeline
+    function now accepts both.
+
+    Raises BookBusyError if a job is already running for `book_name` (when
+    given) -- see BookBusyError's docstring for why this matters even
+    though each stage is independently resumable.
+    """
+    job = Job(id=str(uuid.uuid4()), book_name=book_name, kind=kind)
+    with _lock:
+        if book_name is not None and any(
+            j.status == "running" and j.book_name == book_name for j in _jobs.values()
+        ):
+            raise BookBusyError(f"A job is already running for {book_name!r}.")
+        _jobs[job.id] = job
+        _prune_locked()
+
+    def run():
+        try:
+            job.result = fn(progress_callback=job.push, cancel_event=job.cancel_event)
+            job.status = "cancelled" if job.cancel_event.is_set() else "done"
+        except Exception as e:
+            # Push BEFORE the status flip, matching the success path above.
+            # stream_events reads a batch, yields it, then returns as soon as
+            # status != "running" -- so a reader landing between the two
+            # closes the SSE stream without ever delivering the reason the
+            # job failed, and the UI just sees the console stop.
+            job.error = f"{type(e).__name__}: {e}"
+            job.push({"message": f"ERROR: {job.error}"})
+            job.status = "failed"
+        finally:
+            # After the status assignments above, never before: this job must
+            # already be out of "running" for the idle check to see the true
+            # picture. In `finally` so a failed or cancelled job releases the
+            # card just like a successful one -- those are exactly the cases
+            # where a model would otherwise sit resident after the user has
+            # stopped paying attention.
+            _release_gpu_when_idle()
+
+    threading.Thread(target=run, daemon=True).start()
+    return job.id
+
+
+def get(job_id: str) -> Optional[Job]:
+    with _lock:
+        return _jobs.get(job_id)
+
+
+def cancel(job_id: str) -> bool:
+    """Request graceful cancellation -- see module docstring for why this
+    isn't instant. Returns False if the job doesn't exist."""
+    job = get(job_id)
+    if job is None:
+        return False
+    job.cancel_event.set()
+    return True
+
+
+def list_active() -> list:
+    with _lock:
+        return [j.id for j in _jobs.values() if j.status == "running"]
+
+
+def active_for_book(book_name: str) -> list:
+    """Running jobs for one book -- lets the UI, on page load or after
+    ingest, discover "there's already a job going, re-attach to it" instead
+    of only ever finding out via a 409 on the next button click.
+    """
+    with _lock:
+        return [j for j in _jobs.values() if j.status == "running" and j.book_name == book_name]
+
+
+async def stream_events(job_id: str, start_index: int = 0):
+    """Async generator: replays history[start_index:], then polls forward
+    until the job finishes. `start_index=0` (a fresh page load reconnecting
+    to a job it doesn't have any history for) replays everything from the
+    start; a client that's been listening continuously would pass its own
+    running count instead, though in practice every caller here just wants
+    the full replay -- the UI doesn't currently try to avoid re-processing
+    events it's already seen, since re-rendering the same console lines is
+    harmless.
+    """
+    job = get(job_id)
+    if job is None:
+        return
+    i = start_index
+    while True:
+        batch = job.history_from(i)
+        for event in batch:
+            yield event
+        i += len(batch)
+        if job.status != "running":
+            # Drain once more before closing. The reader can land between
+            # run()'s final push and its status assignment, and without this
+            # the last events -- including the ERROR line carrying the reason
+            # a job failed -- are dropped and the console just stops.
+            # Ordering in run() alone can't fix that: any gap between the two
+            # statements is a gap this loop can fall into.
+            for event in job.history_from(i):
+                yield event
+            return
+        await asyncio.sleep(POLL_INTERVAL)

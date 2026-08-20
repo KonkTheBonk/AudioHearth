@@ -1,0 +1,1733 @@
+"""Stage 6: final chapter narration -- reads scene-chunking's per-unit
+script JSON, resolves each chunk's speaker to a registered emotion-pack
+voice (stage 5c), clones it via the TTS voice-clone endpoint, then
+normalizes and concatenates everything into one finished chapter wav.
+
+Moved here from scripts/voice_pipeline/chapter_clone_from_pack.py (now a
+thin CLI wrapper), generalized to loop over every chapter in the book with
+real hash-checked resumability -- the original script only ever processed
+one hardcoded chapter and resumed via a weak positional file-exists check
+(f"{i:04d}.wav" -- correct only if the exact same chunk list in the exact
+same order gets produced again). See resolve_chapter_units()/
+generate_chapter_narration() below for the real per-chunk manifest design.
+
+The emotion lives in *which* reference clip is cloned from, not in an
+instruct at clone time -- voice_clone's `instruct` is confirmed inert on
+this deployment regardless of what's passed, so it isn't passed at all.
+"""
+import hashlib
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import audio_mastering
+import character_modeling
+import fileio
+import generic_cast
+import resource_monitor
+import script_enhancement
+import seed_vc
+import text_chunking
+import tts
+import voice_paths
+from speaker_matching import FIRST_PERSON_ALIASES, build_alias_index, match_speaker
+
+TEMPERATURE_DEFAULT = 0.9 * 0.8
+
+# scene-chunking's emotion taxonomy has drifted from the registered
+# emotion-pack taxonomy at least once in a way with a clear historical
+# cause: an older 12-value taxonomy used "urgent" where the current 16-
+# value pack uses "tense". resolve_chapter_units() below also has a
+# general fallback-to-neutral safety net for any *other* unregistered tag
+# (confirmed live and necessary: this project's actual script data
+# contains "testy", an LLM-invented tag in neither taxonomy) -- this dict
+# only covers the one named, deliberate mapping.
+EMOTION_VOICE_ALIASES = {"urgent": "tense"}
+
+_OUTPUT_ROOT = Path("/mnt/SteamSSD/ai-tts/output/narration")
+# The TTS server's own /output mount, one level up from _OUTPUT_ROOT --
+# _generate_units_batched needs the bare mount root since it also serves
+# the dry-run's "_dry_run/..." prefix, a sibling of "narration/...", not a
+# child of it.
+_OUTPUT_MOUNT_ROOT = _OUTPUT_ROOT.parent
+
+# Hard cap on items per batch. This is a ceiling, not the real budget --
+# BATCH_CHAR_BUDGET below is what actually decides batch composition,
+# because cost tracks text length, not item count. 12 short chunks fit
+# comfortably; 12 long ones do not.
+BATCH_SIZE = 12
+
+# Below this many chapters with pending work, the batch runner uses the plain
+# chapter-by-chapter loop. Pooling only pays when pending work is sparse and
+# scattered across voices; on a first render each chapter fills its own
+# batches already, and pooling would add a staging copy per clip for nothing.
+POOLED_MIN_CHAPTERS = 3
+
+# The real batching budget, in "padded characters": count * longest item
+# in the batch (batched generation pads every sequence to the longest, so
+# that product -- not the sum of the texts -- is what the card pays for).
+#
+# Measured on a fresh container against this chapter's own longest real
+# chunks (299 chars each -- the chapter's max), one call per row, peak
+# sampled during generation (scratchpad/calibrate.py; full write-up in
+# TTS_SETUP.md "Batched narration OOM on a 16GB card"):
+#
+#   items   count*maxlen   peak MiB
+#       4          1,196      6,642
+#       6          1,794      8,010
+#       8          2,392      9,200
+#      10          2,990     10,534
+#      12          3,588     12,030   <- flat BATCH_SIZE=12 landed here
+#      14          4,186     12,500
+#
+# Near-linear in count*maxlen: MiB ~= 3,951 + 2.25 * (count * maxlen).
+# Production OOMed reporting 12.98 GiB in use, which is exactly where the
+# 12-item row sits once the desktop and other services take their ~2.2GB
+# of the 16GB card -- the flat item count was the whole bug.
+#
+# 2,400 puts the worst case (a full batch of 299-char chunks) at ~9.4GB,
+# clear of the ~13GB zone where failures start, while still allowing a
+# full 12 items whenever the text is typical (this chapter's median chunk
+# is 114 chars: 12 * 114 = 1,368, comfortably inside).
+#
+# All measurements above are FLAT across repeated calls -- nothing
+# accumulates, and /v1/unload correctly returns the card to ~312 MiB. An
+# earlier theory recorded here (an unbounded _clone_prompts cache driving
+# unbounded growth) was measured and disproved: eight distinct voices cost
+# +46 MiB total, ~6 MiB each.
+BATCH_CHAR_BUDGET = 2400
+
+# Backstop only, not the primary mechanism (that's the budget above). A
+# proactive unload can't create room for a batch that legitimately needs
+# more than exists, but it does keep the allocator's retained high-water
+# mark from stacking on top of an already-large batch.
+#
+# Was 10240, chosen back when flat batch=12 peaked at 12,030 MiB and an
+# early warning well below that was worth having. Length budgeting made
+# that stale: budgeted batches settle at 10.3-11.3 GiB (measured live --
+# 10300, 10812, 11150, 11348), i.e. permanently just above the old line,
+# so the check fired after *every* batch and each unload cost a full model
+# reload (~5-6s against 14-19s of actual work).
+#
+# Deliberately set above the ~12.98 GiB where OOMs were actually observed,
+# so this is now a genuine last resort rather than a per-batch tax. That
+# does mean it will rarely fire before an OOM does -- accepted, because
+# the real protection is BATCH_CHAR_BUDGET keeping a batch affordable in
+# the first place, with _synthesize_batch_with_backoff's split-and-retry
+# (which unloads unconditionally on a single-item OOM) as the recovery
+# path when something still slips through.
+VRAM_UNLOAD_THRESHOLD_MIB = 14336
+
+
+class ChapterNotReadyError(RuntimeError):
+    """Raised when a chapter's script doesn't exist yet, or is still on the
+    pre-`emotion`-field schema (needs a scene-chunking re-run) -- neither
+    is something this stage can fix on its own."""
+
+
+def _script_path(vault_path: Path, book_name: str, label: str) -> Path:
+    return vault_path / book_name / "script" / f"Chapter {label}.json"
+
+
+def _narration_dir(vault_path: Path, book_name: str) -> Path:
+    return vault_path / book_name / "narration"
+
+
+def _manifest_path(vault_path: Path, book_name: str, label: str) -> Path:
+    return _narration_dir(vault_path, book_name) / f"Chapter {label}.manifest.json"
+
+
+def _chapter_wav_path(vault_path: Path, book_name: str, label: str) -> Path:
+    return _narration_dir(vault_path, book_name) / f"Chapter {label}.wav"
+
+
+def _local_output_dir(book_name: str, label: str) -> Path:
+    return _OUTPUT_ROOT / book_name / label
+
+
+def resolve_chapter_audio_path(vault_path: Path, book_name: str, label: str) -> Path | None:
+    """Resolve a safe, existing path to one chapter's finished narration
+    wav, or None if it doesn't exist or the resolved path escapes the
+    narration directory -- `label` is a user-controlled query param on the
+    serving endpoint, same path-traversal guard convention as
+    voice_generation.resolve_neutral_clip_path/voice_samples.resolve_sample_path.
+    """
+    root = _narration_dir(vault_path, book_name).resolve()
+    candidate = (root / f"Chapter {label}.wav").resolve()
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        return None
+    return candidate
+
+
+def _hash_chunk(text: str, voice_name: str, seed, temperature: float) -> str:
+    payload = f"{text}|{voice_name}|{seed}|{temperature}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _qwen_tts_vram_mib() -> float | None:
+    """Live VRAM (MiB) attributed specifically to the qwen3-tts container's
+    own process, isolated from seed-vc/host apps sharing the same GPU --
+    same technique (nvidia-smi --query-compute-apps, cross-referenced
+    against the process's own cmdline for the ":8090" port it binds) used
+    manually earlier this session to separate qwen3-tts's real footprint
+    from everything else on the card. Returns None if the container isn't
+    reachable via nvidia-smi right now (e.g. currently unloaded/idle) --
+    "unknown," not "zero," so a caller doesn't mistake a query failure for
+    an empty GPU.
+    """
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    for line in out.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != 2:
+            continue
+        pid, mib = parts
+        try:
+            # /proc/[pid]/cmdline separates argv entries with NUL bytes, not
+            # spaces -- "--port" and "8090" are two separate null-terminated
+            # strings on disk, so "--port 8090" (with a literal space) never
+            # matched here, silently. Confirmed live: this made the whole
+            # function return None on every call, which meant the VRAM-
+            # threshold proactive-unload check below never fired at all.
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").replace("\x00", " ")
+        except OSError:
+            continue
+        if ":8090" in cmdline or "--port 8090" in cmdline:
+            try:
+                return float(mib)
+            except ValueError:
+                return None
+    return None
+
+
+def _is_oom_error(message: str) -> bool:
+    return "Out of GPU memory" in message or "CUDA out of memory" in message
+
+
+# Calibrated against every already-generated clip in this book -- 3,130 of
+# them, real durations measured with ffprobe against their own source text
+# (scratchpad/calibrate_ratio.py, fit_affine.py, margin.py).
+#
+# Duration is AFFINE in text length, not proportional: there's a fixed
+# overhead per clip (leading/trailing silence, a beat before delivery) that
+# dominates short lines. Measured seconds-per-character across real clips:
+#
+#   p50   0.0597 s/char        'Ah!'        3 chars ->  1.4s  (0.48 s/char)
+#   p90   0.0799 s/char        'Why?'       4 chars ->  1.1s
+#   p99   0.1758 s/char        'Ummmm….'    7 chars ->  2.6s
+#   max   0.4795 s/char
+#
+# A per-character *ratio* test cannot work here, and the first version of
+# this code got that wrong: the one confirmed runaway sits at 0.1385
+# s/char, which is BELOW the p99 of perfectly good clips. Every ratio
+# threshold that catches it also condemns 73+ real ones -- short
+# exclamations, and LitRPG stat blocks like "(0/100)" repeated six times,
+# which legitimately take ~26s for 259 characters because each one is read
+# aloud as "zero out of one hundred".
+#
+# The affine cap below clears ALL 3,130 known-good clips (none reaches even
+# 0.90x of it) while still bounding a non-terminating generation.
+#
+# BASE RAISED 4.0 -> 6.0 after re-measuring on the full corpus (8,292 clips,
+# both books, joined to their source text from the retained per-chunk wavs).
+# Still zero false positives at 4.0 -- but the margin was not evenly spread,
+# and it was thinnest exactly where a false positive is unrecoverable:
+#
+#     chars     worst observed duration / cap
+#               base 4.0   base 6.0
+#      1-9         0.60      0.42
+#     10-19        0.83      0.62
+#     20-39        0.88      0.67   <- 'Did you say something?' 22ch/5.67s = 0.883
+#     40-79        0.80      0.68
+#    160-299       0.83      0.78
+#
+# A 22-char line sitting at 0.883 is 0.017 away from being called a runaway,
+# and _repair_runaway_unit gives up on anything under two sentences -- which
+# a 22-char line always is. So the cheapest failure mode in the whole system
+# was: one slightly-slow short line, flagged, unrepairable, marked failed.
+# The fixed 4.0s overhead was simply too tight once per-char cost stops
+# mattering, which is the same "duration is affine" fact this block opens
+# with, applied to its own constant.
+#
+# Detection is unaffected: a runaway never terminates on its own, so it runs
+# into whatever cap exists. The only cost is generation budget on lines that
+# were going to fail anyway -- a 20-char line's ceiling moves 74 -> 98 audio
+# tokens, about two seconds.
+# Lower edge of the model's working window, enforced at chunking time by
+# letting a stub absorb across an emotion boundary (never a speaker one) --
+# see text_chunking.chunk_script_lines. 0 = off.
+#
+# Measured effect at 50 on the live book: 17,378 -> 16,295 chunks (6.2%
+# fewer synthesis calls), and chunks under 50 chars 4,664 (26.8%) -> 3,362
+# (20.6%). Now the project default, on a 3-1 forced-choice listening verdict
+# over four merge sites; the one site that lost was an artifact of the first
+# implementation merging in-loop and leaving a stub behind, which the
+# _absorb_stubs post-pass cannot do by construction.
+#
+# What flipping this actually costs, stated precisely because the obvious
+# guess is wrong: it does NOT invalidate a rendered chapter's manifest.
+# _script_content_hash is computed over the script LINES, which chunking
+# never touches, so chapter_status's fast path still matches and every
+# already-rendered chapter keeps reporting "done". The cost lands only if
+# such a chapter is REGENERATED -- reuse is gated per chunk on
+# _hash_chunk(text, ...), and moved boundaries change the text, so nearly
+# the whole chapter re-synthesizes instead of reusing.
+#
+# So: book 2 adopts the window for free, and re-rendering an already-
+# validated book-1 chapter under it is a deliberate choice, not an accident.
+# Set to 0 for a run that must reproduce book 1's existing boundaries:
+#
+#     AUDIOBOOK_MIN_CHUNK_CHARS=0 uvicorn ...
+MIN_CHUNK_CHARS = int(os.environ.get("AUDIOBOOK_MIN_CHUNK_CHARS", "50"))
+
+_CAP_BASE_SECONDS = 6.0
+_CAP_SECONDS_PER_CHAR = 0.11
+_AUDIO_TOKENS_PER_SECOND = 12
+# Only a clip that ran all the way INTO its cap is a runaway: that means
+# generation never reached a stop condition on its own. Real clips top out
+# below 0.90x (measured: zero of 3,130 at or above it); the confirmed
+# runaway lands at 0.96x. Clean separation, margin on both sides.
+_RUNAWAY_CAP_FRACTION = 0.90
+
+
+def _cap_seconds(text: str) -> float:
+    return _CAP_BASE_SECONDS + _CAP_SECONDS_PER_CHAR * len(text)
+
+
+def _token_cap(text: str) -> int:
+    """A hard ceiling on generated audio tokens for one line.
+
+    Without this a line can generate forever. Confirmed live and
+    deterministically (chapter 8.02-9.01, chunk 157): a specific 259-char
+    line never terminates -- identical failure on four different seeds, so
+    it is not a sampling accident that a retry can dodge -- and because
+    generation is batched, that one line keeps its entire batch running,
+    climbing VRAM until the card OOMs and taking every innocent line in
+    the batch down with it. That single line is what produced the "27
+    chunks failed" runs, the 527-second batches, and the memory climb that
+    looked convincingly like a leak.
+    """
+    return int(_cap_seconds(text) * _AUDIO_TOKENS_PER_SECOND)
+
+
+def _is_runaway(text: str, duration: float) -> bool:
+    """Whether a returned clip is a runaway rather than real speech.
+
+    The test is "did it run into its cap", not "is it longer than a model
+    predicts". That distinction is the whole point: a stat block reads
+    slowly but still *finishes on its own*, while a runaway only stops
+    because the cap stopped it. Measured over 3,130 real clips, no
+    legitimate one gets within 0.90x of its cap and the confirmed runaway
+    sits at 0.96x.
+
+    Validated against every clip in this book -- the earlier
+    expected-duration heuristic this replaced flagged four good clips
+    ('Ah, ah!', 'Did you say something?', a slow narration line, and a
+    "(0/100)"-heavy stat block), and three of those are single sentences
+    that _repair_runaway_unit cannot split, so they would have been marked
+    failed rather than kept.
+    """
+    if duration is None:
+        return False
+    return duration >= _cap_seconds(text) * _RUNAWAY_CAP_FRACTION
+
+
+def _is_timeout_error(message: str) -> bool:
+    # Same remedy as an OOM: confirmed live, a request that runs long
+    # enough to blow through tts.TIMEOUT's 900s read timeout is a symptom
+    # of VRAM pressure slowing generation down, not a dead server (the
+    # container's own /health kept responding the whole time). tts._post
+    # gives this its own "timed out waiting for" message specifically so
+    # it's distinguishable here from a genuinely unreachable container.
+    return "timed out waiting for the TTS server" in message
+
+
+# One model unload per chapter, at most. An unload drops the clone-prompt
+# cache for EVERY voice, so the rest of the chapter pays the rebuild cost --
+# a chapter with several runaways would otherwise thrash the model and slow
+# every remaining chunk. Keyed by chapter so the budget resets naturally.
+_UNLOAD_BUDGET = {"used": False}
+
+
+def _reset_unload_budget() -> None:
+    """Called once per chapter by generate_chapter_narration. Resetting here
+    rather than keying off the unit is deliberate: units carry no chapter
+    label, so a key taken from them would be None for every chapter and the
+    budget would silently become one unload per RUN instead of per chapter."""
+    _UNLOAD_BUDGET["used"] = False
+
+
+def _claim_unload_budget() -> bool:
+    if _UNLOAD_BUDGET["used"]:
+        return False
+    _UNLOAD_BUDGET["used"] = True
+    return True
+
+
+def _repair_runaway_unit(
+    unit: dict, voice_name: str, seed, temperature: float, local_dir: Path,
+    output_path_base: str, progress_callback=None,
+) -> bool:
+    """Re-synthesize one runaway line sentence by sentence, then join the
+    pieces into the single clip that line was supposed to produce.
+
+    Splitting is the remedy because the failure is a property of the whole
+    string, not of any word in it: chapter 8.02-9.01's chunk 157 runs away
+    every time as one 259-char line, while its two sentences generate
+    perfectly on their own (8.304s + 6.793s = 15.1s, right where a 259-char
+    line should land). Retrying the WHOLE line on a different seed was
+    measured and ruled out -- four seeds returned byte-identical 35.872s
+    runaways.
+
+    A SINGLE-SENTENCE line used to return False here without attempting
+    anything at all, because the function was framed as "split and rejoin"
+    and a one-sentence line cannot be split. That skipped the per-sentence
+    seed retry below, which is the one remedy that has actually been observed
+    to work. Measured cost of not trying: book 2's first full render left 3
+    of 8,657 chunks failed, and all three were single sentences -- 'Hi Cai,
+    Ame.' (12 chars), 'A bit of both.' (14), and one 86-char narrator line.
+    Each is a line simply missing from an otherwise finished chapter.
+
+    Trying alternate seeds on a one-sentence line remains UNPROVEN, and the
+    whole-line measurement above points against it -- for a single-sentence
+    line "the whole line" and "the sentence" are the same string. It is
+    attempted anyway because it costs at most three extra calls on a line
+    that has already failed, and the alternative is a guaranteed hole in the
+    audio.
+
+    What the retry of those three chunks actually showed is more useful than
+    the seed question: all three generated CLEANLY on a plain re-run --
+    1.76s, 6.47s and 6.55s against caps of 7.32s, 7.54s and 15.46s -- with no
+    repair needed. So a runaway on a short line is NOT a property of the
+    string, unlike the deterministic chunk-157 case this function was built
+    for. Practical consequence: a plain regenerate is the first thing to try
+    on a failed short line, and it costs one call. (One of the three, 'A bit
+    of both.' at 6.47s, landed within 5% of the 6.79s runaway threshold -- so
+    the margin can be thin, and a re-run is not guaranteed to clear it.)
+
+    WHY the re-run differed is not established, but the evidence points at
+    qwen3-tts's PER-VOICE CLONE-PROMPT CACHE rather than at sampling. With
+    ~1,450 registered voices that cache is evicted and rebuilt constantly,
+    and a bad rebuild would give exactly this shape: rare, voice-scoped, and
+    cleared by an unload.
+
+    Measured on book 2's 8,638 chunks, which is the useful part:
+
+      * "preceded by a different voice" is NOT evidence -- 85.7% of all
+        chunks are, so 3 of 3 failures on a voice switch has p=0.63. Noted
+        because it looks compelling and isn't.
+      * "first use of that voice in the chapter" IS -- only 17.3% of chunks
+        qualify, yet 2 of the 3 failures did (p=0.079). A first use is a
+        guaranteed cache miss, hence a rebuild.
+
+    Not established at n=3. Simple accumulation is separately unsupported:
+    the failures sat at chapters 7, 15 and 30 of 30, so the gaps GREW rather
+    than tightening. If short-line runaways recur, record whether each was a
+    first-use of its voice -- that grows n on the one signal that discriminates.
+
+    Convenient consequence: attempt 0 of the seed loop below IS a plain
+    re-run on the original seed, which is empirically what cleared all three.
+    The alternate seeds are only fallbacks after that.
+
+    Returns True if the line was recovered, False to leave it failed.
+    """
+    sentences = [s for s in text_chunking.split_into_sentences(unit["text"]) if s.strip()]
+    if not sentences:
+        return False
+
+    # Ladder: plain retry -> unload + retry -> split. Cheapest first, which is
+    # also the order that produces evidence: a runaway cleared by a plain
+    # retry says the clone-prompt cache was NOT implicated, one cleared only
+    # after an unload says it probably was. See this function's docstring for
+    # why that question is still open at n=3.
+    for stage in ("retry", "unload"):
+        if stage == "unload":
+            if not _claim_unload_budget():
+                continue
+            if progress_callback:
+                progress_callback({"message": f"chunk {unit['index']}: still running away -- unloading the TTS model to drop its "
+                                              f"per-voice clone-prompt cache, then retrying once..."})
+            try:
+                tts.unload()
+            except tts.TTSError:
+                continue
+        elif progress_callback:
+            progress_callback({"message": f"chunk {unit['index']}: runaway -- retrying the line as-is before splitting..."})
+        try:
+            result = tts.synthesize(
+                text=[unit["text"]], voice=voice_name, output_path=f"{output_path_base}_plain{unit['index']:04d}",
+                seed=seed, temperature=temperature, max_new_tokens=_token_cap(unit["text"]),
+            )
+        except tts.TTSError:
+            break
+        clips = result.get("clips", [])
+        piece = local_dir / f"{Path(output_path_base).name}_plain{unit['index']:04d}.wav"
+        if clips and not _is_runaway(unit["text"], clips[0].get("duration")):
+            piece.replace(local_dir / f"{unit['index']:04d}.wav")
+            if progress_callback:
+                progress_callback({"message": f"chunk {unit['index']}: recovered by a {'plain retry' if stage == 'retry' else 'retry after unloading'}."})
+            return True
+        piece.unlink(missing_ok=True)
+
+    if progress_callback:
+        how = (f"retrying as {len(sentences)} separate sentences" if len(sentences) > 1
+               else "single sentence -- retrying on alternate seeds")
+        progress_callback({"message": f"chunk {unit['index']}: runaway generation -- {how}..."})
+
+    # One call PER SENTENCE, deliberately not one batched call containing
+    # them all. Measured: the two sentences of chunk 157 generate cleanly
+    # as separate calls (8.304s and 6.793s) but ran away again when sent
+    # together in a single batched call -- whatever the trigger is, it is a
+    # property of what shares one call, so the repair has to actually
+    # separate them rather than just re-splitting the string.
+    # Every piece file this function creates, tracked so a failure part-way
+    # through cleans up after itself instead of leaving orphans in the raw
+    # directory (found live: an earlier version left its pieces behind on
+    # every unsuccessful repair, since cleanup only ran on the success path).
+    written = []
+
+    def _cleanup():
+        for p in written:
+            p.unlink(missing_ok=True)
+
+    pieces = []
+    for i, sentence in enumerate(sentences):
+        # Seed retry is worth trying HERE even though it was measured
+        # useless on the whole line (four seeds, byte-identical 35.872s
+        # runaways): at sentence level it demonstrably works -- chunk 157's
+        # first sentence runs away on the Narrator's own seed but generates
+        # cleanly in 8.304s on a different one. Varying the seed changes
+        # sampling only; the voice identity comes from the reference clip,
+        # so a line recovered on seed+1 still sounds like the character.
+        recovered = None
+        for attempt, attempt_seed in enumerate([seed, seed + 1, seed + 2, seed + 3]):
+            piece_path = f"{output_path_base}_fix{unit['index']:04d}_{i:03d}"
+            try:
+                result = tts.synthesize(
+                    text=[sentence], voice=voice_name, output_path=piece_path,
+                    seed=attempt_seed, temperature=temperature, max_new_tokens=_token_cap(sentence),
+                )
+            except tts.TTSError:
+                _cleanup()
+                return False
+            written.append(local_dir / f"{Path(piece_path).name}.wav")
+            clips = result.get("clips", [])
+            if not clips:
+                _cleanup()
+                return False
+            if not _is_runaway(sentence, clips[0].get("duration")):
+                recovered = local_dir / f"{Path(piece_path).name}.wav"
+                break
+            if progress_callback and attempt == 0:
+                progress_callback({"message": f"chunk {unit['index']}: sentence {i + 1}/{len(sentences)} ran away on its own seed -- trying alternate seeds..."})
+        if recovered is None:
+            if progress_callback:
+                progress_callback({"message": f"chunk {unit['index']}: sentence {i + 1}/{len(sentences)} ran away on every seed tried -- leaving the chunk failed."})
+            _cleanup()
+            return False
+        pieces.append(recovered)
+
+    if not all(p.is_file() for p in pieces):
+        _cleanup()
+        return False
+
+    dst = local_dir / f"{unit['index']:04d}.wav"
+    concat_list = local_dir / f"_concat_{unit['index']:04d}.txt"
+    try:
+        concat_list.write_text("".join(f"file '{p.name}'\n" for p in pieces), encoding="utf-8")
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(dst)],
+            check=True, capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    finally:
+        concat_list.unlink(missing_ok=True)
+        _cleanup()
+    return True
+
+
+def _synthesize_batch_with_backoff(
+    batch: list, voice_name: str, seed, temperature: float, local_dir: Path, output_path_base: str,
+    max_retries: int = 3, progress_callback=None,
+) -> list:
+    """One batched /v1/voice_clone call for `batch`; on a CUDA-OOM error,
+    or a client-side read timeout (confirmed live: under VRAM pressure a
+    call can run long enough to blow past tts.TIMEOUT's 900s read timeout
+    while the container is still up and healthy -- the same underlying
+    symptom as OOM, just caught earlier), split the batch in half and
+    retry each half recursively (down to single items) instead of failing
+    the whole thing -- see _generate_units_batched's docstring for why
+    this exists (batch_size alone can't guarantee safety, since VRAM cost
+    depends on a batch's combined text length, not just item count). Any
+    other TTSError gets the normal bounded retry at the SAME size first
+    (matching tts.synthesize_with_retry's own convention) before giving up
+    on that batch.
+
+    Calls tts.synthesize() directly, not synthesize_with_retry() -- this
+    function needs to see the real exception to distinguish OOM from any
+    other failure, which synthesize_with_retry's own internal handling
+    doesn't expose (it swallows the specific message and returns None).
+
+    Returns [{"index", "hash", "status", "error"}, ...] for every unit in
+    `batch`, via whatever split it actually took to get each one resolved.
+    """
+    if not batch:
+        return []
+
+    # Checked here, not just once per top-level batch in _generate_units_
+    # batched's outer loop -- found live: a single batch stuck retrying/
+    # splitting internally (the exact scenario this function exists for)
+    # can climb several GB while the outer loop's own check never gets
+    # another chance to run, since it doesn't see this function's
+    # recursion at all. Checking on every attempt/recursive call instead
+    # catches VRAM growth that happens DURING a stuck batch, not just
+    # between batches.
+    current_vram = _qwen_tts_vram_mib()
+    if current_vram is not None and current_vram >= VRAM_UNLOAD_THRESHOLD_MIB:
+        if progress_callback:
+            progress_callback({"message": f"VRAM at {current_vram:.0f}MiB -- proactively unloading to clear the accumulated voice-prompt cache..."})
+        tts.unload()
+
+    for attempt in range(max_retries):
+        try:
+            result = tts.synthesize(
+                text=[u["text"] for u in batch], voice=voice_name,
+                output_path=output_path_base, seed=seed, temperature=temperature,
+                # One cap for the whole call (the server takes a single
+                # value per request), so it has to fit the longest line in
+                # the batch -- a shorter line's own runaway is still caught
+                # by the per-clip _is_runaway check below, which compares
+                # against that line's own expected duration.
+                max_new_tokens=max(_token_cap(u["text"]) for u in batch),
+            )
+            clips = result.get("clips", [])
+            base_name = Path(output_path_base).name
+            entries = []
+            for i, u in enumerate(batch):
+                chunk_hash = _hash_chunk(u["text"], u["voice_name"], u["seed"], u["temperature"])
+                if i >= len(clips):
+                    entries.append({"index": u["index"], "hash": chunk_hash, "status": "failed", "error": "response returned fewer clips than requested"})
+                    continue
+                src_name = f"{base_name}.wav" if len(batch) == 1 else f"{base_name}_{i:04d}.wav"
+                src = local_dir / src_name
+                dst = local_dir / f"{u['index']:04d}.wav"
+                try:
+                    src.rename(dst)
+                except OSError as e:
+                    entries.append({"index": u["index"], "hash": chunk_hash, "status": "failed", "error": f"clip generated but rename failed: {e}"})
+                    continue
+                # A runaway comes back as a perfectly valid wav of the wrong
+                # content (looping speech until the token cap), so nothing
+                # upstream would notice it -- without this check it lands in
+                # the chapter as "done" and only turns up by listening.
+                if _is_runaway(u["text"], clips[i].get("duration")):
+                    dst.unlink(missing_ok=True)
+                    if _repair_runaway_unit(u, voice_name, seed, temperature, local_dir, output_path_base, progress_callback):
+                        entries.append({"index": u["index"], "hash": chunk_hash, "status": "done", "error": None})
+                    else:
+                        # Batch position is recorded because it is the only
+                        # discriminating signal we have on WHY short lines run
+                        # away, and n is currently 3. Of book 2's three
+                        # failures, two were item 1 of their voice's batch --
+                        # the moment qwen3-tts builds the clone prompt --
+                        # against a 21% base rate. Suggestive, not established;
+                        # logging it here grows the sample for free instead of
+                        # requiring the analysis to be redone from mtimes.
+                        entries.append({
+                            "index": u["index"], "hash": chunk_hash, "status": "failed",
+                            "error": (f"runaway generation ({clips[i].get('duration')}s for {len(u['text'])} chars) "
+                                      f"and could not be recovered [batch item {i + 1}/{len(batch)}, "
+                                      f"voice {voice_name.split('/')[-2]}/{voice_name.split('/')[-1]}]"),
+                        })
+                    continue
+                entries.append({"index": u["index"], "hash": chunk_hash, "status": "done", "error": None})
+            return entries
+        except tts.TTSError as e:
+            message = str(e)
+            if _is_oom_error(message) or _is_timeout_error(message):
+                if len(batch) == 1:
+                    # Confirmed live: a single item can still OOM even right
+                    # after the top-of-function VRAM check passed, because
+                    # the _clone_prompts cache can grow past the threshold
+                    # DURING this very call. Unconditionally unload (real,
+                    # measured evidence just proved the card is over the
+                    # edge -- no need to re-check the threshold) and retry,
+                    # instead of failing on the very first attempt without
+                    # ever using the rest of this loop's max_retries budget.
+                    if attempt < max_retries - 1:
+                        if progress_callback:
+                            progress_callback({"message": f"single item still hit the VRAM limit -- unloading model and retrying (attempt {attempt + 2}/{max_retries})..."})
+                        tts.unload()
+                        continue
+                    chunk_hash = _hash_chunk(batch[0]["text"], batch[0]["voice_name"], batch[0]["seed"], batch[0]["temperature"])
+                    reason = "out of GPU memory" if _is_oom_error(message) else "timed out"
+                    return [{"index": batch[0]["index"], "hash": chunk_hash, "status": "failed", "error": f"{reason} even alone, after {max_retries} attempts: {message}"}]
+                if progress_callback:
+                    progress_callback({"message": f"batch of {len(batch)} hit the VRAM limit -- splitting into smaller batches and retrying..."})
+                mid = len(batch) // 2
+                left = _synthesize_batch_with_backoff(batch[:mid], voice_name, seed, temperature, local_dir, f"{output_path_base}a", max_retries, progress_callback)
+                right = _synthesize_batch_with_backoff(batch[mid:], voice_name, seed, temperature, local_dir, f"{output_path_base}b", max_retries, progress_callback)
+                return left + right
+            if "not downloaded" in message or "Cannot reach" in message or "not registered" in message:
+                raise
+            if progress_callback:
+                progress_callback({"message": f"batch: TTS error on attempt {attempt + 1}/{max_retries}: {message}"})
+
+    return [
+        {
+            "index": u["index"], "hash": _hash_chunk(u["text"], u["voice_name"], u["seed"], u["temperature"]),
+            "status": "failed", "error": "every retry attempt failed (transient error)",
+        }
+        for u in batch
+    ]
+
+
+def _plan_batches(group_units: list, max_items: int, char_budget: int) -> list:
+    """Split one voice group into batches costed by *padded* character
+    length rather than item count.
+
+    Item count alone is the wrong budget, measured directly (see
+    TTS_SETUP.md "Batched narration OOM on a 16GB card"): at a flat
+    batch_size=12 the same chapter cost 10.5GB on short lines and 11.3GB+
+    on long ones, and real production reached 12.98GB before OOMing -- the
+    card can afford twelve short chunks but not twelve long ones, and no
+    single flat number is right for both.
+
+    Batched generation pads every sequence in a call to the longest one,
+    so a batch's real cost tracks `count * longest_item`, not the sum of
+    its texts -- one 300-char chunk batched with eleven 20-char ones costs
+    about the same as twelve 300-char chunks, while doing far less useful
+    work. Sorting by length before packing keeps similar lengths together,
+    which cuts that padding waste and makes the cost estimate honest.
+
+    Ordering is free to change here: every unit carries its own `index`,
+    and both the manifest and final assembly read by index rather than by
+    generation order (see _generate_units_batched's docstring).
+    """
+    batches = []
+    current, current_max = [], 0
+    for unit in sorted(group_units, key=lambda u: len(u["text"])):
+        length = len(unit["text"])
+        prospective_max = max(current_max, length)
+        # A batch always accepts its first item, however long: a single
+        # chunk over budget on its own still has to be attempted (the OOM
+        # backoff handles it from there), and refusing it would drop it.
+        if current and (len(current) + 1 > max_items or (len(current) + 1) * prospective_max > char_budget):
+            batches.append(current)
+            current, current_max = [unit], length
+        else:
+            current.append(unit)
+            current_max = prospective_max
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _generate_units_batched(
+    units: list, output_dir_prefix: str, batch_size: int, progress_callback=None, cancel_event=None, on_batch_done=None,
+    char_budget: int = None,
+) -> list:
+    """Generate a list of resolve_chapter_units() units via batched /v1/
+    voice_clone calls -- groups by (voice_name, seed, temperature) (a batch
+    call takes exactly one voice, see tts.synthesize_with_retry's
+    docstring), splits each group into chunks of `batch_size`, one API call
+    per chunk. Narrative order doesn't matter here: every unit carries its
+    own `index`, and final assembly reads by index, not generation order.
+
+    `output_dir_prefix` is relative to the TTS server's own /output mount
+    (ai-tts/output/ on the host) -- a caller passes the real
+    "narration/<book>/<label>/raw" prefix for production use, or a
+    "_dry_run/..." prefix to keep test output away from real chapter data
+    entirely (see dry_run_batch_narration). The SAME directory is also
+    reachable locally at _OUTPUT_MOUNT_ROOT/output_dir_prefix (bind-mounted
+    -- see module docstring's OUTPUT_ROOT), which is what makes the local
+    rename below possible without any container-side call.
+
+    Each batch response lands its clips under the server's own batch-
+    suffix naming convention (_resolve_output_path in qwen3-tts's app.py:
+    "{base}_{i:04d}.wav" per item when count>1, or bare "{base}.wav" for a
+    lone tail item where count==1) -- renamed here, locally, to
+    "{unit_index:04d}.wav" in the same directory, so every downstream
+    consumer (chapter assembly, resumability's next run) finds each chunk
+    at the same indexed path it always has, regardless of which batch
+    produced it.
+
+    A batch that hits a CUDA-OOM error specifically gets split in half and
+    retried recursively (down to single items if needed) instead of just
+    failing outright -- found live: batch_size=12 isn't uniformly safe,
+    since a batch's actual VRAM cost depends on its texts' combined length,
+    not just item count. A real end-to-end test on a real chapter (298
+    chunks) hit real "CUDA out of memory... 13.36 GiB in use" errors on
+    ~27% of chunks at a flat batch_size=12 -- the earlier isolated dry run
+    happened not to include any long-enough combination to trigger it,
+    which is exactly why this needed a real production-scale test to find,
+    not just a synthetic one. A non-OOM failure still gets the normal
+    bounded retry at the SAME batch size (matching tts.synthesize_with_
+    retry's existing convention) before giving up on that batch.
+
+    `on_batch_done(batch_results)`, when given, fires after each top-level
+    batch (not each split, not each unit) with that batch's own result
+    entries -- lets a caller persist a manifest incrementally at batch
+    granularity instead of holding everything until this function returns.
+
+    Returns [{"index", "hash", "status", "error"}, ...], one entry per
+    input unit, in `units`' original order -- same manifest-entry shape
+    generate_chapter_narration's own per-chunk loop already produces, so a
+    caller can merge these directly into its chunks_manifest list.
+    """
+    local_dir = _OUTPUT_MOUNT_ROOT / output_dir_prefix
+    groups = {}
+    for unit in units:
+        key = (unit["voice_name"], unit["seed"], unit["temperature"])
+        groups.setdefault(key, []).append(unit)
+
+    results_by_index = {}
+    batch_num = 0
+    total = len(units)
+    completed = 0
+    budget = BATCH_CHAR_BUDGET if char_budget is None else char_budget
+    for (voice_name, seed, temperature), group_units in groups.items():
+        for batch in _plan_batches(group_units, max_items=batch_size, char_budget=budget):
+            if cancel_event is not None and cancel_event.is_set():
+                if progress_callback:
+                    progress_callback({"message": "Batched generation cancelled -- not submitting further batches."})
+                return [results_by_index[u["index"]] for u in units if u["index"] in results_by_index]
+
+            # VRAM check lives inside _synthesize_batch_with_backoff now
+            # (runs on every attempt/recursive call, not just once here) --
+            # see that function's comment for why checking only at this
+            # outer level missed growth happening mid-batch.
+            batch_num += 1
+            batch_base = f"_batch_{batch_num:04d}"
+            started = time.monotonic()
+            batch_entries = _synthesize_batch_with_backoff(
+                batch, voice_name, seed, temperature, local_dir, f"{output_dir_prefix}/{batch_base}",
+                progress_callback=progress_callback,
+            )
+            elapsed = time.monotonic() - started
+            completed += len(batch)
+            batch_results = []
+            for entry in batch_entries:
+                results_by_index[entry["index"]] = entry
+                batch_results.append(entry)
+
+            if progress_callback:
+                progress_callback({
+                    "message": f"batch {batch_num}: {len(batch)} item(s), {elapsed:.1f}s, voice={voice_name}",
+                    "current": completed, "total": total,
+                })
+            if on_batch_done:
+                on_batch_done(batch_results)
+
+    return [results_by_index[u["index"]] for u in units]
+
+
+def dry_run_batch_narration(
+    vault_path: Path, book_name: str, label: str, characters: list, *, batch_size: int = 12, progress_callback=None,
+) -> dict:
+    """Measure real batched-generation throughput/VRAM against a chapter's
+    real chunks, without touching the chapter's real manifest/output at
+    all -- writes to a "_dry_run/<book>/<label>" prefix under the TTS
+    server's own /output mount instead of the real "narration/<book>/
+    <label>/raw" one _generate_units_batched would use for production.
+
+    Runs the SAME real units through both an unbatched pass (batch_size=1,
+    matching today's actual generate_chapter_narration behavior exactly)
+    and a batched pass, back to back, under identical real contention with
+    whatever else is using the TTS server at the time (it shares the same
+    server-side lock -- see engine.py's TTSEngine._lock) -- a real, not
+    idealized, apples-to-apples comparison.
+
+    Returns {"batch_size", "total_units", "unbatched_seconds",
+    "batched_seconds", "vram_before_mib", "vram_during_batched_mib",
+    "failed_unbatched", "failed_batched"}.
+    """
+    lines = _read_script(vault_path, book_name, label)
+    registered_voices = _registered_voices()
+    resolved = resolve_chapter_units(book_name, label, lines, characters, registered_voices)
+    units = resolved["units"]
+    for unit in units:
+        unit["temperature"] = TEMPERATURE_DEFAULT
+
+    if not units:
+        return {"batch_size": batch_size, "total_units": 0, "error": "No resolvable units in this chapter."}
+
+    prefix = f"_dry_run/{book_name}/{label}"
+    vram_before = _qwen_tts_vram_mib()
+
+    if progress_callback:
+        progress_callback({"message": f"Dry run: {len(units)} unit(s) -- unbatched pass (batch_size=1)..."})
+    started = time.monotonic()
+    unbatched_results = _generate_units_batched(units, f"{prefix}/unbatched", batch_size=1, progress_callback=progress_callback)
+    unbatched_seconds = time.monotonic() - started
+
+    if progress_callback:
+        progress_callback({"message": f"Dry run: {len(units)} unit(s) -- batched pass (batch_size={batch_size})..."})
+    started = time.monotonic()
+    batched_results = _generate_units_batched(units, f"{prefix}/batched", batch_size=batch_size, progress_callback=progress_callback)
+    vram_during_batched = _qwen_tts_vram_mib()
+    batched_seconds = time.monotonic() - started
+
+    return {
+        "batch_size": batch_size,
+        "total_units": len(units),
+        "unbatched_seconds": round(unbatched_seconds, 2),
+        "batched_seconds": round(batched_seconds, 2),
+        "vram_before_mib": vram_before,
+        "vram_during_batched_mib": vram_during_batched,
+        "failed_unbatched": [r["index"] for r in unbatched_results if r["status"] == "failed"],
+        "failed_batched": [r["index"] for r in batched_results if r["status"] == "failed"],
+    }
+
+
+def _script_content_hash(lines: list) -> str:
+    return hashlib.sha256(json.dumps(lines, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _read_script(vault_path: Path, book_name: str, label: str) -> list:
+    """Reads and validates one chapter's script JSON. Raises
+    ChapterNotReadyError (not FileNotFoundError/KeyError) for either "not
+    chunked yet" or "on the pre-emotion schema" -- most non-active-book
+    chapters in this vault are still on that older schema (no `emotion`
+    key at all), and this must be detected defensively rather than assumed
+    away, or generalizing to "every chapter in the book" would crash the
+    first time it hits one.
+    """
+    path = _script_path(vault_path, book_name, label)
+    if not path.is_file():
+        raise ChapterNotReadyError(f"Chapter {label} hasn't been scene-chunked yet.")
+    try:
+        lines = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        raise ChapterNotReadyError(f"Chapter {label}'s script is unreadable: {e}")
+    # Checks whether ANY line has `emotion`, not just lines[0] -- a bare
+    # chapter-title line ("Chapter Eleven", no dialogue) never gets an
+    # emotion tag by design (see text_chunking._line_sentence_emotions),
+    # and can legitimately be lines[0] of a real, fully current chapter.
+    # Checking lines[0] alone produced a false "needs_rechunk" on exactly
+    # that case, confirmed live on Chapter 10.02-11 (373/374 lines had
+    # emotion; only the title line at index 0 didn't) -- a chapter that was
+    # actually correct getting permanently misreported as stale.
+    if not lines or not any("emotion" in line for line in lines):
+        raise ChapterNotReadyError(
+            f"Chapter {label}'s script is on an older schema (no per-line emotion) -- re-run scene chunking for it."
+        )
+    # Accepted rewrite passes (script_enhancement.py) are stored as sparse
+    # patches and flattened HERE, deliberately, rather than at the call sites:
+    # every consumer -- status, generation, the chunk-hash gate, the doubling
+    # check -- must see the same lines. A status path reading pristine text
+    # while generation read the rewritten text would report a chapter as
+    # fully rendered while its manifest described something else.
+    patch = script_enhancement.read_patch(vault_path, book_name, "accepted", label)
+    if patch:
+        lines, _stale = script_enhancement.flatten(lines, patch)
+    return lines
+
+
+def resolve_chapter_units(book_name: str, label: str, lines: list, characters: list, registered_voices: set) -> dict:
+    """Turn one chapter's raw script lines into TTS-ready synthesis units.
+
+    Speaker resolution: "NARRATOR" -> character_modeling.NARRATOR_NAME (the
+    real, auto-seeded cast member -- not a separate hardcoded voice
+    constant like the original script used); everything else ->
+    speaker_matching.match_speaker's typo/case-tolerant alias resolution.
+
+    Chunks the FULL, unfiltered line list via text_chunking.chunk_script_
+    lines() first, THEN drops unmatched-speaker/blocked chunks -- dropping
+    before chunking would let two lines that weren't actually adjacent
+    merge into one chunk once the line between them vanished.
+
+    Per chunk, resolves the actual voice name (voice_paths.registry_name,
+    book_name/category/character/emotion -- see voice_paths.py) against
+    `registered_voices` (one tts.list_voices() call per run, not per
+    chunk): exact name if registered, else the EMOTION_VOICE_ALIASES-mapped
+    tag's voice if that's registered, else the neutral voice as a
+    last-resort fallback -- each fallback is reported via emotion_mapped/
+    note, never silent. A character with no neutral voice registered at
+    all (seed_vc step never run for them) or no voice_seed assigned
+    (neutral voice step never run) is reported as blocked, not attempted
+    with a missing voice/seed.
+
+    A character with voice_mode="archetype" (see server.py's classify-cast
+    endpoint) is redirected: the registry-name lookup uses their assigned
+    generic_cast archetype's name/seed (category=generic_voices) instead of
+    their own (category=main_characters), while `character` in the
+    returned unit stays the real character name for attribution/manifest
+    bookkeeping -- narration should read as that character speaking, even
+    though the voice underneath is shared. A raw script speaker label is
+    never allowed to resolve directly to an archetype name -- archetypes
+    aren't in char_by_name/the alias index at all, only reachable via an
+    already-resolved character's own fields.
+
+    Returns {"units": [{"index","text","character","voice_name","seed",
+    "temperature","emotion_mapped","note"}, ...],
+    "unmatched": {raw_speaker: line_count}, "blocked": {character: reason}}.
+    """
+    char_by_name = {c["name"]: c for c in characters}
+    index = build_alias_index(characters)
+    raw_speakers = {line["speaker"] for line in lines}
+    speaker_map = {}
+    unmatched = {}
+    for raw in raw_speakers:
+        if raw == "NARRATOR":
+            speaker_map[raw] = character_modeling.NARRATOR_NAME
+            continue
+        if raw.strip().lower() in FIRST_PERSON_ALIASES:
+            # Ambiguous first-person narrator tag (see speaker_matching.
+            # FIRST_PERSON_ALIASES -- no single named character can
+            # correctly stand in for a shifting first-person POV that
+            # changes scene to scene) -- routed to the Narrator as a
+            # pragmatic default, by explicit user decision, rather than
+            # silently dropped like every other genuinely-ambiguous alias.
+            speaker_map[raw] = character_modeling.NARRATOR_NAME
+            continue
+        canonical = match_speaker(raw, index)
+        if canonical is None:
+            unmatched[raw] = sum(1 for line in lines if line["speaker"] == raw)
+        else:
+            speaker_map[raw] = canonical
+
+    merged = text_chunking.chunk_script_lines(lines, min_chars=MIN_CHUNK_CHARS)
+
+    blocked = {}
+    units = []
+    for chunk_text, speaker, emotion in merged:
+        if speaker not in speaker_map:
+            continue  # unmatched -- already counted above
+        character_name = speaker_map[speaker]
+        character = char_by_name.get(character_name)
+        if character is None:
+            blocked[character_name] = "not found in characters.json"
+            continue
+
+        if character.get("voice_mode") == "archetype" and character.get("archetype"):
+            archetype_name = character["archetype"]
+            try:
+                archetype = generic_cast.get_archetype(archetype_name)
+            except KeyError:
+                blocked[character_name] = f"assigned archetype {archetype_name!r} is not a known archetype"
+                continue
+            category = voice_paths.GENERIC_VOICES
+            voice_identity_name = archetype_name
+            voice_seed = archetype["voice_seed"]
+            not_ready_note = f"assigned archetype {archetype_name!r} has no emotion pack registered yet -- generate the archetype pool first (Voice tab)"
+        else:
+            category = voice_paths.MAIN_CHARACTERS
+            voice_identity_name = character_name
+            voice_seed = character.get("voice_seed")
+            if voice_seed is None:
+                blocked[character_name] = "no voice_seed assigned yet -- generate this character's neutral voice first (Voice step)"
+                continue
+            not_ready_note = "no emotion pack registered yet -- run the seed_vc step for this character first"
+
+        neutral_voice = voice_paths.registry_name(book_name, category, voice_identity_name, "neutral")
+        if neutral_voice not in registered_voices:
+            blocked[character_name] = not_ready_note
+            continue
+
+        tag = emotion
+        voice_name = voice_paths.registry_name(book_name, category, voice_identity_name, tag)
+        emotion_mapped = False
+        note = None
+        if voice_name not in registered_voices and tag in EMOTION_VOICE_ALIASES:
+            tag = EMOTION_VOICE_ALIASES[tag]
+            voice_name = voice_paths.registry_name(book_name, category, voice_identity_name, tag)
+            emotion_mapped = True
+            note = f"emotion {emotion!r} mapped to {tag!r}"
+        if voice_name not in registered_voices:
+            note = f"emotion {emotion!r} has no registered voice -- fell back to neutral"
+            voice_name = neutral_voice
+            emotion_mapped = True
+
+        units.append({
+            "index": len(units), "text": chunk_text, "character": character_name,
+            "voice_name": voice_name, "seed": voice_seed,
+            "temperature": TEMPERATURE_DEFAULT, "emotion_mapped": emotion_mapped, "note": note,
+        })
+
+    return {"units": units, "unmatched": unmatched, "blocked": blocked}
+
+
+def _registered_voices() -> set:
+    """Every voice name the TTS server currently has registered.
+
+    Deliberately lets a connection failure propagate instead of returning
+    an empty set. An empty registry and an unreachable server are entirely
+    different situations, and collapsing them into "no voices" made a
+    stopped container report every character as "no emotion pack
+    registered yet -- run the seed_vc step for this character first"
+    (confirmed live, after the container was stopped for unrelated
+    debugging). That message points at hours of pointless regeneration for
+    what is actually `podman-compose up -d qwen3-tts` -- the worst kind of
+    wrong, because it's actionable and confident.
+    """
+    return {v["name"] for v in tts.list_voices()}
+
+
+def _accepted_path(vault_path: Path, book_name: str) -> Path:
+    return _narration_dir(vault_path, book_name) / ".accepted.json"
+
+
+def read_accepted(vault_path: Path, book_name: str) -> set:
+    """Chapters the user has explicitly accepted as finished despite not
+    being 100% -- see set_accepted."""
+    path = _accepted_path(vault_path, book_name)
+    if not path.is_file():
+        return set()
+    try:
+        return set(json.loads(path.read_text(encoding="utf-8")))
+    except (json.JSONDecodeError, OSError, TypeError):
+        return set()
+
+
+def set_accepted(vault_path: Path, book_name: str, label: str, accepted: bool) -> set:
+    """Mark a chapter as done-as-far-as-it-goes, so "Generate all" stops
+    retrying it.
+
+    Some chunks genuinely cannot be narrated and never will be: this book's
+    final chapter carries the author's back matter, five chunks of which are
+    bare URLs (amazon.co.uk/gp/product/..., facebook.com/groups/...). Read
+    aloud they are a minute of letter-by-letter noise, they hit the runaway
+    cap every time, and no retry or reseed changes that. Without a way to
+    say "this is finished", the chapter sits at 285/290 forever and every
+    whole-book run pays for those five failures again.
+
+    Deliberately a separate file rather than a manifest field: the manifest
+    is derived state, rewritten wholesale on every run, and a human decision
+    shouldn't be destroyed by a regeneration.
+    """
+    current = read_accepted(vault_path, book_name)
+    if accepted:
+        current.add(label)
+    else:
+        current.discard(label)
+    path = _accepted_path(vault_path, book_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(path, json.dumps(sorted(current), indent=2))
+    return current
+
+
+def chapter_status(vault_path: Path, book_name: str, label: str, characters: list,
+                   registered_voices: set = None) -> dict:
+    """Read-only per-chapter status. Never raises -- a chapter that isn't
+    chunked yet or is on the older pre-emotion schema is reported as such,
+    not an error.
+
+    `registered_voices` lets a caller doing many chapters fetch the TTS
+    registry once and pass it in; omitted, this fetches its own (the
+    single-chapter case). Whole-book status was 61 sequential HTTP calls to
+    the TTS server for one identical answer, which made the Recording booth
+    panel take ~12s to load alone and ~72s each when four clients asked at
+    once -- the calls serialize on the TTS container, so concurrent viewers
+    multiplied rather than shared the cost.
+    """
+    base = {"label": label, "total_chunks": 0, "done_chunks": 0, "failed_chunks": [],
+            "unmatched": {}, "blocked": {}, "has_audio": _chapter_wav_path(vault_path, book_name, label).is_file(),
+            "accepted": label in read_accepted(vault_path, book_name)}
+    try:
+        lines = _read_script(vault_path, book_name, label)
+    except ChapterNotReadyError as e:
+        status = "needs_rechunk" if "older schema" in str(e) else "not_chunked"
+        return {**base, "status": status}
+
+    manifest_path = _manifest_path(vault_path, book_name, label)
+    script_hash = _script_content_hash(lines)
+
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            manifest = None
+        # The shortcut is only trustworthy if the manifest actually covers
+        # every resolved unit -- a run that got cancelled partway through
+        # (or crashed) only ever writes entries for the chunks it reached,
+        # so a manifest shorter than total_units must NOT be reported as
+        # "done" just because every entry it does have is "done". Confirmed
+        # live: cancelling after chunk 3 of 180 left a 3-entry manifest that,
+        # without this check, read as a fully "done" 3-chunk chapter.
+        if manifest is not None and manifest.get("script_hash") == script_hash:
+            chunks = manifest.get("chunks", [])
+            total_units = manifest.get("total_units")
+            if total_units is not None and len(chunks) == total_units:
+                done = [c for c in chunks if c["status"] == "done"]
+                failed = [c for c in chunks if c["status"] == "failed"]
+                status = "done" if chunks and len(done) == len(chunks) else ("partial" if done else "pending")
+                return {**base, "status": status, "total_chunks": len(chunks), "done_chunks": len(done),
+                        "failed_chunks": [{"index": c["index"], "error": c.get("error")} for c in failed]}
+
+    # No manifest yet, the script changed since the last one, or the
+    # manifest doesn't cover every unit yet (an interrupted prior run) --
+    # resolve fresh to report an accurate total/blocked/unmatched summary.
+    #
+    # This function's contract is "never raises", so the unreachable-server
+    # case _registered_voices() now propagates has to be caught here -- but
+    # reported as itself, not folded into the blocked/unmatched summary
+    # where it would read as missing emotion packs (see _registered_voices).
+    try:
+        if registered_voices is None:
+            registered_voices = _registered_voices()
+    except tts.TTSError as e:
+        return {**base, "status": "tts_unreachable", "error": str(e)}
+    resolved = resolve_chapter_units(book_name, label, lines, characters, registered_voices)
+    total = len(resolved["units"])
+    done_chunks, failed_chunks = 0, []
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            prior = {c["index"]: c for c in manifest.get("chunks", [])}
+            # Counted PER CHUNK, exactly as generate_chapter_narration decides
+            # reuse -- deliberately not gated on the whole-file script_hash.
+            # That gate made an accepted rewrite report every touched chapter
+            # as "0 of N", because one changed line invalidated the count for
+            # the whole file. The generator would then reuse ~95% of the audio
+            # anyway, so the panel was describing a full re-render that was
+            # never going to happen. Status and generation must agree, or the
+            # number shown is worse than none.
+            raw_dir = _local_output_dir(book_name, label) / "raw"
+            # Content-keyed, matching generate_chapter_narration's reuse rule
+            # exactly. Counting by index alone would under-report a chapter
+            # whose boundaries shifted -- the panel would promise a re-render
+            # the generator is not going to perform.
+            by_hash = {}
+            for entry in prior.values():
+                if entry.get("status") == "done" and entry.get("hash"):
+                    by_hash.setdefault(entry["hash"], entry["index"])
+            for unit in resolved["units"]:
+                chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+                source = by_hash.get(chunk_hash)
+                if source is not None and (raw_dir / f"{source:04d}.wav").is_file():
+                    done_chunks += 1
+            failed_chunks = [{"index": c["index"], "error": c.get("error")}
+                             for c in manifest.get("chunks", []) if c["status"] == "failed"]
+        except (json.JSONDecodeError, OSError):
+            pass
+    if total == 0:
+        status = "blocked" if resolved["blocked"] or resolved["unmatched"] else "pending"
+    elif done_chunks == 0:
+        status = "pending"
+    else:
+        status = "partial"
+    return {**base, "status": status, "total_chunks": total, "done_chunks": done_chunks,
+            "failed_chunks": failed_chunks, "unmatched": resolved["unmatched"], "blocked": resolved["blocked"]}
+
+
+def book_narration_status(text: str, chapters: list, characters: list, vault_path: Path, book_name: str) -> list:
+    """Same shape/convention as scene_chunking.phase_4_status -- one entry
+    per scene-chunking unit (chapter labels line up 1:1 with
+    <book>/script/Chapter <label>.json).
+    """
+    units = character_modeling.merge_short_chapters(chapters, text=text)
+
+    # One registry fetch for the whole book instead of one per chapter. The
+    # answer is identical for every chapter, and chapter_status falls back
+    # to fetching its own if this fails, so an unreachable TTS server still
+    # gets reported per chapter as "tts_unreachable" rather than blowing up
+    # the whole listing.
+    try:
+        registered_voices = _registered_voices()
+    except tts.TTSError:
+        registered_voices = None
+
+    return [
+        chapter_status(vault_path, book_name, unit["label"], characters, registered_voices)
+        for unit in units
+    ]
+
+
+def generate_chapter_narration(
+    vault_path: Path, book_name: str, label: str, characters: list, *,
+    temperature: float = None, progress_callback=None, cancel_event=None,
+) -> dict:
+    """Synthesize whatever's missing/changed/failed for one chapter, then
+    normalize + concatenate whatever chunks are currently "done" -- even if
+    some aren't, unlike the original script, which skipped assembly
+    entirely on any single failure. Manifest-driven resumability (see
+    resolve_chapter_units's docstring and the module docstring): re-run
+    after fixing a missing voice registration and only the previously-
+    failed/missing chunks get redone, not the whole chapter.
+
+    Raises ChapterNotReadyError if the chapter hasn't been scene-chunked
+    yet or is on the older pre-emotion schema.
+    """
+    lines = _read_script(vault_path, book_name, label)
+    temperature = TEMPERATURE_DEFAULT if temperature is None else temperature
+
+    resource_monitor.wait_until_llm_unloaded()
+    # seed-vc too, not just the LLM. It idle-unloads on its own after
+    # SEEDVC_IDLE_UNLOAD_SECONDS, but a narration run started right after a
+    # seed_vc step lands inside that window with both models resident --
+    # which on a 16GB card means qwen3-tts OOMs partway through and the
+    # chapter comes out "partial" while sounding complete. Seen three times
+    # in one session once SEEDVC_ENABLE_F0 made seed-vc's footprint bigger
+    # (21 of 220 chunks lost on the last occasion). Best-effort: an
+    # unreachable seed-vc is not a reason to refuse to narrate.
+    try:
+        seed_vc.unload()
+    except Exception:
+        pass
+    tts.unload()
+    tts.require_model("base")
+    _reset_unload_budget()  # one runaway-triggered unload allowed per chapter
+
+    registered_voices = _registered_voices()
+    resolved = resolve_chapter_units(book_name, label, lines, characters, registered_voices)
+    units = resolved["units"]
+    for unit in units:
+        unit["temperature"] = temperature
+
+    if progress_callback:
+        summary_bits = [f"{len(units)} chunk(s) resolved"]
+        if resolved["unmatched"]:
+            summary_bits.append(f"{len(resolved['unmatched'])} unmatched speaker(s)")
+        if resolved["blocked"]:
+            summary_bits.append(f"{len(resolved['blocked'])} blocked character(s)")
+        progress_callback({"message": f"Chapter {label}: {', '.join(summary_bits)}...", "current": 0, "total": len(units)})
+
+    manifest_path = _manifest_path(vault_path, book_name, label)
+    script_hash = _script_content_hash(lines)
+    # Deliberately NOT gated on the whole-file script_hash. It used to be, and
+    # that threw away the per-chunk hash below for no benefit: any change to
+    # any line emptied prior_chunks, so a rewrite pass that touched 17 of 336
+    # lines re-synthesized all 289 chunks.
+    #
+    # _hash_chunk(text, voice_name, seed, temperature) is already a complete
+    # guard. A chunk whose text changed gets a different hash and regenerates;
+    # a chunk that is byte-identical in text, voice, seed and temperature
+    # produces byte-identical audio, so reusing it is correct no matter what
+    # else in the file moved. Measured over realistic PG-13-style edits on
+    # three real chapters: 92-95% of chunks are reusable and chunk boundaries
+    # did not shift at all (260->260, 289->289, 260->260, zero chunks moved),
+    # because a word substitution never crosses a merge boundary.
+    #
+    # This is also why no "dirty" flag is wanted: the hash DERIVES that answer
+    # from content, so it cannot go stale the way a stored flag would, and it
+    # already covers changes a rewrite-pass flag would miss entirely -- a
+    # character demoted to an archetype changes voice_name, and a re-tiered
+    # cast changes seed.
+    prior_chunks = {}
+    if manifest_path.is_file():
+        try:
+            prior = json.loads(manifest_path.read_text(encoding="utf-8"))
+            prior_chunks = {c["index"]: c for c in prior.get("chunks", [])}
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    local_dir = _local_output_dir(book_name, label)
+    raw_dir = local_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    narration_dir = _narration_dir(vault_path, book_name)  # manifest + final wav live here, vault-resident
+    narration_dir.mkdir(parents=True, exist_ok=True)
+
+    # Resumability pre-pass: classify every unit as already-done (reuse the
+    # prior manifest entry untouched) or needs-generating, BEFORE any
+    # batching groups units together -- same hash+status+file-exists check
+    # this loop always used, just split out so only the needs-generating
+    # subset gets passed into the batched call below.
+    # Reuse is keyed by CONTENT, falling back to index. A clip is identified
+    # by _hash_chunk(text, voice, seed, temperature), so an unchanged chunk
+    # that merely MOVED still has its audio on disk -- under the old
+    # index-only lookup it was regenerated for no reason.
+    #
+    # This matters because a rewrite pass shifts boundaries. A length-changing
+    # edit ("1/10" -> "one out of ten") can push a line across the merge
+    # threshold, renumbering every chunk after it, so one early edit used to
+    # invalidate the whole rest of the chapter. Measured on book 2 after
+    # accepting a real rewrite: index-keyed reuse salvaged 5,921 of 8,667
+    # chunks (68.3%), content-keyed salvages 8,134 (93.9%) -- 2,213 clips,
+    # about 2.3 hours of GPU. Worst chapter went from 90/490 to 461/490.
+    prior_by_hash = {}
+    for entry in prior_chunks.values():
+        if entry.get("status") == "done" and entry.get("hash"):
+            prior_by_hash.setdefault(entry["hash"], entry["index"])
+
+    chunks_manifest = []
+    todo_units = []
+    relocate = []  # (source_index, destination_index) for clips that moved
+    for unit in units:
+        chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+        raw_path = raw_dir / f"{unit['index']:04d}.wav"
+        prior = prior_chunks.get(unit["index"])
+        if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" and raw_path.is_file():
+            chunks_manifest.append(prior)
+            continue
+        source = prior_by_hash.get(chunk_hash)
+        if source is not None and source != unit["index"] and (raw_dir / f"{source:04d}.wav").is_file():
+            relocate.append((source, unit["index"]))
+            chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None})
+            continue
+        todo_units.append(unit)
+
+    # Two-phase so a clip that is both a source and a destination cannot be
+    # clobbered mid-shuffle: every source is copied to a temporary name first,
+    # and only once all reads are done do the temporaries take their final
+    # places.
+    if relocate:
+        staged = []
+        for source, destination in relocate:
+            tmp = raw_dir / f"{destination:04d}.wav.reuse"
+            tmp.write_bytes((raw_dir / f"{source:04d}.wav").read_bytes())
+            staged.append((tmp, raw_dir / f"{destination:04d}.wav"))
+        for tmp, final in staged:
+            tmp.replace(final)
+        if progress_callback:
+            progress_callback({"message": f"Chapter {label}: reused {len(relocate)} clip(s) whose chunk moved "
+                                          f"(same text, new position) instead of regenerating them."})
+    any_new = bool(todo_units)
+
+    def _persist_batch(batch_results):
+        # Fires once per batch (not once per chunk) -- coarser than the
+        # old per-chunk write, still safe: a mid-chapter crash or Force-
+        # stop loses at most one in-flight batch's worth of chunks, not
+        # the whole chapter, same durability guarantee at a different
+        # granularity.
+        chunks_manifest.extend(batch_results)
+        fileio.atomic_write_text(
+            manifest_path,
+            json.dumps({"script_hash": script_hash, "total_units": len(units), "chunks": chunks_manifest}, indent=2),
+        )
+
+    if todo_units:
+        _generate_units_batched(
+            todo_units, output_dir_prefix=f"narration/{book_name}/{label}/raw", batch_size=BATCH_SIZE,
+            progress_callback=progress_callback, cancel_event=cancel_event, on_batch_done=_persist_batch,
+        )
+
+    done_entries = [c for c in chunks_manifest if c["status"] == "done"]
+    failed_entries = [c for c in chunks_manifest if c["status"] == "failed"]
+    chapter_wav = _chapter_wav_path(vault_path, book_name, label)
+
+    if any_new or not chapter_wav.is_file():
+        if done_entries:
+            if progress_callback:
+                progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
+            raw_paths = [raw_dir / f"{c['index']:04d}.wav" for c in sorted(done_entries, key=lambda c: c["index"])]
+            normalized_dir = local_dir / "normalized"
+            normalized = audio_mastering.normalize_batch(raw_paths, normalized_dir)
+
+            concat_list = normalized_dir / "_concat_list.txt"
+            concat_list.write_text("".join(f"file '{p.name}'\n" for p in normalized), encoding="utf-8")
+            local_chapter_wav = local_dir / "_full_chapter.wav"
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(local_chapter_wav)],
+                cwd=normalized_dir, check=True, capture_output=True,
+            )
+            chapter_wav.parent.mkdir(parents=True, exist_ok=True)
+            chapter_wav.write_bytes(local_chapter_wav.read_bytes())
+            if progress_callback:
+                progress_callback({"message": f"Chapter {label}: assembled ({len(done_entries)}/{len(chunks_manifest)} chunk(s))."})
+
+    status = "done" if chunks_manifest and not failed_entries and len(done_entries) == len(units) else "partial"
+    return {
+        "label": label, "status": status, "total_chunks": len(units), "done_chunks": len(done_entries),
+        "failed_chunks": [{"index": c["index"], "error": c["error"]} for c in failed_entries],
+        "unmatched": resolved["unmatched"], "blocked": resolved["blocked"],
+    }
+
+
+def _pooled_batch_narration(vault_path: Path, book_name: str, works: list, *,
+                            progress_callback=None, cancel_event=None) -> None:
+    """Synthesize the todo units of MANY chapters as one pooled pass.
+
+    Batches take exactly one voice and are capped at BATCH_SIZE, so their
+    efficiency depends entirely on how many pending chunks share a voice.
+    Generating chapter-by-chapter is fine on a first render, where a chapter
+    has hundreds of chunks per voice -- but after a rewrite pass leaves ~6%
+    of each chapter dirty, those few chunks scatter across many voices and
+    nearly every batch becomes a singleton. Measured on a real re-render:
+    143 of 235 batches held ONE item, at 11.72s/chunk against 2.67s for
+    batches of 10+, so the run cost 8.70s/chunk versus 3.75s for the
+    original full render.
+
+    Pooling across chapters refills those batches from the whole book's
+    pending work instead of one chapter's.
+
+    Clips are generated into a single staging directory under temporary
+    GLOBAL indices, because `_generate_units_batched` names its output by
+    `unit["index"]` in one output directory and two chapters routinely share
+    an index. Each finished clip is then moved to its real chapter/index, and
+    that chapter's manifest is persisted as its batch lands -- so a cancel or
+    crash keeps everything already produced, exactly as the per-chapter path
+    does.
+    """
+    pooled, mapping = [], {}
+    for work in works:
+        for unit in work["todo_units"]:
+            staging_index = len(pooled)
+            mapping[staging_index] = (work, unit["index"])
+            pooled.append({**unit, "index": staging_index})
+    if not pooled:
+        return
+
+    voices = len({u["voice_name"] for u in pooled})
+    if progress_callback:
+        progress_callback({"message": f"Pooling {len(pooled)} pending chunk(s) across {len(works)} chapter(s) "
+                                      f"and {voices} voice(s) so batches fill to {BATCH_SIZE}."})
+
+    staging_prefix = f"narration/{book_name}/_pooled/raw"
+    staging_dir = _OUTPUT_MOUNT_ROOT / staging_prefix
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    def _distribute(batch_results):
+        touched = {}
+        for entry in batch_results:
+            work, real_index = mapping[entry["index"]]
+            if entry["status"] == "done":
+                source = staging_dir / f"{entry['index']:04d}.wav"
+                if source.is_file():
+                    source.replace(work["raw_dir"] / f"{real_index:04d}.wav")
+                else:  # generated but missing on disk -- record as failed rather than claim it
+                    entry = {**entry, "status": "failed", "error": "clip missing after generation"}
+            work["chunks_manifest"].append({**entry, "index": real_index})
+            touched[work["label"]] = work
+        for work in touched.values():
+            fileio.atomic_write_text(work["manifest_path"], json.dumps(
+                {"script_hash": work["script_hash"], "total_units": len(work["units"]),
+                 "chunks": work["chunks_manifest"]}, indent=2))
+
+    _generate_units_batched(
+        pooled, output_dir_prefix=staging_prefix, batch_size=BATCH_SIZE,
+        progress_callback=progress_callback, cancel_event=cancel_event, on_batch_done=_distribute,
+    )
+
+
+def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characters: list,
+                          registered_voices: set, temperature: float, progress_callback=None) -> dict:
+    """Everything generate_chapter_narration does BEFORE synthesis: resolve
+    units, reuse what already exists (in place or relocated), and report what
+    is left to generate. Pure bookkeeping and file copies -- no TTS call.
+
+    Split out so a batch run can do this for EVERY chapter first and then
+    synthesize the union in one pooled pass. See _pooled_batch_narration.
+    """
+    lines = _read_script(vault_path, book_name, label)
+    resolved = resolve_chapter_units(book_name, label, lines, characters, registered_voices)
+    units = resolved["units"]
+    script_hash = _script_content_hash(lines)
+    manifest_path = _manifest_path(vault_path, book_name, label)
+
+    prior_chunks = {}
+    if manifest_path.is_file():
+        try:
+            prior_chunks = {c["index"]: c for c in json.loads(manifest_path.read_text(encoding="utf-8")).get("chunks", [])}
+        except (json.JSONDecodeError, OSError):
+            pass
+    prior_by_hash = {}
+    for entry in prior_chunks.values():
+        if entry.get("status") == "done" and entry.get("hash"):
+            prior_by_hash.setdefault(entry["hash"], entry["index"])
+
+    local_dir = _local_output_dir(book_name, label)
+    raw_dir = local_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    chunks_manifest, todo_units, relocate = [], [], []
+    for unit in units:
+        chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+        prior = prior_chunks.get(unit["index"])
+        if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" \
+                and (raw_dir / f"{unit['index']:04d}.wav").is_file():
+            chunks_manifest.append(prior)
+            continue
+        source = prior_by_hash.get(chunk_hash)
+        if source is not None and source != unit["index"] and (raw_dir / f"{source:04d}.wav").is_file():
+            relocate.append((source, unit["index"]))
+            chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None})
+            continue
+        todo_units.append({**unit, "hash": chunk_hash})
+
+    if relocate:
+        staged = []
+        for source, destination in relocate:
+            tmp = raw_dir / f"{destination:04d}.wav.reuse"
+            tmp.write_bytes((raw_dir / f"{source:04d}.wav").read_bytes())
+            staged.append((tmp, raw_dir / f"{destination:04d}.wav"))
+        for tmp, final in staged:
+            tmp.replace(final)
+        if progress_callback:
+            progress_callback({"message": f"Chapter {label}: reused {len(relocate)} clip(s) whose chunk moved."})
+
+    return {"label": label, "units": units, "script_hash": script_hash, "manifest_path": manifest_path,
+            "local_dir": local_dir, "raw_dir": raw_dir, "chunks_manifest": chunks_manifest,
+            "todo_units": todo_units, "resolved": resolved, "any_new": bool(todo_units)}
+
+
+def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_callback=None) -> dict:
+    """Normalize + concatenate a prepared chapter's done clips, write its
+    manifest, and report its status. The tail of generate_chapter_narration,
+    reused by the pooled path."""
+    label, units = work["label"], work["units"]
+    chunks_manifest = work["chunks_manifest"]
+    fileio.atomic_write_text(work["manifest_path"], json.dumps(
+        {"script_hash": work["script_hash"], "total_units": len(units), "chunks": chunks_manifest}, indent=2))
+
+    done_entries = [c for c in chunks_manifest if c["status"] == "done"]
+    failed_entries = [c for c in chunks_manifest if c["status"] == "failed"]
+    chapter_wav = _chapter_wav_path(vault_path, book_name, label)
+    if (work["any_new"] or not chapter_wav.is_file()) and done_entries:
+        if progress_callback:
+            progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
+        raw_paths = [work["raw_dir"] / f"{c['index']:04d}.wav" for c in sorted(done_entries, key=lambda c: c["index"])]
+        normalized_dir = work["local_dir"] / "normalized"
+        normalized = audio_mastering.normalize_batch(raw_paths, normalized_dir)
+        concat_list = normalized_dir / "_concat_list.txt"
+        concat_list.write_text("".join(f"file '{p.name}'\n" for p in normalized), encoding="utf-8")
+        local_chapter_wav = work["local_dir"] / "_full_chapter.wav"
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy",
+                        str(local_chapter_wav)], cwd=normalized_dir, check=True, capture_output=True)
+        chapter_wav.parent.mkdir(parents=True, exist_ok=True)
+        chapter_wav.write_bytes(local_chapter_wav.read_bytes())
+        if progress_callback:
+            progress_callback({"message": f"Chapter {label}: assembled ({len(done_entries)}/{len(chunks_manifest)} chunk(s))."})
+
+    status = "done" if chunks_manifest and not failed_entries and len(done_entries) == len(units) else "partial"
+    return {"label": label, "status": status, "total_chunks": len(units), "done_chunks": len(done_entries),
+            "failed_chunks": [{"index": c["index"], "error": c["error"]} for c in failed_entries],
+            "unmatched": work["resolved"]["unmatched"], "blocked": work["resolved"]["blocked"]}
+
+
+def _try_pooled_run(vault_path: Path, book_name: str, labels: list, characters: list, *,
+                    progress_callback=None, cancel_event=None):
+    """Run the whole batch as one pooled synthesis pass, or return None to let
+    the caller fall back to the chapter-by-chapter loop.
+
+    Falls back deliberately rather than forcing the new path: pooling only
+    pays when the pending work is SPARSE and spread over many voices. On a
+    first render each chapter already fills its own batches, and pooling would
+    just add a staging copy per clip for nothing. `POOLED_MIN_CHAPTERS` is the
+    line -- fewer chapters than that and the per-chapter path is simpler and
+    equally fast.
+    """
+    try:
+        registered_voices = _registered_voices()
+    except tts.TTSError:
+        return None  # unreachable TTS is the per-chapter path's problem to report
+
+    accepted = read_accepted(vault_path, book_name)
+    works, done, skipped_not_ready = [], [], []
+    for label in labels:
+        try:
+            work = _prepare_chapter_work(vault_path, book_name, label, characters,
+                                         registered_voices, None, progress_callback)
+        except ChapterNotReadyError:
+            skipped_not_ready.append(label)
+            continue
+        if not work["todo_units"] and _chapter_wav_path(vault_path, book_name, label).is_file():
+            done.append(label)
+            continue
+        if label in accepted and not work["todo_units"]:
+            done.append(label)
+            continue
+        works.append(work)
+
+    pending = sum(len(w["todo_units"]) for w in works)
+    if len(works) < POOLED_MIN_CHAPTERS or not pending:
+        return None
+
+    seed_vc_unloaded = True
+    try:
+        seed_vc.unload()
+    except Exception:
+        seed_vc_unloaded = False
+    tts.unload()
+    tts.require_model("base")
+    _reset_unload_budget()
+
+    _pooled_batch_narration(vault_path, book_name, works,
+                            progress_callback=progress_callback, cancel_event=cancel_event)
+
+    partial, failed_chapters = [], []
+    for i, work in enumerate(works, start=1):
+        result = _assemble_chapter(vault_path, book_name, work, progress_callback)
+        (done if result["status"] == "done" else partial).append(work["label"])
+        if progress_callback:
+            progress_callback({
+                "phase": "chapter_complete", "label": work["label"],
+                "message": f"Chapter {work['label']}: {result['status']} "
+                           f"({result['done_chunks']}/{result['total_chunks']} chunk(s)).",
+                "chapter_status": result["status"], "done_chunks": result["done_chunks"],
+                "total_chunks": result["total_chunks"], "current": i, "total": len(works),
+            })
+    return {"done": done, "partial": partial, "skipped_not_ready": skipped_not_ready,
+            "failed_chapters": failed_chapters}
+
+
+def generate_all_chapters_narration(
+    text: str, chapters: list, characters: list, vault_path: Path, book_name: str, *,
+    progress_callback=None, cancel_event=None,
+) -> dict:
+    """Loop generate_chapter_narration() over every chapter not already
+    fully done. Chapters that aren't chunked yet (or need a re-chunk) are
+    skipped and reported, not fatal -- a whole-book run against a partially
+    -processed book shouldn't abort on the first not-ready chapter.
+    """
+    units = character_modeling.merge_short_chapters(chapters, text=text)
+    labels = [unit["label"] for unit in units]
+
+    pooled_result = _try_pooled_run(vault_path, book_name, labels, characters,
+                                    progress_callback=progress_callback, cancel_event=cancel_event)
+    if pooled_result is not None:
+        return pooled_result
+
+    done, partial, skipped_not_ready, failed_chapters = [], [], [], []
+    for i, label in enumerate(labels, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            if progress_callback:
+                progress_callback({"message": "Batch narration cancelled -- not starting further chapters."})
+            break
+        status = chapter_status(vault_path, book_name, label, characters)
+        if status.get("accepted") and status["status"] != "done":
+            # Explicitly accepted as finished despite failures (see
+            # set_accepted) -- retrying it every run just re-pays for chunks
+            # that provably cannot succeed.
+            partial.append(label)
+            if progress_callback:
+                progress_callback({"message": f"Chapter {label}: accepted as finished ({status['done_chunks']}/{status['total_chunks']}) -- skipping."})
+            continue
+        if status["status"] == "done":
+            done.append(label)
+            continue
+        if status["status"] in ("not_chunked", "needs_rechunk"):
+            skipped_not_ready.append(label)
+            if progress_callback:
+                progress_callback({"message": f"Chapter {label}: {status['status']}, skipping.", "current": i, "total": len(labels)})
+            continue
+        try:
+            result = generate_chapter_narration(
+                vault_path, book_name, label, characters, progress_callback=progress_callback, cancel_event=cancel_event,
+            )
+        except ChapterNotReadyError:
+            skipped_not_ready.append(label)
+            continue
+        except Exception as e:
+            failed_chapters.append(label)
+            if progress_callback:
+                progress_callback({"message": f"Chapter {label}: FAILED -- {e!r}"})
+            continue
+        (done if result["status"] == "done" else partial).append(label)
+        if progress_callback:
+            # A structured per-chapter completion event, separate from the
+            # human-readable messages: a long batch is hours of work, and
+            # without this the chapter list only refreshes when the WHOLE run
+            # ends, so a finished chapter keeps showing its stale pre-run
+            # count. The frontend listens for `phase` and refreshes that one
+            # card, rather than parsing prose out of `message`.
+            progress_callback({
+                "phase": "chapter_complete",
+                "label": label,
+                "message": f"Chapter {label}: {result['status']} "
+                           f"({result['done_chunks']}/{result['total_chunks']} chunk(s)).",
+                "chapter_status": result["status"],
+                "done_chunks": result["done_chunks"],
+                "total_chunks": result["total_chunks"],
+                "current": i, "total": len(labels),
+            })
+
+    return {"done": done, "partial": partial, "skipped_not_ready": skipped_not_ready, "failed_chapters": failed_chapters}

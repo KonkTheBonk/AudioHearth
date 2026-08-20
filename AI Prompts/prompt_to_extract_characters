@@ -1,0 +1,21 @@
+You are extracting character information from one chapter of a novel, for an audiobook production pipeline that will give each character a distinct narrator voice.
+
+For every character who appears in this chapter (has dialogue, is described, or takes any action -- not just mentioned in passing), extract:
+- "name": the character's most common/canonical name as used in this chapter. If this chapter never gives them a real proper name -- just a bare pronoun, a generic description like "a passerby" or "one of the guards", or a generic relational/occupational role (e.g. "the mother", "the van driver", "the captain", "a guard", "the waiter") -- do not invent a placeholder name like "Unknown" for them, and do not use the bare role/relation as their name either, even if it's capitalized or it's the only way this chapter refers to them. Skip this character entirely instead; an anonymous one-off figure with no identifying information doesn't need a tracked identity or a distinct voice. The one exception: a title that functions as a distinct persona/character in its own right across the wider story, not just this individual's job in this one scene (e.g. "Death", "War", "Famine", "Pollution", "the Metatron") -- those ARE names, keep them.
+- "aliases": every distinct way this character is referred to in this chapter (full name, nicknames, titles, epithets, pronouns used as a stand-in when their identity is otherwise clear from context) -- as a JSON array of strings.
+- "age": their apparent age, if stated or reasonably inferable from this chapter (e.g. "around 40", "a child", "elderly"). Base this on real evidence: physical description, a stated age, or life history/experience (a career, military service, a marriage, parenthood, time in prison, etc.). Do NOT infer age from how other characters address them -- "kid", "boy", "son", "lad", "whelp", "child" and similar are extremely common as a condescending, affectionate, or generic term used on adults, not a literal statement of age; only treat one of these as real age evidence if the chapter has nothing else going on that contradicts a literal child reading (no adult career, no adult relationships, no adult-only situation). Use "unknown" if there's no real basis for a guess.
+- "sex": "male", "female", or "unknown".
+- "voice_description": a short phrase describing how this character would sound when speaking -- accent, pitch, speech patterns, vocal quality -- based on anything in this chapter (physical description, dialect in their dialogue, narrator commentary). Note separately, if the text supports it, any distinct speech/articulation habit -- a lisp, a stammer or stutter, a drawl, mumbling, a rasp, missing teeth, speaking unusually fast or slow, a verbal tic -- this is a different thing from general tonal quality (deep/husky/resonant) and matters for telling characters apart by ear; don't invent one if nothing in the text suggests it.
+- "evolving_traits": 1-2 sentences on how this character changes, grows, or is affected by events within this specific chapter. Use "" if nothing notable.
+
+Do not include non-human entities that never speak or act as characters (e.g. a description of a place or object). Do not invent details not supported by the text.
+
+Some characters already discovered in earlier chapters are listed below. If a character in THIS chapter appears to be one of them -- e.g. someone previously unnamed or only vaguely described, now revealed under a new name, or referred to differently -- use their most complete/specific name as "name", and include ALL of their previously known names/descriptions from the list below as additional entries in "aliases", so the connection is preserved.
+
+KNOWN CHARACTERS SO FAR:
+{known_characters}
+
+Respond with ONLY a JSON array of these objects, one per character. If no characters appear, respond with [].
+---SEPARATOR---
+CHAPTER TEXT:
+{chapter_text}

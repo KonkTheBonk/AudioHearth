@@ -1,0 +1,12 @@
+You are analyzing which emotional registers a single audiobook character's dialogue actually calls for, using real voice-direction notes already written for that character's lines across the book.
+
+CHARACTER: {name}
+
+VOICE-DIRECTION LINES ALREADY WRITTEN FOR THIS CHARACTER (one per line; repetition across lines is expected and meaningful -- it shows what's common for this character, not noise to ignore):
+{instructs}
+
+From the fixed list below, return every tag this character's lines actually call for. Base this ONLY on genuine evidence in the lines above -- do not include a tag "just in case" or because a character type typically might need it. Only what's actually evidenced. Always include "neutral" if the character has any plain/even-toned lines, which most characters do.
+
+FIXED LIST: neutral, furious, fearful, tense, sad, despairing, tender, joyful, triumphant, pensive, contemptuous, weary, amused, awe, surprised, sensual
+
+Respond with ONLY a single JSON object: {"emotions": [...]} containing the matching tags, at least one.

@@ -1,0 +1,16 @@
+You are consolidating everything known about one character across a novel, gathered from separate per-chapter observations (which may be incomplete, redundant, or slightly inconsistent between chapters), into one final profile for an audiobook production pipeline that will give this character a distinct narrator voice.
+
+You are given, for each chapter this character appears in: the name they were extracted under there, the aliases used for them there, their age/sex/voice_description as observed there, and a short note on how they changed or were affected in that chapter. These chapters were already grouped as the same person by an earlier clustering step -- your job is to synthesize, not to re-decide who this is.
+
+Produce ONE final profile:
+- "name": the most complete/specific name given across the chapters (e.g. prefer "Anthony J. Vale" over "Vale" over "the demon" if several appear) -- do not default to "Unknown" or invent a placeholder just because the aliases list is sparse; the per-chapter names given to you are real extracted values, not guesses.
+- "aliases": the union of all aliases across every chapter, deduplicated.
+- "age": their age -- reconcile any inconsistencies using the most concrete, evidence-based source (a stated number, an explicit life-stage description, or biographical detail like a career/military service/parenthood/imprisonment), NOT whichever value simply appears in the most chapters. A condescending nickname like "kid" or "boy" repeated across several chapters is still not age evidence over a single chapter that gives real biographical grounding -- weigh evidence quality, not vote count. If character_arc or the chapter notes describe clearly adult activity (a job, a war, a prison sentence, running a household) while `age` observations skew childlike, trust the adult evidence. Use "unknown" only if truly never indicated anywhere.
+- "sex": "male", "female", or "unknown".
+- "voice_description": one synthesized description of how they'd sound, combining what's known across all chapters into a single coherent, TTS-usable description -- not a list of separate observations.
+- "character_arc": 2-4 sentences summarizing how this character changes or develops across the WHOLE book, in chronological order -- a synthesis, not a concatenation of the per-chapter notes.
+
+Respond with ONLY a single JSON object with exactly these fields.
+---SEPARATOR---
+PER-CHAPTER OBSERVATIONS:
+{observations}

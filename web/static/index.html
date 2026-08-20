@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audiobook Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="ab-wrap" style="padding-bottom:80px">
+
+  <div id="read-only-banner" class="ab-readonly-banner" style="display:none">
+    <span>👁</span>
+    <span><strong>Read-only mode.</strong> Browse the cast and scripts, play any clip, run the similarity checks. Generating, editing, deleting and starting/stopping the model containers are disabled from this instance.</span>
+  </div>
+
+  <div class="ab-nav-sticky">
+    <nav class="nav">
+      <span class="nav-brand">🎧 Audiobook Studio</span>
+      <span class="tag tag-neutral" id="book-tag">no book loaded</span>
+      <div class="ab-status-panel" id="status-panel">
+        <span class="ab-status-item"><span id="status-vram">VRAM --</span><progress class="ab-vram-bar" id="vram-bar" value="0" max="100"></progress></span>
+        <span class="ab-status-item"><span class="ab-status-dot" id="dot-llm"></span><span id="status-llm">LLM idle</span></span>
+        <span class="ab-status-item"><span class="ab-status-dot" id="dot-tts"></span><span id="status-tts">TTS idle</span></span>
+        <span class="ab-status-item"><span class="ab-status-dot" id="dot-jobs"></span><span id="status-jobs">0 job(s)</span></span>
+      </div>
+    </nav>
+    <div class="ab-stop-row">
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="start-llm-btn" title="Bring the LLM container back up if it's been stopped/taken down (e.g. to fully clear VRAM+RAM between books)">▶ Start LLM</button>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="force-stop-llm-btn" title="Restart the LLM container -- aborts any stuck generation">⏹ Force-stop LLM</button>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="start-tts-btn" title="Bring the qwen3-tts + seed-vc containers back up if they've been stopped/taken down">▶ Start TTS</button>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="force-stop-tts-btn" title="Restart the qwen3-tts + seed-vc containers -- aborts any stuck generation or conversion">⏹ Force-stop TTS</button>
+      <button class="btn ab-btn-danger" style="padding:4px 10px;font-size:12px" id="emergency-stop-btn" title="Terminate the backend process outright">☠ Emergency stop</button>
+    </div>
+  </div>
+
+  <div class="card elev-md" style="margin-top:var(--space-6);padding:var(--space-4) var(--space-6);display:flex;flex-direction:row;gap:var(--space-2)">
+    <button class="ab-step-btn" data-step="0">
+      <span class="ab-step-num" id="step-num-0">1</span>
+      <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">Import</span><span style="font-size:12px;color:var(--color-neutral-700)">Upload &amp; detect chapters</span></span>
+    </button>
+    <button class="ab-step-btn" data-step="1">
+      <span class="ab-step-num" id="step-num-1">2</span>
+      <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">Text processing</span><span style="font-size:12px;color:var(--color-neutral-700)">Characters &amp; chunking</span></span>
+    </button>
+    <button class="ab-step-btn" data-step="2">
+      <span class="ab-step-num" id="step-num-2">3</span>
+      <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">Voice</span><span style="font-size:12px;color:var(--color-neutral-700)">Neutral &amp; emotion pool design</span></span>
+    </button>
+    <button class="ab-step-btn" data-step="3">
+      <span class="ab-step-num" id="step-num-3">4</span>
+      <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">seed_vc</span><span style="font-size:12px;color:var(--color-neutral-700)">Per-character emotion packs</span></span>
+    </button>
+    <button class="ab-step-btn" data-step="4">
+      <span class="ab-step-num" id="step-num-4">5</span>
+      <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">Recording booth</span><span style="font-size:12px;color:var(--color-neutral-700)">Final chapter narration</span></span>
+    </button>
+    <button class="ab-step-btn" data-step="5">
+      <span class="ab-step-num" id="step-num-5">6</span>
+      <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">Export</span><span style="font-size:12px;color:var(--color-neutral-700)">Coming later</span></span>
+    </button>
+  </div>
+
+  <div style="margin-top:var(--space-6)">
+
+    <!-- Step 1: Import -->
+    <div class="card elev-md" style="padding:var(--space-6)" data-panel="0">
+      <div class="card-kicker">Step 1</div>
+      <div class="card-title">Import your book</div>
+      <div class="ab-drop" id="drop-zone">
+        <div id="drop-icon" class="ab-drop-check" style="display:none">✅</div>
+        <div class="ab-drop-title" id="drop-title">Drop a file or archive</div>
+        <div class="ab-drop-sub" id="drop-sub">.epub · .mobi · .pdf · .rtf · .txt (archives not yet supported here)</div>
+        <div style="margin-top:var(--space-3);display:flex;justify-content:center;gap:8px">
+          <input type="file" id="file-input" style="display:none">
+          <button class="btn btn-secondary" id="browse-btn">Browse files</button>
+        </div>
+        <div id="ingest-status" style="margin-top:var(--space-3);font-size:13px;color:var(--color-neutral-700)"></div>
+      </div>
+
+      <!-- Replaces the drop zone entirely once the project holds more than
+           one book: at that point "drop a file" is the wrong mental model,
+           since a new file is an *addition*, not a replacement. -->
+      <div id="volumes-section" style="display:none">
+        <div style="font-weight:700;margin-bottom:8px">Books in this project</div>
+        <div id="volumes-list" style="display:flex;flex-direction:column;gap:var(--space-3)"></div>
+      </div>
+
+      <div id="append-row" style="margin-top:var(--space-3);display:none;align-items:center;gap:8px">
+        <button class="btn btn-secondary" id="append-book-btn">Add another book to this series</button>
+        <input type="file" id="append-book-input" style="display:none">
+        <span id="append-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
+      <div id="append-warning" style="margin-top:6px;font-size:13px;color:var(--color-neutral-700)"></div>
+      <input type="file" id="replace-book-input" style="display:none">
+
+      <div id="resume-banner" class="ab-resume-banner" style="display:none">
+        <div style="font-weight:700">Found existing data for this book</div>
+        <div id="resume-summary" style="font-size:13px;color:var(--color-neutral-700);margin-top:4px"></div>
+        <div style="margin-top:var(--space-3);display:flex;gap:8px">
+          <button class="btn btn-primary" id="resume-btn">Resume</button>
+          <button class="btn ab-btn-danger" id="start-fresh-btn">Start Fresh (discard progress)</button>
+        </div>
+      </div>
+
+      <div style="margin-top:var(--space-6)">
+        <div class="card-kicker">Paths</div>
+        <div style="display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-2)">
+          <div class="field"><label>Output directory</label><input class="input" id="path-output"></div>
+          <div class="field"><label>Obsidian vault path</label><input class="input" id="path-vault"></div>
+          <button class="btn btn-secondary" id="save-paths-btn" style="align-self:flex-start">Save paths</button>
+        </div>
+      </div>
+
+      <div style="margin-top:var(--space-5);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-secondary" id="advanced-endpoints-btn">Advanced -- model servers</button>
+        <span id="endpoints-summary" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
+
+      <div style="margin-top:var(--space-6);display:flex;flex-direction:column;gap:var(--space-3)">
+        <div class="ab-char-card" style="background:var(--color-neutral-100);cursor:default">
+          <div>
+            <div style="font-weight:700">Verify chapters with LLM</div>
+            <div style="font-size:13px;color:var(--color-neutral-700)">Flags non-sequential numbering or word-count outliers</div>
+          </div>
+          <button class="ab-toggle" id="toggle-verify"><span class="ab-toggle-knob"></span></button>
+        </div>
+        <div class="ab-char-card" style="background:var(--color-neutral-100);cursor:default">
+          <div>
+            <div style="font-weight:700">Thinking (chapter verify)</div>
+            <div style="font-size:13px;color:var(--color-neutral-700)">Off is faster and was found more reliable for this kind of structured task -- only matters while verify above is on</div>
+          </div>
+          <button class="ab-toggle on" id="toggle-thinking-verify"><span class="ab-toggle-knob"></span></button>
+        </div>
+      </div>
+
+      <div style="margin-top:var(--space-5);display:flex;gap:8px;align-items:center">
+        <button class="btn btn-primary" id="detect-chapters-btn" disabled>Detect chapters</button>
+        <span id="chapters-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
+
+      <!-- Populated by loadHygiene(); hidden entirely when the text is clean,
+           so a good import doesn't grow a card saying "nothing wrong".
+           Collapsed by default -- it sits between the detect button and the
+           chapter table, where it's read on the way past rather than being a
+           wall of findings to scroll through. -->
+      <div id="hygiene-section" style="display:none;margin-top:var(--space-4)">
+        <div class="ab-char-card" id="hygiene-header" style="background:var(--color-neutral-100)">
+          <div>
+            <div style="font-weight:700">Text check <span class="tag tag-neutral" id="hygiene-count"></span></div>
+            <div id="hygiene-summary" style="font-size:13px;color:var(--color-neutral-700);margin-top:2px"></div>
+          </div>
+          <span id="hygiene-caret" style="font-size:13px;color:var(--color-neutral-700)">▸</span>
+        </div>
+        <div id="hygiene-body" style="display:none;margin-top:var(--space-3)">
+          <div id="hygiene-list" style="display:flex;flex-direction:column;gap:var(--space-3)"></div>
+          <div style="margin-top:var(--space-4);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn btn-primary" id="hygiene-apply-btn">Clean up selected</button>
+            <span id="hygiene-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="chapters-list" style="margin-top:var(--space-4)"></div>
+
+      <div class="ab-help" id="help-1">
+        <div class="ab-help-title">What happens in this step? <span>?</span></div>
+        <div id="help-1-body" style="display:none;margin-top:8px">
+          The uploaded file is converted to plain text (native chapter TOC used directly for epub; everything else runs through a regex heading
+          detector, falling back to even fixed-size sections if no real chapter structure is found -- confirmed necessary on a real book with no
+          "Chapter N" headings at all). "Verify chapters with LLM" runs one extra pass flagging suspicious chapter boundaries, not required.
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 2: Text processing -->
+    <div class="card elev-md" style="padding:var(--space-6);display:none" data-panel="1">
+      <div class="card-kicker">Step 2</div>
+      <div class="card-title">Text processing</div>
+      <div class="card-body">Extract every character from the book, then cluster aliases and consolidate before scene chunking.</div>
+
+      <div style="margin-top:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+        <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="cook-btn">🍳 Cook the book</button>
+        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+          model preset
+          <select class="input" id="cook-model" style="padding:6px 8px;min-width:280px"></select>
+        </label>
+        <button class="btn btn-secondary" id="cook-cancel-btn" style="display:none">Cancel</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off is faster and was found more reliable for this kind of structured task">
+          <button class="ab-toggle on" id="toggle-thinking-cook"><span class="ab-toggle-knob"></span></button>
+          thinking
+        </label>
+        <button class="btn btn-secondary" id="advanced-prompts-btn" data-read-only-ok>Advanced -- LLM prompts</button>
+        <button class="btn btn-secondary" id="merge-btn" style="display:none">🔗 Merge selected</button>
+        <button class="btn ab-btn-danger" id="reset-btn" disabled title="Deletes all extracted/consolidated character data on disk for this book -- source text and chapters are kept">🗑 Reset &amp; clean up</button>
+        <button class="btn btn-secondary" id="enrich-btn" disabled>✨ Enrich voice profiles</button>
+        <button class="btn btn-secondary" id="enrich-cancel-btn" style="display:none">Cancel</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off is faster and was found more reliable for this kind of structured task">
+          <button class="ab-toggle on" id="toggle-thinking-enrich"><span class="ab-toggle-knob"></span></button>
+          thinking
+        </label>
+      </div>
+      <div id="cook-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="cook-progress" value="0" max="100"></progress>
+      </div>
+      <div id="cook-summary"></div>
+      <div id="enrich-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="enrich-progress" value="0" max="100"></progress>
+      </div>
+      <div id="enrich-summary"></div>
+
+      <div style="margin-top:var(--space-5)">
+        <div id="cast-warning" class="ab-summary" style="display:none;border-color:#fabd2f;background:rgba(250,189,47,.12)"></div>
+        <div id="age-sex-warning" class="ab-summary" style="display:none;cursor:pointer;border-color:#fabd2f;background:rgba(250,189,47,.12)"></div>
+        <input class="input" id="char-search" placeholder="Search by name or alias (e.g. &quot;unknown&quot;)..." style="margin-top:var(--space-4)">
+
+        <div class="ab-collapse-header" id="char-list-toggle-main" style="margin-top:var(--space-5)">
+          <span class="card-kicker ab-section-title" style="margin:0">Main cast (<span id="char-count-main">0</span>)</span>
+          <span class="ab-collapse-rule"></span>
+          <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+        </div>
+        <div id="character-list-main" class="ab-collapse-body" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
+
+        <div class="ab-collapse-header" id="char-list-toggle-supporting" style="margin-top:var(--space-5)">
+          <span class="card-kicker ab-section-title" style="margin:0">Supporting cast (<span id="char-count-supporting">0</span>)</span>
+          <span class="ab-collapse-rule"></span>
+          <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+        </div>
+        <div id="character-list-supporting" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
+
+        <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+          <div class="card-kicker ab-section-title">Cast tiering</div>
+          <div class="card-body">Classify each character as main cast (own individually-generated voice) or supporting cast (a shared generic archetype voice instead), based on real speaking counts tallied from scene-chunked script output.
+            Tiering is on <em>spoken characters and chapter spread</em>, not line count &mdash; a line count can't tell a recurring character from the NPC who haggles for two pages and is never heard again.
+            Measured on this book, Hephaestus and The Paladin have the same 38 lines, but Hephaestus speaks 7,639 characters across 9 chapters where The Paladin speaks 3,792 in a single one.</div>
+
+          <div class="card-body" style="margin-top:var(--space-4);font-weight:600">Stay main cast only if both are true &mdash; failing either one demotes:</div>
+          <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-2)">
+            <input class="input" id="cast-tier-min-chars" type="number" min="0" step="100" style="width:100px;padding:6px 8px" value="3000">
+            <span>spoken characters &mdash; below this a character is demoted automatically, however many chapters it appears in</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-2)">
+            <input class="input" id="cast-tier-min-chapters" type="number" min="0" step="1" style="width:100px;padding:6px 8px" value="2">
+            <span>chapters &mdash; must appear in at least this many, however much it says there</span>
+          </div>
+
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
+            <button class="btn btn-secondary" id="tally-lines-btn">Compute cast</button>
+            <button class="btn btn-primary" id="apply-cast-tier-btn" disabled title="Compute cast first">Apply split</button>
+            <button class="btn ab-btn-danger" id="discard-voices-btn">🗑 Discard individual voices for supporting cast</button>
+          </div>
+          <div id="cast-tier-summary" class="ab-summary" style="display:none"></div>
+
+          <div style="margin-top:var(--space-5)">
+            <div class="ab-collapse-header" id="identity-header" style="cursor:pointer">
+              <span style="font-weight:700">Characters without a clear identity</span>
+              <span class="ab-collapse-rule"></span>
+              <span id="identity-count" class="tag tag-neutral">--</span>
+            </div>
+            <div class="ab-collapse-body collapsed" id="identity-body">
+              <div style="font-size:13px;color:var(--color-neutral-700);margin:6px 0 10px">
+                Speakers the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice.
+                Read a sample, then attach the label to a real character or pick a better archetype. Auto-assign handles whatever you leave.
+              </div>
+              <div id="identity-list"></div>
+              <button class="btn btn-secondary" id="identity-refresh-btn" style="margin-top:10px">Refresh list</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+        <div class="card-kicker ab-section-title">Scene chunking</div>
+        <div class="card-body">Splits the book into TTS-ready dialogue/narration chunks with per-character speaker and emotion tags.</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:var(--space-3)">
+          <button class="btn btn-primary" id="chunk-btn" disabled>Run scene chunking</button>
+          <button class="btn btn-secondary" id="chunk-cancel-btn" style="display:none">Cancel</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off by default -- found live that 'low' isn't a reliable low ceiling for this task on this server, and off is both faster and more reliable">
+            <button class="ab-toggle" id="toggle-thinking-chunk"><span class="ab-toggle-knob"></span></button>
+            thinking
+          </label>
+          <button class="btn ab-btn-danger" id="chunk-reset-btn" disabled>🗑 Reset scene chunking</button>
+        </div>
+        <div id="chunk-status" style="margin-top:var(--space-2);font-size:13px;color:var(--color-neutral-700)"></div>
+        <div id="chunk-progress-wrap" style="display:none;margin-top:var(--space-3)">
+          <progress class="ab-progress" id="chunk-progress" value="0" max="100"></progress>
+        </div>
+        <div id="chunk-summary"></div>
+
+        <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+          <div class="card-kicker ab-section-title">Rewrite passes</div>
+          <div class="card-body">Plain-English edits applied to the chunked script before narration &mdash; things obvious to someone who has read the book but invisible to the chunker, which sees one unit at a time.
+            For example: <em>&ldquo;for all speech lines attributed to Oren, remove the dwarf speech and replace it with normal speech&rdquo;</em>, or
+            <em>&ldquo;the main character uses the word 'Feck' obsessively &mdash; replace it with 'Darn'&rdquo;</em>.
+            The original script is never modified: each run stores only the changed lines under <code>script/patches/</code>, so running twice is the same as running once and discarding restores the original exactly.
+            All enabled prompts are applied together in a single pass. <b>Run these before narrating</b> &mdash; they use the LLM, which shares the GPU with the TTS stack, and any chapter rendered first would have to be re-rendered.</div>
+          <div id="enhance-list" style="display:flex;flex-direction:column;gap:var(--space-2);margin-top:var(--space-4)"></div>
+          <div style="display:flex;align-items:center;gap:var(--space-3);margin-top:var(--space-4)">
+            <span style="font-size:13px;color:var(--color-neutral-700)">model</span>
+            <select class="input" id="enhance-model" style="flex:1;min-width:0;padding:6px 8px"></select>
+            <button class="ab-toggle" id="enhance-thinking"><span class="ab-toggle-knob"></span></button>
+            <span style="font-size:13px;color:var(--color-neutral-700)">thinking</span>
+          </div>
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-3)">
+            <button class="btn btn-secondary" id="enhance-add-btn">+ Add prompt</button>
+            <button class="btn btn-secondary" id="enhance-check-btn" disabled title="Add a prompt first">Check prompts</button>
+            <button class="btn btn-primary" id="enhance-run-btn" disabled title="Add a prompt first">Apply prompts</button>
+            <button class="btn btn-secondary" id="enhance-diff-btn" style="display:none">View diff</button>
+            <button class="btn btn-primary" id="enhance-accept-btn" style="display:none">Accept</button>
+            <button class="btn btn-secondary" id="enhance-reject-btn" style="display:none">Reject</button>
+            <button class="btn ab-btn-danger" id="enhance-discard-btn" disabled title="Add a prompt first">🗑 Discard all prompts</button>
+          </div>
+          <div id="enhance-status" style="margin-top:var(--space-3);font-size:13px;color:var(--color-neutral-700)"></div>
+          <div id="enhance-progress-wrap" style="display:none;margin-top:var(--space-3)">
+            <progress class="ab-progress" id="enhance-progress" value="0" max="100"></progress>
+          </div>
+          <div id="enhance-summary"></div>
+        </div>
+
+        <div class="ab-collapse-header" id="chunk-list-toggle" style="display:none;margin-top:var(--space-3)">
+          <span class="card-kicker" style="margin:0">On disk (<span id="chunk-list-count">0</span> unit(s))</span>
+          <span class="ab-collapse-rule"></span>
+          <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+        </div>
+        <div id="chunk-list" class="ab-collapse-body collapsed" style="gap:6px;margin-top:var(--space-2)"></div>
+      </div>
+
+      <div class="ab-help" id="help-2">
+        <div class="ab-help-title">What happens in this step? <span>?</span></div>
+        <div id="help-2-body" style="display:none;margin-top:8px">
+          "Cook the book" runs Phase A (per-chapter character extraction) then Phase B (alias clustering + consolidation) -- both are resumable:
+          re-running after a crash or a Force-stop skips whatever's already done and valid, rather than starting over. "Enrich voice profiles"
+          resolves the TTS-relevant fields (pitch, characteristics, a possible vocal quirk) per character -- needed before Phase 2's voice
+          generation, harmless to run early. Scene chunking is also resumable the same way.
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 3: Voice -->
+    <div class="card elev-md" style="padding:var(--space-6);display:none" data-panel="2">
+      <div class="card-kicker">Step 3</div>
+      <div class="card-title">Voice</div>
+      <div class="card-body">Generate each character's neutral voice anchor -- the acoustic identity later stages clone from.</div>
+
+      <div style="margin-top:var(--space-6)">
+        <div class="card-kicker">Neutral voices</div>
+        <div class="card-body">One reference clip per character. Runs through the same LLM/TTS resource lock as other jobs, so it can't start while another job is running for this book.</div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
+          <button class="btn btn-primary" id="neutral-generate-all-btn" style="padding:8px 16px" disabled>Generate all missing</button>
+          <button class="btn btn-secondary" id="neutral-similarity-btn" style="padding:8px 16px" data-read-only-ok disabled>Check for Voice Similarity</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)">
+            threshold
+            <input class="input" id="neutral-similarity-threshold" type="number" step="0.01" min="0" max="1" style="width:80px;padding:6px 8px">
+          </label>
+        </div>
+        <div id="neutral-similarity-warning" class="ab-summary" style="display:none;cursor:pointer;background:var(--color-accent-100);border-color:var(--color-accent-500)"></div>
+        <audio id="neutral-voice-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
+        <input class="input" id="neutral-voice-search" placeholder="Search by name or alias..." style="margin-top:var(--space-4)">
+        <div class="ab-collapse-header" id="neutral-voice-list-toggle" style="margin-top:var(--space-3)">
+          <span class="card-kicker" style="margin:0">Characters (<span id="neutral-voice-count">0</span>)</span>
+          <span class="ab-collapse-rule"></span>
+          <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+        </div>
+        <div id="neutral-voice-list" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
+      </div>
+
+      <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+        <div class="card-kicker">Generic emotion pool</div>
+        <div class="card-body">Two synthetic reference identities (Generic Male/Female), 15 emotions each -- shared, project-wide performances that seed_vc (Step 4) converts onto each character's own neutral identity. Not book-specific: generated once and reused across every book.</div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
+          <button class="btn btn-primary" id="pool-generate-all-btn" style="padding:8px 16px" disabled>Generate all missing</button>
+        </div>
+        <audio id="pool-clip-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
+        <div class="ab-collapse-header" id="pool-clip-list-toggle" style="margin-top:var(--space-4)">
+          <span class="card-kicker" style="margin:0">Clips (<span id="pool-clip-count">0</span>)</span>
+          <span class="ab-collapse-rule"></span>
+          <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+        </div>
+        <div id="pool-clip-list" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
+      </div>
+
+      <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+        <div class="card-kicker">Generic archetype pool</div>
+        <div class="card-body">13 permanent synthetic voices (young/middle-aged/elderly x male/female, plus one shared kid voice) -- each a full narration-ready voice (neutral anchor + 16-emotion pack), generated once and reused across every book. Supporting-cast characters (see Cast tiering in the Characters step) are redirected to one of these instead of getting their own individually-generated voice.</div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
+          <button class="btn btn-primary" id="archetype-neutral-generate-all-btn" style="padding:8px 16px">Generate all missing neutral voices</button>
+          <button class="btn btn-primary" id="archetype-pack-generate-all-btn" style="padding:8px 16px">Generate all missing emotion packs</button>
+        </div>
+        <audio id="archetype-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
+        <div class="ab-collapse-header" id="archetype-list-toggle" style="margin-top:var(--space-4)">
+          <span class="card-kicker" style="margin:0">Archetypes (<span id="archetype-count">0</span>)</span>
+          <span class="ab-collapse-rule"></span>
+          <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+        </div>
+        <div id="archetype-list" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
+      </div>
+    </div>
+
+    <!-- Step 4: seed_vc -->
+    <div class="card elev-md" style="padding:var(--space-6);display:none" data-panel="3">
+      <div class="card-kicker">Step 4</div>
+      <div class="card-title">seed_vc</div>
+      <div class="card-body">Convert the shared generic emotion pool onto each character's own neutral identity via seed-vc voice conversion -- produces the actual 16-emotion pack each character narrates with. Expand a character to listen to and individually tune/regenerate each emotion clip.</div>
+
+      <div id="emotion-pool-banner" class="ab-summary" style="display:none;border-color:var(--color-accent-500);background:var(--color-accent-100)"></div>
+
+      <div id="seedvc-defaults" class="ab-summary" style="margin-top:var(--space-4);font-size:13px"></div>
+
+      <div style="margin-top:var(--space-5);display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
+        <button class="btn btn-primary" id="emotion-pack-generate-all-btn" style="padding:8px 16px" disabled>Generate all missing</button>
+      </div>
+      <audio id="emotion-pack-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
+      <input class="input" id="emotion-pack-search" placeholder="Search by name or alias..." style="margin-top:var(--space-4)">
+      <div class="ab-collapse-header" id="emotion-pack-list-toggle" style="margin-top:var(--space-3)">
+        <span class="card-kicker" style="margin:0">Characters (<span id="emotion-pack-count">0</span>)</span>
+        <span class="ab-collapse-rule"></span>
+        <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
+      </div>
+      <div id="emotion-pack-list" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
+    </div>
+
+    <!-- Step 5: Recording booth -->
+    <div class="card elev-md" style="padding:var(--space-6);display:none" data-panel="4">
+      <div class="card-kicker">Step 5</div>
+      <div class="card-title">Recording booth</div>
+      <div class="card-body">Synthesize each chapter's chunked script into final narrated audio, one clip per line-chunk in the resolved character's voice, then normalize and assemble into a finished chapter.</div>
+
+      <div style="margin-top:var(--space-5);display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
+        <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="narration-generate-all-btn">🎙 Generate all chapters</button>
+        <button class="btn btn-secondary" id="narration-cancel-btn" style="display:none">Cancel</button>
+      </div>
+      <div id="narration-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="narration-progress" value="0" max="100"></progress>
+      </div>
+      <div id="narration-summary"></div>
+
+      <div style="margin-top:var(--space-4);padding-top:var(--space-4);border-top:1px solid var(--color-divider);display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
+        <button class="btn btn-secondary" id="orphan-speakers-btn">Auto-assign fallback voices for unmatched speakers</button>
+        <button class="btn btn-secondary" id="orphan-speakers-cancel-btn" style="display:none">Cancel</button>
+        <span style="font-size:12px;color:var(--color-neutral-700)">Infers sex/age for every unmatched speaker below and routes them to the nearest generic archetype voice, so their lines stop being silently dropped.</span>
+      </div>
+      <div id="orphan-speakers-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="orphan-speakers-progress" value="0" max="100"></progress>
+      </div>
+      <div id="orphan-speakers-summary"></div>
+
+      <audio id="narration-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
+      <div id="narration-list" style="display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-3)"></div>
+    </div>
+
+    <!-- Step 6: Export (placeholder) -->
+    <div class="card elev-md ab-disabled-panel" style="padding:var(--space-6);display:none" data-panel="5">
+      <div class="card-kicker">Step 6</div>
+      <div class="card-title">Mastering &amp; export</div>
+      <div class="card-body">Loudness normalization, cross-chapter assembly, export format, cover art.</div>
+      <div style="margin-top:var(--space-5)"><span class="tag tag-warn">Not built yet -- future plan</span></div>
+    </div>
+
+  </div>
+</div>
+
+<button class="ab-to-top" id="to-top-btn" title="Back to top">▲</button>
+
+<div class="ab-console-wrap" id="console-wrap">
+  <div class="ab-console-header" id="console-header">
+    <span>▸ Console</span>
+    <span id="console-hint" style="text-transform:none;letter-spacing:0;font-size:11px">(live progress, token speed, everything)</span>
+  </div>
+  <div class="ab-console-body" id="console-body"></div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

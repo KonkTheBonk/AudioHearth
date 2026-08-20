@@ -1,0 +1,28 @@
+# cloudflared ingress for the audiobook web UI.
+# Copy to ~/.cloudflared/config.yml and fill in the UUID + hostname.
+#
+# See DEPLOYMENT.md. Before starting this tunnel, the instance behind it must
+# be running read-only (AUDIOBOOK_READ_ONLY=1) AND gated by one of:
+#   AUDIOBOOK_LINK_TOKEN  -- secret link, no prompt (least friction)
+#   AUDIOBOOK_PASSWORD    -- browser password prompt
+#   a Cloudflare Access policy on this hostname
+# With none of them, the URL is open to anyone who finds the hostname -- and
+# Certificate Transparency publishes hostnames, so that is not hypothetical.
+
+tunnel: audiobook
+credentials-file: /home/<YOUR-USER>/.cloudflared/<TUNNEL-UUID>.json
+
+ingress:
+  # The read-only instance, bound to loopback so it is not on the LAN at all.
+  - hostname: audiobook.example.com
+    service: http://127.0.0.1:8001
+    originRequest:
+      # Job progress is Server-Sent Events; without this the stream can sit
+      # buffered until the job ends. Harmless read-only (nothing can start a
+      # job), but wrong-looking enough to be worth setting.
+      disableChunkedEncoding: false
+      noTLSVerify: false
+      connectTimeout: 30s
+
+  # Anything else that resolves here gets nothing.
+  - service: http_status:404

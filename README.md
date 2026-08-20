@@ -1,2 +1,58 @@
-# Audiobook-Studio
-App meant to be used to convert all ebooks you won in to fully voiced Audio Books using opensourece LLM and TTS models
+# Audiobook Studio
+
+Turns an ebook into a fully-voiced, multi-character audiobook using local models only. No cloud services, no per-character voice acting, no API keys.
+
+The problem it solves is casting: a novel has dozens of speaking characters, and giving each one a distinct, consistent voice across a whole book is the part that doesn't scale. This pipeline reads the book, works out who is in it, designs a voice per character, and then narrates every line in the right voice.
+
+It has been run end to end on a two-book series — 61 chapters, ~33 hours of audio, 136 characters.
+
+## How it works
+
+Six stages, each resumable and each inspectable in a web UI:
+
+| stage | what it does |
+|---|---|
+| **1. Import** | Convert epub/mobi/pdf/rtf/txt to text, detect chapters, and scan for material that shouldn't be read aloud (URLs, stray markup, page numbers, PDF watermarks). |
+| **2. Text processing** | Read every chapter with an LLM to extract characters, cluster their aliases across the whole book, and consolidate one profile each. Then split the prose into a *script*: a sequence of lines tagged with speaker and emotion. |
+| **3. Voice** | Turn each character profile into TTS voice-design parameters, generate a neutral identity clip per character, and check no two characters sound alike. |
+| **4. Emotion packs** | Give every character a full set of emotional registers by converting a shared performance pool onto their own voice with seed-vc, so one actor's delivery becomes every character's delivery in their own timbre. |
+| **5. Recording booth** | Synthesize every script line in its speaker's voice at its tagged emotion, normalize, and assemble per-chapter audio. |
+| **6. Mastering & export** | Loudness normalization is in; assembly and export format are still open. |
+
+Between stages 2 and 5 there is also a **rewrite pass** system: plain-English instructions ("normalize the dialect spellings for narration") applied to the script as a reviewable diff, so the text can be fixed for the ear without touching the source.
+
+## Requirements
+
+- Linux, Python 3.11+
+- An NVIDIA GPU. The pipeline was developed on 16GB; it runs on less, but see [docs/setup.md](docs/setup.md) — the model-server settings that matter are the ones you size against your own VRAM, and the defaults here are **measurements from one machine, not universal recommendations.**
+- Three local services, each replaceable and each configurable from the UI:
+  - an **OpenAI-compatible LLM server** (llama.cpp, ollama, vLLM, …)
+  - a **Qwen3-TTS server** for speech synthesis
+  - a **seed-vc server** for voice conversion
+- `ffmpeg` on PATH
+- An Obsidian vault directory (or any directory — Obsidian is only for browsing the character notes it writes)
+
+## Quickstart
+
+```bash
+python -m venv .venv && .venv/bin/pip install -e .
+export AUDIOBOOK_VAULT=~/AudioBookVault      # where character notes and audio go
+cd web && ../.venv/bin/python -m uvicorn server:app --port 8000
+```
+
+Open <http://localhost:8000>, drop a book on Step 1, and work down the panels. Every stage reports progress live and can be resumed after a restart — a long run is expected to be interrupted.
+
+There is also a CLI (`main.py`) covering stages 1–2, and thin per-stage wrappers in `scripts/voice_pipeline/`.
+
+## Documentation
+
+- **[docs/setup.md](docs/setup.md)** — the three model servers, environment variables, and how to size them against your own hardware
+- **[docs/pipeline.md](docs/pipeline.md)** — each stage in detail and exactly what it writes to disk
+- **[docs/configuration.md](docs/configuration.md)** — paths, backend addresses, and exposing the UI safely
+- **[PROJECT_PLAN.md](PROJECT_PLAN.md)** — the working engineering log: every decision, the measurements behind it, and what's still open
+
+## A note on scope
+
+This is a personal project built around one person's hardware and reading taste, published because the approach may be useful. It is **not** packaged for general use yet: paths assume a Linux layout, the model servers are expected to already exist, and there is no installer. `AI Prompts/` holds the nine prompts the pipeline sends — they are the most portable part of it.
+
+**It has no authentication of its own.** Do not expose it to the internet without reading [docs/configuration.md](docs/configuration.md) first.

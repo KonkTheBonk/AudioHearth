@@ -1,0 +1,328 @@
+"""Access control for running this server anywhere but the local machine.
+
+The backend was written for a single trusted operator on localhost and has
+no authentication of its own -- every endpoint is reachable by anyone who
+can reach the port. That is fine bound to 127.0.0.1 and survivable on a
+private LAN/WireGuard, but it is not fine on a public URL, which is what a
+Cloudflare tunnel creates. This module is the app-level half of making that
+safe; the other half is whatever sits in front of the tunnel. See
+DEPLOYMENT.md.
+
+Independent controls, all off by default so a purely local run behaves
+exactly as before:
+
+  AUDIOBOOK_READ_ONLY=1
+      Reject state-changing requests (POST/PUT/PATCH/DELETE) with 403.
+      Fail-closed by verb rather than by an endpoint list: a new mutating
+      endpoint added later is blocked automatically, whereas a list would
+      silently not cover it. The handful of POSTs that only read are then
+      exempted by exact path (READ_ONLY_ALLOWED_POSTS) -- an exemption has
+      to be added deliberately, one endpoint at a time, which is the
+      property worth keeping.
+
+  AUDIOBOOK_LINK_TOKEN=<random string>
+      Secret-link access: the token is the credential and it travels in the
+      link you send (https://host/?k=TOKEN). The first request exchanges it
+      for a cookie and the app redirects to a clean URL, so nothing is asked
+      of the visitor and the token stops showing in the address bar.
+
+      This exists for the actual sharing case: non-technical people giving
+      feedback. Any login prompt -- Cloudflare's email + one-time PIN, or a
+      browser password dialog -- is where most of them give up. Cloudflare
+      Access cannot do zero-friction without also doing zero-authentication
+      (only a Bypass policy skips the login screen, and that disables Access
+      entirely), so this is the app's own middle ground: one click for them,
+      still not world-readable, and revocable by changing the variable.
+
+      Weaker than a password by design -- a link is forwardable and lands in
+      chat logs and browser history -- but strictly better than public, and
+      the whole audiobook is behind it. Generate one with:
+          python -c "import secrets; print(secrets.token_urlsafe(32))"
+
+  AUDIOBOOK_PASSWORD=some-shared-passphrase
+      Put HTTP Basic Auth in front of everything, so sharing the app means
+      sharing a URL and a password and nothing else. Cloudflare Access has
+      no shared-password policy type -- its selectors are all identity-based
+      (email, one-time PIN, IdP group, service token, IP, country) -- so
+      this is the app's own, and it is what makes "just a password" possible
+      at all. Set AUDIOBOOK_USERNAME too if the default ("reader") is not
+      wanted; the browser's native prompt asks for both.
+
+      Basic Auth sends the password reversibly encoded, so this is only
+      meaningful over HTTPS -- which the tunnel provides. Never expose it
+      over plain http.
+
+  AUDIOBOOK_PUBLIC_HOST=audiobook.example.com
+      The hostname the tunnel serves. Without it, _require_local_origin
+      403s every request that arrives with that Origin, because it only
+      accepts loopback/private addresses on port 8000 -- i.e. exposing the
+      app would break exactly the seven endpoints that carry the check.
+
+  AUDIOBOOK_ACCESS_LOG=/path/to/visitors.log
+      One line per request with the *real* client, for watching a shared
+      instance. Uvicorn's own access log records cloudflared's address --
+      127.0.0.1 for every visitor alike -- so it cannot answer "who is
+      hitting this". Cloudflare puts the origin address in CF-Connecting-IP
+      and the country in CF-IPCountry; this reads those. Off unless set.
+
+  AUDIOBOOK_ALLOWED_ROOTS=/path/one:/path/two
+      Roots that PATCH /api/config's vault_path/output_dir must stay under.
+      Unset means "the parents of whatever is configured right now, plus the
+      repo directory", which permits the realistic edit (switch to a sibling
+      vault) and refuses the dangerous one (repoint the vault at $HOME or /
+      and then let POST /api/characters/reset delete under it).
+
+Read once at import: these are deployment settings, and a mid-run flip of
+READ_ONLY would be a confusing thing to allow over an unauthenticated API.
+"""
+import base64
+import binascii
+import hmac
+import ipaddress
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
+READ_ONLY = _flag("AUDIOBOOK_READ_ONLY")
+PUBLIC_HOST = (os.environ.get("AUDIOBOOK_PUBLIC_HOST") or "").strip().lower() or None
+PASSWORD = os.environ.get("AUDIOBOOK_PASSWORD") or None
+USERNAME = os.environ.get("AUDIOBOOK_USERNAME") or "reader"
+LINK_TOKEN = os.environ.get("AUDIOBOOK_LINK_TOKEN") or None
+
+ACCESS_LOG_PATH = os.environ.get("AUDIOBOOK_ACCESS_LOG") or None
+
+LINK_COOKIE = "ab_link"
+LINK_PARAM = "k"
+# Long-lived on purpose: a re-prompt is the friction this mode exists to
+# avoid, and the token is revoked by changing the env var, not by expiry.
+LINK_COOKIE_MAX_AGE = 90 * 24 * 3600
+
+MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+# POSTs that write nothing and start no job: they compute a few CAMPPlus
+# embeddings over clips that already exist and return the numbers. POST only
+# because the request carries a body (threshold, character index), which is
+# also why the verb rule can't tell them apart from the real mutations.
+# Kept as exact paths, never prefixes -- a prefix would quietly cover
+# whatever gets mounted underneath it later.
+#
+# Both call seed-vc, so an exempted endpoint is not free: it can occupy the
+# GPU briefly. That's accepted here because inspecting a cast without being
+# able to check whether two voices collide is most of the value gone.
+# Anything that generates audio, calls the LLM, or touches a file stays
+# blocked no matter how read-only it looks from the client side.
+READ_ONLY_ALLOWED_POSTS = frozenset({
+    "/api/voices/neutral/similarity",
+    "/api/emotion-pack/check-consistency",
+})
+
+READ_ONLY_MESSAGE = (
+    "This instance is running in read-only mode -- browsing, playback and "
+    "the similarity checks work, but nothing can be generated, edited or deleted."
+)
+
+
+def blocks(method: str, path: str) -> bool:
+    """True if read-only mode should reject this request."""
+    if not READ_ONLY or method not in MUTATING_METHODS:
+        return False
+    return path.rstrip("/") not in READ_ONLY_ALLOWED_POSTS
+
+
+BASIC_REALM = 'Basic realm="Audiobook Studio", charset="UTF-8"'
+
+
+def _password_matches(authorization: str | None) -> bool:
+    """Validate an HTTP Basic Authorization header against AUDIOBOOK_PASSWORD.
+
+    compare_digest on both fields so a wrong password can't be recovered a
+    character at a time from response timing; the username is compared the
+    same way for the same reason, and both are compared even once one has
+    already failed.
+    """
+    if PASSWORD is None or not authorization:
+        return False
+    scheme, _, encoded = authorization.partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        decoded = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return False
+    user, sep, supplied = decoded.partition(":")
+    if not sep:
+        return False
+    user_ok = hmac.compare_digest(user, USERNAME)
+    pass_ok = hmac.compare_digest(supplied, PASSWORD)
+    return user_ok and pass_ok
+
+
+def _token_matches(candidate: str | None) -> bool:
+    if LINK_TOKEN is None or not candidate:
+        return False
+    return hmac.compare_digest(candidate, LINK_TOKEN)
+
+
+# What authenticate() reports back, so the caller doesn't re-derive it.
+AUTH_OPEN = "open"          # nothing configured -- the local default
+AUTH_OK = "ok"              # already carries a valid credential
+AUTH_NEW_LINK = "new-link"  # valid ?k= -- caller should set the cookie
+AUTH_DENY = "deny"
+
+
+def authenticate(authorization: str | None, cookie: str | None, query_token: str | None) -> str:
+    """Decide whether a request may proceed, given every credential it carries.
+
+    Any *configured* method is sufficient -- password or link token, not
+    both. Configuring neither leaves the app open, which is what a local run
+    wants and why this can't just default to deny.
+
+    Deliberately takes plain strings rather than a Request: it keeps this
+    module free of the web framework, so it stays directly testable.
+    """
+    if PASSWORD is None and LINK_TOKEN is None:
+        return AUTH_OPEN
+    if _password_matches(authorization):
+        return AUTH_OK
+    if _token_matches(cookie):
+        return AUTH_OK
+    if _token_matches(query_token):
+        return AUTH_NEW_LINK
+    return AUTH_DENY
+
+
+def client_description(headers, fallback_host: str | None) -> str:
+    """Who this request is really from, as one compact field.
+
+    Behind cloudflared the socket peer is always 127.0.0.1, so the peer
+    address identifies nothing. Cloudflare supplies the origin address in
+    CF-Connecting-IP and a two-letter country in CF-IPCountry; when those
+    are absent (direct LAN access) this falls back to the peer.
+
+    Both headers are trusted only because nothing but cloudflared can reach
+    the port in the intended deployment -- the read-only instance binds
+    127.0.0.1. If it is ever bound to a routable address, a client can send
+    whatever CF-Connecting-IP it likes and this becomes decorative. That is
+    a logging concern, never an authorization one: nothing here feeds a
+    permission decision.
+    """
+    ip = headers.get("cf-connecting-ip") or fallback_host or "?"
+    country = headers.get("cf-ipcountry")
+    return f"{ip} [{country}]" if country else ip
+
+
+def deny_with_prompt() -> bool:
+    """Whether a rejected request should get a 401 Basic-Auth challenge.
+
+    Only when a password is actually configured. In link-token mode the
+    browser prompt would be unanswerable -- there is no password to type --
+    so a rejection there is a plain 403 page instead.
+    """
+    return PASSWORD is not None
+
+_REPO_DIR = Path(__file__).resolve().parent.parent
+
+
+def _configured_roots() -> list[Path]:
+    """Default allowlist: the parent of each currently configured path.
+
+    The parent rather than the path itself so that the ordinary edit --
+    pointing the app at a different book vault sitting beside this one --
+    still works without anyone having to set an env var. Imported lazily
+    (inside the function) because config imports fileio, and access.py is
+    imported from server.py before the rest of the app is wired up.
+    """
+    import config
+
+    roots = [_REPO_DIR]
+    cfg = config.load()
+    for key in ("vault_path", "output_dir"):
+        value = cfg.get(key)
+        if not value:
+            continue
+        try:
+            roots.append(Path(value).expanduser().resolve().parent)
+        except OSError:
+            pass
+    return roots
+
+
+def allowed_roots() -> list[Path]:
+    raw = os.environ.get("AUDIOBOOK_ALLOWED_ROOTS", "").strip()
+    if not raw:
+        return _configured_roots()
+    roots = []
+    for part in raw.split(os.pathsep):
+        part = part.strip()
+        if part:
+            roots.append(Path(part).expanduser().resolve())
+    return roots or _configured_roots()
+
+
+def check_path(value: str, field: str) -> str:
+    """Validate a user-supplied absolute path, returning it normalized.
+
+    Raises ValueError with a message meant to be shown to the user. Resolves
+    before comparing so `/allowed/../etc` and a symlink pointing out of the
+    tree are both caught -- string prefix matching alone catches neither.
+    """
+    if not value or not value.strip():
+        raise ValueError(f"{field} cannot be empty.")
+    path = Path(value.strip()).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"{field} must be an absolute path.")
+    resolved = path.resolve()
+    roots = allowed_roots()
+    for root in roots:
+        if resolved == root or root in resolved.parents:
+            return str(resolved)
+    listed = ", ".join(str(r) for r in roots)
+    raise ValueError(
+        f"{field} must be inside one of the allowed roots ({listed}). "
+        "Set AUDIOBOOK_ALLOWED_ROOTS to permit somewhere else."
+    )
+
+
+def origin_allowed(origin: str, local_port: int) -> bool:
+    """True if `origin` may make a state-changing request to this server.
+
+    Accepts loopback/private addresses on `local_port` (the direct-access
+    case: localhost, LAN, WireGuard) and, when configured, the public
+    hostname over https on its implicit port (the tunnel case -- cloudflared
+    terminates TLS and forwards, so the browser's Origin carries the public
+    name and no port, never :8000).
+    """
+    parsed = urlparse(origin)
+    host = (parsed.hostname or "").lower()
+
+    if PUBLIC_HOST and host == PUBLIC_HOST:
+        return parsed.scheme == "https" and parsed.port in (None, 443)
+
+    if parsed.port != local_port:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_private
+    except (ValueError, TypeError):
+        return False
+
+
+def describe() -> dict:
+    """What the frontend needs to render the mode. Never includes the
+    allowlist contents (local filesystem paths) or anything about the
+    password beyond whether one is set -- this is served over the public
+    URL."""
+    return {
+        "read_only": READ_ONLY,
+        "public_host": PUBLIC_HOST,
+        "password_protected": PASSWORD is not None,
+        "link_protected": LINK_TOKEN is not None,
+    }

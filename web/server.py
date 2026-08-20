@@ -1,0 +1,3101 @@
+"""Web backend for the audiobook pipeline -- Phase 1 (stages 1-4: ingest,
+chapters, characters, scene chunking), plus stage 5a (voice enrichment,
+pulled forward), plus real-usage-feedback fixes (progress, resumability,
+cancellation, resource monitoring). See PROJECT_PLAN.md and the approved
+plans for scope/decisions. Calls the same lib/ functions main.py's CLI
+uses, directly, bypassing main.py's interactive input() prompts entirely
+rather than modifying main.py -- this is a parallel entry point, not a
+replacement.
+
+Run with: uvicorn server:app --reload --app-dir web --port 8000
+"""
+import difflib
+import hashlib
+import json
+import logging
+import re
+import shutil
+import subprocess
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlencode
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import access
+import audio_qc
+import chapters
+import character_modeling
+import characters_store
+import config
+import emotion_conversion
+import endpoints
+import fileio
+import generic_cast
+import generic_pool
+import jobs
+import llm
+import narration
+import resource_monitor
+import scene_chunking
+import script_enhancement
+import seed_registry
+import series_migration
+import seed_vc
+import speaker_matching
+import text_hygiene
+import tts
+import voice_enrichment
+import voice_paths
+import watermark
+import voice_generation
+import voice_samples
+from formater import DocumentConverter
+
+app = FastAPI(title="Audiobook Studio backend")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# Visitor log -- separate from uvicorn's access log, which records
+# cloudflared's address (127.0.0.1) for every tunnelled visitor alike and so
+# can't answer "who is hitting this". Warnings always reach the console;
+# the full per-request stream is written only when AUDIOBOOK_ACCESS_LOG is
+# set, so a local run gains nothing to read and nothing to rotate.
+_visitor_log = logging.getLogger("audiobook.visitors")
+_visitor_log.setLevel(logging.INFO)
+_visitor_log.propagate = False  # the file is its own stream, not console noise
+if access.ACCESS_LOG_PATH:
+    _visitor_handler = logging.FileHandler(access.ACCESS_LOG_PATH, encoding="utf-8")
+    _visitor_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    _visitor_log.addHandler(_visitor_handler)
+
+
+@app.middleware("http")
+async def _gate_request(request: Request, call_next):
+    """Authentication, then read-only enforcement, in that order.
+
+    Both live in one middleware so the order is visible rather than implied
+    by registration order: an unauthenticated request must not learn what
+    read-only mode would have said.
+
+    Two ways in, either sufficient, both no-ops when unset (the local
+    default): a shared password over HTTP Basic, or a secret link carrying
+    ?k=<token>. The link exists because the people this gets shared with are
+    non-technical, and every login prompt -- Cloudflare's email + one-time
+    PIN, or a browser password dialog -- is somewhere they can bounce off.
+    See access.py for why Cloudflare Access can't cover that case.
+
+    Middleware rather than a router-wide dependency on purpose: this has to
+    hold for every route including ones added later, and a dependency list
+    is something a new endpoint can forget to join. Read-only is keyed on
+    the HTTP verb, minus a short explicit exemption list for the POSTs that
+    only read -- again, access.py.
+    """
+    started = time.monotonic()
+    verdict = access.authenticate(
+        request.headers.get("authorization"),
+        request.cookies.get(access.LINK_COOKIE),
+        request.query_params.get(access.LINK_PARAM),
+    )
+
+    if verdict == access.AUTH_DENY:
+        response = _unauthenticated_response()
+    elif access.blocks(request.method, request.url.path):
+        response = JSONResponse({"detail": access.READ_ONLY_MESSAGE}, status_code=403)
+    # Only a navigation can be redirected: bouncing a POST through a 303
+    # would turn it into a GET and drop its body. Anything else carrying a
+    # valid token is served normally and just collects the cookie on the way
+    # out, so it never has to send the token twice.
+    elif verdict == access.AUTH_NEW_LINK and request.method in ("GET", "HEAD"):
+        response = _accept_link_token(request)
+    else:
+        response = await call_next(request)
+        if verdict == access.AUTH_NEW_LINK:
+            _set_link_cookie(response, request)
+
+    _log_visitor(request, response, verdict, time.monotonic() - started)
+    return response
+
+
+def _log_visitor(request: Request, response, verdict: str, elapsed: float) -> None:
+    """One line per request naming the real client.
+
+    A rejection is always logged, at WARNING, even with no access log
+    configured -- a burst of them on a shared instance is the one thing you
+    would want to notice without having opted in first. Everything else goes
+    to AUDIOBOOK_ACCESS_LOG only, so a local run stays as quiet as before.
+
+    /api/status is excluded for the same reason it's excluded from uvicorn's
+    access log: every open tab polls it every 3s and it would bury the rest.
+    """
+    who = access.client_description(request.headers, request.client.host if request.client else None)
+
+    if verdict == access.AUTH_DENY:
+        # Console via uvicorn's own logger so it shows up wherever the server
+        # output is being watched, file as well when one is configured.
+        logging.getLogger("uvicorn.error").warning("DENIED %s %s %s", who, request.method, request.url.path)
+        if access.ACCESS_LOG_PATH:
+            _visitor_log.warning("DENIED %s %s %s", who, request.method, request.url.path)
+        return
+
+    if access.ACCESS_LOG_PATH is None or request.url.path == "/api/status":
+        return
+    _visitor_log.info("%s %s %s -> %s (%.0fms)", who, request.method, request.url.path,
+                      response.status_code, elapsed * 1000)
+
+
+def _unauthenticated_response():
+    """401 with a Basic challenge when there's a password to type, otherwise
+    a plain 403 page -- in link-token mode a browser prompt is unanswerable,
+    so it would just look broken. The page deliberately says nothing about
+    what this instance is beyond "you need the full link"."""
+    if access.deny_with_prompt():
+        return JSONResponse(
+            {"detail": "Authentication required."},
+            status_code=401,
+            headers={"WWW-Authenticate": access.BASIC_REALM},
+        )
+    return HTMLResponse(
+        "<title>Audiobook Studio</title>"
+        "<div style='font:16px/1.5 system-ui;max-width:34em;margin:16vh auto;padding:0 1.5em'>"
+        "<h1 style='font-size:20px'>This link is incomplete</h1>"
+        "<p>Open the full link you were sent -- it ends in a long access key. "
+        "Copying only part of it, or the address from the bar after it was trimmed, "
+        "lands here.</p></div>",
+        status_code=403,
+    )
+
+
+def _accept_link_token(request: Request):
+    """Exchange a valid ?k=<token> for a cookie, then redirect to the same
+    URL without it.
+
+    The redirect is the point: the token stops showing in the address bar,
+    in screenshots, and in anything the visitor copies out of it, while the
+    cookie keeps audio and SSE working without the query param being on
+    every request. 303 so the follow-up is always a GET. Other query params
+    are preserved -- dropping them would break any link that carries both.
+    """
+    kept = [(k, v) for k, v in request.query_params.multi_items() if k != access.LINK_PARAM]
+    target = request.url.path + ("?" + urlencode(kept) if kept else "")
+    response = RedirectResponse(target, status_code=303)
+    _set_link_cookie(response, request)
+    return response
+
+
+def _set_link_cookie(response, request: Request) -> None:
+    """Secure only when the request actually arrived over TLS -- cloudflared
+    forwards plain http to us and says so in X-Forwarded-Proto, so trusting
+    request.url.scheme alone would never set Secure behind the tunnel, while
+    setting it unconditionally would silently drop the cookie for anyone
+    testing over http on the LAN."""
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    is_https = forwarded == "https" or request.url.scheme == "https"
+    response.set_cookie(
+        access.LINK_COOKIE, access.LINK_TOKEN,
+        max_age=access.LINK_COOKIE_MAX_AGE,
+        httponly=True,       # no reason for JS to read it; keeps it out of XSS reach
+        samesite="lax",      # the link is followed from chat/email, so strict would drop it
+        secure=is_https,
+        path="/",
+    )
+
+
+if access.READ_ONLY:
+    logging.getLogger("uvicorn.error").warning("READ-ONLY MODE: state-changing requests will be rejected with 403.")
+if access.PASSWORD:
+    logging.getLogger("uvicorn.error").warning(
+        "Password protection ON (user %r). Basic Auth sends the password reversibly "
+        "encoded -- serve this over HTTPS only.", access.USERNAME)
+if access.LINK_TOKEN:
+    logging.getLogger("uvicorn.error").warning(
+        "Secret-link access ON. Share: https://<public host>/?%s=<the token> "
+        "-- anyone holding that link is in, so treat it as the credential it is.",
+        access.LINK_PARAM)
+if access.PUBLIC_HOST:
+    logging.getLogger("uvicorn.error").warning(
+        "Public host configured as %s -- make sure Cloudflare Access (or equivalent) "
+        "sits in front of it; this app has no authentication of its own.", access.PUBLIC_HOST)
+
+
+class _QuietPollingFilter(logging.Filter):
+    """Uvicorn's access log otherwise logs every /api/status poll (every
+    ~3s per open browser tab, for the resource-monitor panel) at the same
+    level as everything else -- found live this drowns out real pipeline
+    output in the same terminal. Everything else still logs normally.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/api/status" not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPollingFilter())
+
+# The llama-cpp router container -- see PROJECT_PLAN.md's job-cancellation
+# notes: this is a llama-swap-style router with no client-facing force-
+# unload endpoint, so the reliable way to abort a stuck generation is
+# restarting its container outright. Confirmed a dedicated container,
+# separate from searxng/open-webui.
+LLAMA_CPP_CONTAINER = "ai-stack_llama-cpp_1"
+# The compose project this container belongs to -- confirmed via `podman
+# inspect`'s compose labels. `up -d llama-cpp` (not a bare `up -d`) matters:
+# this project also defines searxng and open-webui, and a bare `up -d`
+# brings all three up regardless of which the user actually stopped.
+LLAMA_CPP_COMPOSE_DIR = "/mnt/SteamSSD/ai-stack"
+LLAMA_CPP_COMPOSE_SERVICE = "llama-cpp"
+# The qwen3-tts + seed-vc containers -- both under ai-tts's own compose
+# project, separate from ai-stack's LLM. seed-vc is profile-gated
+# (COMPOSE_PROFILES=vc) in that compose file, so `up -d` needs that env var
+# set or it silently no-ops on seed-vc specifically (confirmed live during
+# this session's voice-path migration work).
+TTS_CONTAINERS = ["ai-tts_qwen3-tts_1", "ai-tts_seed-vc_1"]
+TTS_COMPOSE_DIR = "/mnt/SteamSSD/ai-tts"
+TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
+
+
+# -- helpers -----------------------------------------------------------
+
+
+def _book_text_path(name: str) -> Path:
+    return config.output_dir() / f"{name}.txt"
+
+
+def _book_chapters_path(name: str) -> Path:
+    return config.output_dir() / f"{name}.chapters.json"
+
+
+def _book_volumes_path(name: str) -> Path:
+    return config.output_dir() / f"{name}.volumes.json"
+
+
+def _read_chapters(name: str) -> list:
+    path = _book_chapters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No chapters detected yet -- run /api/chapters/detect first.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _read_volumes(name: str) -> list:
+    """The books making up this project, newest last.
+
+    Synthesizes a single volume-1 entry for a project ingested before series
+    support existed, and deliberately does NOT write it back: a project that
+    never gets a second book should stay byte-identical on disk. Only
+    /api/ingest/append ever materializes this file.
+
+    Boundaries are authoritative in chapters.json's `volume` key (absent
+    means 1); this file only carries per-volume titles and provenance. If
+    the two ever disagree, chapters.json wins.
+    """
+    path = _book_volumes_path(name)
+    if path.is_file():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    text_path = _book_text_path(name)
+    if not text_path.is_file():
+        return []
+    text = text_path.read_text(encoding="utf-8")
+    chapters = []
+    if _book_chapters_path(name).is_file():
+        try:
+            chapters = json.loads(_book_chapters_path(name).read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            chapters = []
+    indices = [c["index"] for c in chapters] or [None]
+    return [{
+        "volume": 1,
+        "title": name,
+        "source_file": None,
+        "source_sha256": None,
+        "char_start": 0,
+        # len(text), NOT the last chapter's end -- a book usually has back
+        # matter after its final chapter, and volume 2's text starts after
+        # all of it.
+        "char_end": len(text),
+        "chapter_start": indices[0],
+        "chapter_end": indices[-1],
+        "word_count": len(text.split()),
+        "ingested_at": None,
+    }]
+
+
+def _rebase_chapters(new_chapters: list, offset: int, volume: int, total_len: int) -> list:
+    """Shift a freshly-detected chapter list onto its place in the combined
+    book text and tag it with its volume.
+
+    Indices are deliberately left as-is, starting at 1: each book keeps its
+    own chapter numbering, and the "B<n> " label prefix
+    (character_modeling.merge_short_chapters) is what makes labels unique.
+    """
+    rebased = []
+    for chapter in new_chapters:
+        rebased.append({
+            **chapter,
+            "start": chapter["start"] + offset,
+            "end": min(chapter["end"] + offset, total_len),
+            "volume": volume,
+        })
+    return rebased
+
+
+def _convert_upload(dest: Path) -> tuple:
+    """Saved upload -> (text, native_chapters|None, watermark_lines).
+
+    Extracted verbatim from ingest() so append can reuse the exact same
+    conversion, including the epub native-TOC special case and every 400 it
+    raises -- since extended with a non-destructive watermark check.
+
+    The hook DETECTS and returns the pages unchanged. main.py's CLI hook
+    strips on the spot after asking at a prompt, which a single HTTP request
+    can't do; here the detection is carried out as data and the decision
+    happens later, in the UI, against the finished text (see
+    text_hygiene.watermark_finding). Detection needs page boundaries, so it
+    can only happen here -- but nothing is removed here.
+    """
+    ext = dest.suffix.lower()
+    if ext in (".rar", ".zip"):
+        raise HTTPException(400, "Archives aren't supported by the web ingest endpoint yet -- use main.py's CLI.")
+
+    text, native_chapters = None, None
+    if ext == ".epub":
+        try:
+            text, native_chapters = chapters.extract_epub(str(dest))
+        except ValueError:
+            text = None  # no native TOC -- fall through to the normal convert path
+
+    detected = []
+
+    def _capture(pages):
+        leading, trailing = watermark.detect_repeating_blocks(pages)
+        detected.extend(leading + trailing)
+        return pages
+
+    if text is None:
+        converter = DocumentConverter(watermark_hook=_capture)
+        try:
+            result = converter.convert(str(dest))
+        except (NotImplementedError, ValueError, FileNotFoundError) as e:
+            raise HTTPException(400, f"Failed to convert {dest.name}: {e}")
+        if isinstance(result, dict):
+            raise HTTPException(400, "This file expanded into multiple books -- not supported by web ingest yet.")
+        text = result
+    return text, native_chapters, detected
+
+
+def _characters_path(book_name: str) -> Path:
+    return config.vault_path() / book_name / "characters.json"
+
+
+_ALLOWED_ORIGIN_PORT = 8000
+
+
+def _require_local_origin(request: Request) -> None:
+    """Blocks a cross-origin form POST to a bodyless endpoint -- those don't
+    trigger a CORS preflight the way the JSON-body endpoints incidentally
+    do, so they'd otherwise be reachable from any page a user has open.
+    Only checked when an Origin header is present -- a same-origin request
+    may or may not send one depending on browser/method, so a missing
+    header can't be used to prove anything either way.
+
+    Accepts localhost/loopback OR any private-range address (LAN, WireGuard
+    -- ipaddress.is_private covers RFC1918 + loopback + link-local in one
+    check), port 8000 only. Originally a fixed two-string set assuming
+    uvicorn only ever binds 127.0.0.1 -- widened once this server started
+    actually being run with --host 0.0.0.0 for real LAN/WireGuard access
+    (see the module's `Run with:` line), at which point the old hardcoded
+    set would have 403'd every legitimate request from that access pattern.
+    Still meaningful even on a private network: without this, any other
+    page open in the same browser could POST to these endpoints using
+    nothing but the fact that the server happens to be reachable.
+
+    Behind a tunnel the browser's Origin is the public https hostname with
+    no port, which none of the above accepts -- set AUDIOBOOK_PUBLIC_HOST
+    so those requests are recognised instead of 403'd. The decision itself
+    lives in access.origin_allowed(); this stays the FastAPI adapter.
+    """
+    origin = request.headers.get("origin")
+    if origin is None:
+        return
+    if not access.origin_allowed(origin, _ALLOWED_ORIGIN_PORT):
+        raise HTTPException(403, "Cross-origin request blocked.")
+
+
+def _start_job(fn, book_name: str, kind: str) -> str:
+    """jobs.start(), converting a same-book conflict into a clear 409
+    instead of letting two jobs race on the same files -- see
+    jobs.BookBusyError's docstring for why this matters even with
+    resumability already in place. `kind` ("extract" | "enrich" | "chunk")
+    lets a client that reconnects after a reload (GET /api/jobs/active)
+    know which panel's progress bar/console to re-attach to.
+    """
+    try:
+        return jobs.start(fn, book_name=book_name, kind=kind)
+    except jobs.BookBusyError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.get("/api/jobs/active")
+def active_jobs(book_name: str = None):
+    """Any job(s) still running for a book -- lets the frontend, on page
+    load, discover "there's already a job going" and re-attach its SSE
+    listener + progress UI instead of only finding out via a 409 the next
+    time someone clicks the button. Found live: a page reload mid-job left
+    the backend running fine but the UI with no idea it was still going.
+    """
+    book_name = book_name or config.book_name()
+    return {"jobs": [{"job_id": j.id, "kind": j.kind} for j in jobs.active_for_book(book_name)]}
+
+
+@app.get("/api/config")
+def get_config():
+    """The configured paths, plus the access mode so the UI can render
+    itself read-only instead of offering buttons that will 403."""
+    return {**config.load(), **access.describe()}
+
+
+class ConfigUpdate(BaseModel):
+    vault_path: str = None
+    output_dir: str = None
+
+
+@app.patch("/api/config")
+def update_config(req: ConfigUpdate, _: None = Depends(_require_local_origin)):
+    """Repoint the vault/output directories.
+
+    Both values are validated against an allowlist of roots (access.py)
+    rather than taken as-is. They used to be: any absolute path was
+    accepted, and vault_path is the tree POST /api/characters/reset deletes
+    under -- so an unvalidated write here escalated straight to arbitrary
+    deletion. Kept as a 400 with the allowed roots named, since the usual
+    cause is a legitimate typo, not an attack.
+    """
+    updates = {}
+    for field, value in (("vault_path", req.vault_path), ("output_dir", req.output_dir)):
+        if value is None:
+            continue
+        try:
+            updates[field] = access.check_path(value, field)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    return config.update(**updates)
+
+
+# -- baked-in LLM prompts (Text processing -> Advanced) -----------------------
+# Read-only for now, deliberately. Three things have to be true before these
+# become editable, and none of them are yet:
+#   1. Every one is read by llm.load_prompt() at IMPORT time into a module
+#      constant, so an edit doesn't take effect until the process restarts.
+#   2. Placeholders are filled with str.replace(), not str.format -- so a
+#      renamed or deleted {placeholder} raises nothing at all. The prompt
+#      just goes to the model with the literal "{chapter_text}" still in it
+#      and the chapter missing, and the first sign of trouble is junk output
+#      hours later. A save would have to validate the placeholder set.
+#   3. This isn't a git repo, so "restore the default" means shipping a
+#      pristine copy alongside the live one.
+# Showing them costs none of that and answers the question that actually
+# comes up ("what exactly is it asking the model?").
+#
+# `splits` records whether the LOADER honours the ---SEPARATOR--- marker, and
+# is per-prompt data rather than inferred from the file, because those two
+# disagree: four prompt files contain the marker and only scene_chunking
+# splits on it. In the other three the marker is sent to the model as a
+# literal line -- a leftover from a system/user-prompt refactor that was only
+# finished for one loader. Harmless enough that two full books were produced
+# through it, but the panel should say what happens, not what looks intended.
+
+PROMPT_STAGES = [
+    ("prompt_to_verify_chapters", "Step 1 -- chapter verification", "lib/chapters.py", True, False),
+    ("prompt_to_extract_characters", "Step 2 -- Phase A, per-chapter character extraction", "lib/character_modeling.py", True, False),
+    ("prompt_to_cluster_aliases", "Step 2 -- Phase B1, alias clustering", "lib/character_modeling.py", True, False),
+    ("prompt_to_consolidate_character", "Step 2 -- Phase B2, per-character consolidation", "lib/character_modeling.py", True, False),
+    ("prompt_to_infer_orphan_speaker_demographics", "Step 2 -- casting speakers with no profile", "lib/character_modeling.py", True, False),
+    ("prompt_to_run_on_chunk", "Step 2 -- scene chunking / script generation", "lib/scene_chunking.py", True, True),
+    ("prompt_to_enrich_voice_profile", "Step 3 -- voice profile enrichment", "lib/voice_enrichment.py", True, False),
+    # Kept and shown because they are still real prompts this project sends --
+    # just not from anything in the repo. Their callers are one-off experiment
+    # scripts that live outside version control (local/experiments/), so the
+    # panel says so rather than naming a path a reader can't open.
+    ("prompt_to_classify_line_emotions", "experiment script only", "local experiment script (not in repo)", False, False),
+    ("prompt_to_identify_character_emotions", "experiment script only", "local experiment script (not in repo)", False, False),
+]
+
+# A real placeholder is a lowercase snake_case name in braces. Deliberately
+# not string.Formatter().parse(): these are .replace() templates, so the JSON
+# examples the prompts are full of ({"speaker": ...}) are ordinary text, and
+# a format-based reading reports them as placeholders that need filling.
+_PLACEHOLDER_RE = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+
+
+@app.get("/api/prompts")
+def list_prompts():
+    """Every prompt the pipeline sends, in pipeline order."""
+    out = []
+    for name, stage, used_by, live, splits in PROMPT_STAGES:
+        path = llm.PROMPTS_DIR / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        has_marker = "---SEPARATOR---" in text
+        out.append({
+            "name": name,
+            "stage": stage,
+            "used_by": used_by,
+            "live": live,
+            "chars": len(text),
+            "placeholders": sorted(set(_PLACEHOLDER_RE.findall(text))),
+            "splits": splits and has_marker,
+            "inert_marker": has_marker and not splits,
+            "text": text,
+        })
+    return {"prompts": out, "editable": False,
+            "note": "Read-only: these are loaded into module constants at import time, so an "
+                    "edit wouldn't take effect until the server restarts."}
+
+
+# -- text hygiene (Import) -----------------------------------------------------
+
+
+def _book_hygiene_path(name: str) -> Path:
+    return config.output_dir() / f"{name}.hygiene.json"
+
+
+def _read_watermark_lines(name: str) -> list:
+    path = _book_hygiene_path(name)
+    if not path.is_file():
+        return []
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("watermark_lines") or []
+    except (ValueError, OSError):
+        return []
+
+
+def _write_watermark_lines(name: str, lines: list, merge: bool = False) -> None:
+    """Persist what the conversion-time watermark check found.
+
+    Persisted because it is the one finding that CANNOT be recomputed later:
+    detection needs page boundaries, and by the time anything reads the book
+    again there is only one long string. Merged on append so a second source
+    PDF's watermark doesn't erase the first one's -- the lines are matched
+    literally, so a stale entry simply stops matching anything.
+    """
+    existing = _read_watermark_lines(name) if merge else []
+    combined = list(dict.fromkeys([*existing, *(l.strip() for l in lines if l.strip())]))
+    if not combined and not _book_hygiene_path(name).is_file():
+        return  # nothing found and nothing stored -- don't create the file
+    fileio.atomic_write_text(_book_hygiene_path(name), json.dumps({"watermark_lines": combined}, indent=2))
+
+
+def _hygiene_report(name: str, text: str = None) -> dict:
+    """Everything flagged in the current book text. Recomputed per call
+    rather than cached: it runs in ~0.3s on a 2M-character book, and a cache
+    would only create a way for the report to disagree with the text."""
+    if text is None:
+        path = _book_text_path(name)
+        if not path.is_file():
+            return {"findings": [], "total": 0}
+        text = path.read_text(encoding="utf-8")
+    findings = text_hygiene.scan(text)
+    watermark_finding = text_hygiene.watermark_finding(text, _read_watermark_lines(name))
+    if watermark_finding:
+        findings.insert(0, watermark_finding)
+    return {"findings": findings, "total": sum(f["count"] for f in findings)}
+
+
+def _book_has_downstream_work(name: str) -> bool:
+    """Has anything been produced FROM the text yet?
+
+    Cleaning the text shifts every character offset after the first edit, so
+    it is only safe before extraction/chunking/narration have keyed anything
+    to those offsets. chapters.json deliberately doesn't count -- it is
+    regenerated in one free click, and the apply path clears it.
+    """
+    book_dir = config.vault_path() / name
+    if not book_dir.is_dir():
+        return False
+    if (book_dir / "characters.json").is_file() or (book_dir / "Characters").is_dir():
+        return True
+    if (book_dir / "script").is_dir() or (book_dir / "narration").is_dir():
+        return True
+    return any(book_dir.glob("Chapter *"))
+
+
+@app.get("/api/hygiene")
+def get_hygiene(name: str = None):
+    """What's in the text that shouldn't be spoken. Read-only and always safe
+    to call, whatever stage the book is at."""
+    name = name or config.book_name()
+    report = _hygiene_report(name)
+    return {
+        **report,
+        "book_name": name,
+        "can_apply": not _book_has_downstream_work(name),
+        "blocked_reason": (
+            "" if not _book_has_downstream_work(name) else
+            "Characters or audio have already been generated from this text. Editing it now would "
+            "shift every offset they were built against, so cleanup is only offered before that work starts."
+        ),
+    }
+
+
+class HygieneApply(BaseModel):
+    rules: list[str]
+
+
+@app.post("/api/hygiene/apply")
+def apply_hygiene(req: HygieneApply, _: None = Depends(_require_local_origin)):
+    """Rewrite the book text with the chosen rules applied.
+
+    Chapter boundaries are dropped rather than rebased: a removal shifts
+    every offset after it, and re-detecting is one free click, while a
+    silently-wrong boundary is a whole chapter of misaligned audio. Volume
+    ranges ARE rebuilt (via _rebuild_book), because those must stay correct
+    for a series and are derivable from the per-volume pieces.
+    """
+    name = config.book_name()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    if _book_has_downstream_work(name):
+        raise HTTPException(409, get_hygiene(name)["blocked_reason"])
+    if not req.rules:
+        raise HTTPException(400, "No cleanup rules selected.")
+
+    unknown = [r for r in req.rules if r not in text_hygiene.RULES_BY_ID and r != text_hygiene.WATERMARK_RULE_ID]
+    if unknown:
+        raise HTTPException(400, f"Unknown cleanup rule(s): {', '.join(unknown)}")
+
+    volumes = _read_volumes(name)
+    pieces = _volume_source_texts(name, volumes)
+    watermark_lines = _read_watermark_lines(name)
+
+    totals, cleaned = {}, []
+    for piece in pieces:
+        piece, applied = text_hygiene.apply(piece, [r for r in req.rules if r != text_hygiene.WATERMARK_RULE_ID])
+        if text_hygiene.WATERMARK_RULE_ID in req.rules:
+            piece, removed = text_hygiene.apply_watermark(piece, watermark_lines)
+            applied[text_hygiene.WATERMARK_RULE_ID] = removed
+        for rule, n in applied.items():
+            totals[rule] = totals.get(rule, 0) + n
+        cleaned.append(piece)
+
+    # Empty chapters map => _rebuild_book emits no chapters, which is the
+    # intent: they're being invalidated, not carried over.
+    combined, _, rebuilt, _ = _rebuild_book(name, volumes, cleaned, {})
+    fileio.atomic_write_text(_book_text_path(name), combined)
+    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(rebuilt, indent=2))
+    _book_chapters_path(name).unlink(missing_ok=True)
+
+    return {
+        "book_name": name,
+        "applied": totals,
+        "chapters_cleared": True,
+        "word_count": len(combined.split()),
+        "volumes": rebuilt,
+        **_hygiene_report(name, combined),
+    }
+
+
+# -- model server addresses (Import -> Advanced) ------------------------------
+
+
+@app.get("/api/endpoints")
+def get_endpoints():
+    """Where each of the three model servers currently lives, and why.
+
+    `locked_by_env` means the address came from the environment (a deployed
+    run pinning it), so the UI should render that row read-only rather than
+    accepting an edit it would then ignore.
+    """
+    return {"services": endpoints.describe()}
+
+
+class EndpointBackend(BaseModel):
+    base_url: str
+    enabled: bool = True
+    label: str = ""
+
+
+class EndpointUpdate(BaseModel):
+    backends: list[EndpointBackend]
+
+
+@app.patch("/api/endpoints/{service}")
+def update_endpoints(service: str, req: EndpointUpdate, _: None = Depends(_require_local_origin)):
+    """Repoint one service. No allowlist check here, unlike PATCH /api/config:
+    a path there is something this server *deletes under*, while an address
+    here is something it sends requests to, and the entire point of the
+    setting is naming an arbitrary machine on the LAN. It stays behind the
+    read-only gate and the local-origin check.
+    """
+    try:
+        endpoints.set_backends(service, [b.model_dump() for b in req.backends])
+    except endpoints.EndpointError as e:
+        raise HTTPException(400, str(e))
+    return {"services": endpoints.describe()}
+
+
+class EndpointProbe(BaseModel):
+    base_url: str = None
+
+
+@app.post("/api/endpoints/{service}/test")
+def test_endpoint(service: str, req: EndpointProbe, _: None = Depends(_require_local_origin)):
+    """Is anything answering there? Tests the address in the box, which is
+    not necessarily the saved one -- the point is finding out before saving.
+    Mutating verb so the read-only gate covers it: it makes an outbound
+    request to a caller-supplied address."""
+    try:
+        return endpoints.probe(service, req.base_url)
+    except endpoints.EndpointError as e:
+        raise HTTPException(400, str(e))
+
+
+# -- resource/job monitor -----------------------------------------------------
+
+
+@app.get("/api/status")
+def get_status():
+    """VRAM + which model (if any) is resident in each of the three local
+    services + how many jobs are currently running -- item 3 of the
+    feedback pass (the "resource monitor" panel the mockup had but Phase 1
+    didn't wire up). Each check is independently try/excepted so one
+    unreachable service degrades that one field, not the whole response.
+    """
+    result = {"vram": None, "llm_model": None, "tts_model": None, "seed_vc_available": None, "active_jobs": len(jobs.list_active())}
+    try:
+        vram = resource_monitor.query_vram()
+        result["vram"] = {k: round(v / (1024 * 1024)) for k, v in vram.items()}  # bytes -> MiB
+    except Exception:
+        pass
+    try:
+        if llm.is_model_loaded(llm.DEFAULT_MODEL):
+            result["llm_model"] = llm.DEFAULT_MODEL
+        elif llm.is_model_loaded(llm.BIG_CONTEXT_MODEL):
+            result["llm_model"] = llm.BIG_CONTEXT_MODEL
+    except Exception:
+        pass
+    try:
+        result["tts_model"] = tts.loaded_model()
+    except Exception:
+        pass
+    try:
+        result["seed_vc_available"] = seed_vc.is_available()
+    except Exception:
+        pass
+    return result
+
+
+@app.post("/api/llm/force-stop", dependencies=[Depends(_require_local_origin)])
+def force_stop_llm():
+    """Abort whatever's currently generating by restarting the llama-cpp
+    container outright -- see module docstring. Safe specifically because
+    every pipeline stage's resumability (skip_existing + hash checks) means
+    a unit that gets killed mid-flight just has no completion marker yet
+    and is correctly picked back up on the next run, not lost or corrupted.
+    Much faster than graceful per-job cancellation for a genuinely stuck
+    generation, and doesn't require killing the web backend itself.
+    """
+    try:
+        subprocess.run(["podman", "restart", LLAMA_CPP_CONTAINER], check=True, capture_output=True, timeout=60)
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(500, f"Failed to restart {LLAMA_CPP_CONTAINER}: {e.stderr.decode(errors='replace')}")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, f"Restarting {LLAMA_CPP_CONTAINER} timed out after 60s.")
+    return {"restarted": LLAMA_CPP_CONTAINER}
+
+
+@app.post("/api/llm/start", dependencies=[Depends(_require_local_origin)])
+def start_llm():
+    """Brings the llama-cpp container up if it's been taken all the way
+    down (stopped, or removed outright) -- e.g. after a manual `podman
+    stop`/`podman-compose down` to fully reclaim VRAM+RAM between books,
+    see PROJECT_PLAN.md's VRAM-headroom note. `podman-compose up -d` is
+    idempotent either way (creates if missing, starts if stopped, no-ops
+    if already running) so this is safe to click even if it's already up.
+    Scoped to the llama-cpp service specifically -- confirmed live that a
+    bare `up -d` from this project's directory also touches searxng/
+    open-webui, which this button has no business restarting.
+    """
+    try:
+        subprocess.run(
+            ["podman-compose", "up", "-d", LLAMA_CPP_COMPOSE_SERVICE],
+            cwd=LLAMA_CPP_COMPOSE_DIR, check=True, capture_output=True, timeout=60,
+        )
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(500, f"Failed to start {LLAMA_CPP_CONTAINER}: {e.stderr.decode(errors='replace')}")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, f"Starting {LLAMA_CPP_CONTAINER} timed out after 60s.")
+    return {"started": LLAMA_CPP_CONTAINER}
+
+
+@app.post("/api/tts/force-stop", dependencies=[Depends(_require_local_origin)])
+def force_stop_tts():
+    """Abort whatever's currently generating on the TTS/seed-vc side by
+    restarting both containers outright -- same rationale and safety
+    argument as force_stop_llm (resumability means a killed unit just gets
+    redone on the next run, not lost). Restarting also clears any stuck
+    in-flight seed-vc batch call, which is the slower/more failure-prone
+    half of the voice pipeline in practice.
+    """
+    try:
+        for container in TTS_CONTAINERS:
+            subprocess.run(["podman", "restart", container], check=True, capture_output=True, timeout=60)
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(500, f"Failed to restart TTS containers: {e.stderr.decode(errors='replace')}")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "Restarting TTS containers timed out after 60s.")
+    return {"restarted": TTS_CONTAINERS}
+
+
+@app.post("/api/tts/start", dependencies=[Depends(_require_local_origin)])
+def start_tts():
+    """Brings the qwen3-tts + seed-vc containers up if they've been taken
+    all the way down -- same rationale as start_llm. COMPOSE_PROFILES=vc
+    is required here (not just cwd) since seed-vc is profile-gated in
+    ai-tts's compose file and a bare `up -d` silently skips it otherwise.
+    """
+    import os
+    env = {**os.environ, "COMPOSE_PROFILES": "vc"}
+    try:
+        subprocess.run(
+            ["podman-compose", "up", "-d", *TTS_COMPOSE_SERVICES],
+            cwd=TTS_COMPOSE_DIR, env=env, check=True, capture_output=True, timeout=90,
+        )
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(500, f"Failed to start TTS containers: {e.stderr.decode(errors='replace')}")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "Starting TTS containers timed out after 90s.")
+    return {"started": TTS_CONTAINERS}
+
+
+@app.post("/api/emergency-stop", dependencies=[Depends(_require_local_origin)])
+def emergency_stop():
+    """Terminate the backend process outright -- the true last resort, for
+    when the web backend itself (not just the LLM) is unresponsive.
+    Equivalent to Ctrl+C, just reachable from the UI. The response races
+    the process death, so the browser may see a dropped connection instead
+    of a clean 200 -- that's expected.
+    """
+    import os
+    import threading
+    threading.Timer(0.2, lambda: os._exit(1)).start()  # brief delay so this response can actually be sent
+    return {"stopping": True}
+
+
+# -- job cancellation -----------------------------------------------------
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    if not jobs.cancel(job_id):
+        raise HTTPException(404, "No such job.")
+    return {"cancelling": job_id}
+
+
+# -- stage 1: ingest -----------------------------------------------------
+
+
+@app.get("/api/llm/presets")
+def llm_presets():
+    """Model presets the router exposes, with each one's real per-slot
+    context (ctx-size / parallel) so the UI can show what actually matters."""
+    return {"presets": llm.list_presets(), "default": llm.DEFAULT_MODEL}
+
+
+@app.get("/api/volumes")
+def list_volumes(name: str = None):
+    """The books making up this project. One entry for a normal single-book
+    project (synthesized, not stored -- see _read_volumes)."""
+    name = name or config.load().get("book_name")
+    if not name:
+        return {"book_name": None, "volumes": []}
+    return {"book_name": name, "volumes": _read_volumes(name)}
+
+
+@app.get("/api/volumes/{volume}/impact")
+def volume_impact(volume: int):
+    """What removing or replacing this book would destroy -- the numbers the
+    UI puts in front of the user before they confirm. Read-only."""
+    name = config.book_name()
+    volumes = _read_volumes(name)
+    if not any((v.get("volume") or 1) == volume for v in volumes):
+        raise HTTPException(404, f"This project has no book {volume}.")
+    if len(volumes) < 2:
+        raise HTTPException(400, "A project with a single book can't have it removed -- replace the file instead.")
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    labels = series_migration.volume_labels(text, _read_chapters(name), volume)
+    entry = next(v for v in volumes if (v.get("volume") or 1) == volume)
+    return {"volume": volume, "title": entry.get("title"), "labels": labels,
+            **series_migration.volume_impact(config.vault_path(), name, labels)}
+
+
+@app.post("/api/volumes/{volume}/detect-chapters")
+def detect_volume_chapters(volume: int, verify: bool = False, reasoning_effort: str = "low",
+                           _: None = Depends(_require_local_origin)):
+    """Re-detect chapters for ONE book, leaving the others untouched.
+
+    This is the mixed-source case: an epub with a clean native TOC sitting
+    next to a pdf that needs the heading detector (or the fixed-size
+    fallback). The whole-book /api/chapters/detect can't serve it -- it
+    re-derives every boundary across the concatenated text, which would
+    destroy the other books' labels -- so it refuses on a multi-volume
+    project and this exists instead.
+
+    Only this volume's chapter-keyed artifacts are dropped, since its
+    chapter boundaries (and therefore its unit labels) are about to change.
+    Every other book keeps its work.
+    """
+    name = config.book_name()
+    volumes = _read_volumes(name)
+    entry = next((v for v in volumes if (v.get("volume") or 1) == volume), None)
+    if entry is None:
+        raise HTTPException(404, f"This project has no book {volume}.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    all_chapters = _read_chapters(name)
+
+    series_migration.backup_shared_files(config.vault_path(), name)
+    old_labels = series_migration.volume_labels(text, all_chapters, volume)
+    series_migration.delete_volume_artifacts(config.vault_path(), name, old_labels)
+
+    piece = text[entry["char_start"]:entry["char_end"]]
+    detected = chapters.build_chapters(piece) or chapters.detect_fixed_size_chapters(piece)
+    issues = chapters.verify_with_llm(detected, reasoning_effort=reasoning_effort) if (verify and detected) else []
+
+    kept = [c for c in all_chapters if (c.get("volume") or 1) != volume]
+    rebased = _rebase_chapters(detected, entry["char_start"], volume, len(text))
+    merged = sorted(kept + rebased, key=lambda c: c["start"])
+    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged, indent=2))
+
+    updated = [{**v, "chapter_start": rebased[0]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_start"),
+                "chapter_end": rebased[-1]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_end")}
+               for v in volumes]
+    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(updated, indent=2))
+
+    return {"book_name": name, "volume": volume, "chapters": merged, "volumes": updated,
+            "detected": len(detected), "dropped_chapters": len(old_labels), "issues": issues}
+
+
+@app.delete("/api/volumes/{volume}")
+def remove_volume(volume: int, _: None = Depends(_require_local_origin)):
+    """Remove one book from the project.
+
+    Deletes only that book's chapter-keyed artifacts (chapter notes, scripts,
+    narration manifests and audio). The shared cast is deliberately kept:
+    characters.json, Characters/*.md, every voice clip and emotion pack stay
+    exactly as they are, so a character who only appeared in the removed book
+    keeps their generated voice and re-adding the book later costs no
+    regeneration.
+    """
+    name = config.book_name()
+    volumes = _read_volumes(name)
+    if len(volumes) < 2:
+        raise HTTPException(400, "A project needs at least one book -- can't remove the only one.")
+    if not any((v.get("volume") or 1) == volume for v in volumes):
+        raise HTTPException(404, f"This project has no book {volume}.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+
+    series_migration.backup_shared_files(config.vault_path(), name)
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    labels = series_migration.volume_labels(text, _read_chapters(name), volume)
+    series_migration.delete_volume_artifacts(config.vault_path(), name, labels)
+
+    keep = [v for v in volumes if (v.get("volume") or 1) != volume]
+    texts = _volume_source_texts(name, keep)
+    result = _apply_volume_change(name, keep, texts, drop_volume=volume)
+    return {"book_name": name, "removed_volume": volume, "removed_chapters": len(labels), **result}
+
+
+@app.post("/api/volumes/{volume}/replace")
+def replace_volume(volume: int, file: UploadFile, title: str = Form(None),
+                   _: None = Depends(_require_local_origin)):
+    """Swap one book's source file for a different one.
+
+    The old book's chapters are gone, so its chapter-keyed artifacts are
+    deleted rather than migrated -- the new file's chapters won't line up
+    with them. The shared cast and voices are kept, exactly as for removal.
+    """
+    name = config.book_name()
+    volumes = _read_volumes(name)
+    if not any((v.get("volume") or 1) == volume for v in volumes):
+        raise HTTPException(404, f"This project has no book {volume}.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+
+    upload_dir = config.output_dir() / "_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = upload_dir / Path(file.filename).name
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    new_text, native_chapters, watermark_lines = _convert_upload(dest)
+    if not new_text.strip():
+        raise HTTPException(400, f"{dest.name} converted to empty text.")
+    _write_watermark_lines(name, watermark_lines, merge=True)
+
+    series_migration.backup_shared_files(config.vault_path(), name)
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    old_labels = series_migration.volume_labels(text, _read_chapters(name), volume)
+    series_migration.delete_volume_artifacts(config.vault_path(), name, old_labels)
+
+    # Detected over the new file alone, then rebased by _rebuild_book.
+    detected = native_chapters if native_chapters is not None else (
+        chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text))
+
+    all_chapters = [c for c in _read_chapters(name) if (c.get("volume") or 1) != volume]
+    all_chapters.extend({**c, "volume": volume} for c in detected)
+    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(all_chapters, indent=2))
+
+    texts = []
+    for v in volumes:
+        if (v.get("volume") or 1) == volume:
+            texts.append(new_text)
+        else:
+            texts.append(text[v["char_start"]:v["char_end"]])
+    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+    updated = []
+    for v in volumes:
+        if (v.get("volume") or 1) != volume:
+            updated.append(v)
+            continue
+        # char_start MUST become 0 for the replaced book: _rebuild_book
+        # rebases each chapter as (start - char_start + offset), and this
+        # book's chapters were just detected over the new file alone, so they
+        # are already 0-based. Leaving the old char_start here would shift
+        # every one of them by the length of everything that preceded it.
+        updated.append({**v, "title": title or dest.stem, "source_file": dest.name,
+                        "source_sha256": digest,
+                        "char_start": 0, "char_end": len(new_text),
+                        "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+
+    result = _apply_volume_change(name, updated, texts)
+    return {"book_name": name, "replaced_volume": volume,
+            "removed_chapters": len(old_labels), "new_chapters": len(detected), **result}
+
+
+@app.get("/api/book/status")
+def book_status(name: str = None):
+    """Resumability inventory for a book name -- if it already has data on
+    disk (from a previous run), the UI shows this instead of silently
+    overwriting or silently colliding (see PROJECT_PLAN.md's crash-recovery
+    notes). Defaults to the currently-configured book if `name` is omitted.
+    """
+    name = name or config.load().get("book_name")
+    if not name:
+        return {"book_name": None, "has_text": False}
+
+    has_text = _book_text_path(name).is_file()
+    has_chapters = _book_chapters_path(name).is_file()
+    result = {"book_name": name, "has_text": has_text, "has_chapters": has_chapters,
+              "volumes": _read_volumes(name) if has_text else [],
+              "phase_a": [], "phase_b": {"b1": "pending", "characters": []}, "phase_4": [], "characters_enriched": 0}
+
+    if has_text and has_chapters:
+        text = _book_text_path(name).read_text(encoding="utf-8")
+        detected = _read_chapters(name)
+        vault = config.vault_path()
+        result["phase_a"] = character_modeling.phase_a_status(text, detected, vault, name)
+        result["phase_b"] = character_modeling.phase_b_status(vault, name)
+        result["phase_4"] = scene_chunking.phase_4_status(text, detected, vault, name)
+
+    characters_path = _characters_path(name)
+    if characters_path.is_file():
+        cast = json.loads(characters_path.read_text(encoding="utf-8"))
+        result["characters_enriched"] = sum(
+            1 for c in cast if all(f in c for f in voice_enrichment.REQUIRED_FIELDS)
+        )
+        result["characters_total"] = len(cast)
+
+    return result
+
+
+@app.post("/api/ingest")
+def ingest(file: UploadFile):
+    """Save the uploaded file, convert it to plain text, and make it the
+    active book (config.set_book). Native epub TOC detection runs here too
+    (matching main.py's special-case) and, when it succeeds, chapters are
+    returned immediately -- no separate /api/chapters/detect call needed
+    for that case. Archives (.rar/.zip, possibly multiple books) and image
+    ingestion aren't handled by this endpoint yet -- single documents only.
+    """
+    upload_dir = config.output_dir() / "_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = upload_dir / Path(file.filename).name  # .name strips any directory component -- an absolute or ../-laden client filename must not escape upload_dir
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    name = dest.stem
+    text, native_chapters, watermark_lines = _convert_upload(dest)
+
+    fileio.atomic_write_text(_book_text_path(name), text)
+    if native_chapters is not None:
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(native_chapters, indent=2))
+    _write_watermark_lines(name, watermark_lines)
+
+    config.set_book(name)
+    return {
+        "book_name": name,
+        "word_count": len(text.split()),
+        "chapters": native_chapters,  # non-null only for native-epub-TOC books
+        "hygiene": _hygiene_report(name, text),
+    }
+
+
+def _volume_source_texts(name: str, volumes: list) -> list:
+    """Each volume's own text, sliced out of the combined book text by its
+    recorded char range. Removing or replacing a book means rebuilding the
+    combined text from these pieces, so every later volume's offsets shift --
+    which is harmless, because Phase A/chunking resumability hashes a unit's
+    text CONTENT (text[start:end]), not its position. Rebase correctly and
+    untouched books stay "done"."""
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    return [text[v["char_start"]:v["char_end"]] for v in volumes]
+
+
+def _rebuild_book(name: str, volumes: list, texts: list, chapters_by_volume: dict) -> tuple:
+    """Reassemble text + chapters from per-volume pieces, renumbering the
+    volumes consecutively from 1 and rebasing every chapter offset.
+
+    Returns (combined_text, merged_chapters, rebuilt_volumes, renumbering)
+    where `renumbering` is {old_volume: new_volume} for any book that moved.
+    """
+    combined, merged, rebuilt, renumbering = "", [], [], {}
+    for new_no, (vol, piece) in enumerate(zip(volumes, texts), start=1):
+        old_no = vol.get("volume")
+        body = piece.lstrip("\n") if combined else piece
+        offset = len(combined) + (2 if combined else 0)
+        if combined:
+            combined += "\n\n"
+        combined += body
+        if old_no != new_no:
+            renumbering[old_no] = new_no
+        for chapter in chapters_by_volume.get(old_no, []):
+            merged.append({
+                **chapter,
+                "start": chapter["start"] - vol["char_start"] + offset,
+                "end": chapter["end"] - vol["char_start"] + offset,
+                "volume": new_no,
+            })
+        rebuilt.append({**vol, "volume": new_no, "char_start": offset, "char_end": offset + len(body),
+                        "word_count": len(body.split())})
+    # Clamp the final chapter, which may have run past its volume's recorded
+    # end into back matter (real: chapter 27 ends 19k chars before EOF).
+    for chapter in merged:
+        chapter["end"] = min(chapter["end"], len(combined))
+    return combined, merged, rebuilt, renumbering
+
+
+def _apply_volume_change(name: str, volumes: list, texts: list, drop_volume: int = None,
+                         progress_callback=None) -> dict:
+    """Shared tail of remove/replace: rebuild the book, renumber any books
+    that shifted (renaming their artifacts), and write text/chapters/volumes.
+    """
+    vault = config.vault_path()
+    all_chapters = _read_chapters(name)
+    chapters_by_volume = {}
+    for chapter in all_chapters:
+        chapters_by_volume.setdefault(chapter.get("volume") or 1, []).append(chapter)
+
+    combined, merged, rebuilt, renumbering = _rebuild_book(name, volumes, texts, chapters_by_volume)
+
+    # Renumber surviving books' labels (B3 -> B2 ...). Descending so a
+    # lower-numbered target is always freed before something moves into it;
+    # apply_label_map also two-phases internally when maps overlap.
+    old_text = _book_text_path(name).read_text(encoding="utf-8")
+    old_chapters = all_chapters
+    renamed = 0
+    for old_no in sorted(renumbering, reverse=False):
+        labels = series_migration.volume_labels(old_text, old_chapters, old_no)
+        label_map = series_migration.renumber_label_map(labels, renumbering[old_no])
+        renamed += series_migration.apply_label_map(vault, name, label_map, progress_callback).get("renamed", 0)
+
+    fileio.atomic_write_text(_book_text_path(name), combined)
+    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged, indent=2))
+    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(rebuilt, indent=2))
+    return {"volumes": rebuilt, "chapters": merged, "renumbered": renumbering, "renamed": renamed}
+
+
+@app.post("/api/ingest/append")
+def append_volume(file: UploadFile, title: str = Form(None)):
+    """Add another book to the CURRENT project, as extra chapters.
+
+    The project stays one `book_name`, so the cast, every voice, every
+    emotion pack and the seed registry are shared with no re-keying at all.
+    The books are told apart only by each chapter's `volume` tag and the
+    "B<n> " label prefix -- which is what export will later split on.
+
+    Deliberately does NOT call config.set_book: `book_name` keys the vault
+    directory, every voice_paths path, the TTS registry names and the job
+    lock, so changing it here would orphan the entire project.
+    """
+    name = config.book_name()
+    existing_text_path = _book_text_path(name)
+    if not existing_text_path.is_file():
+        raise HTTPException(400, "The current project has no text yet -- ingest a book before adding another.")
+    if not _book_chapters_path(name).is_file():
+        raise HTTPException(400, "Detect chapters for the current book before adding another one.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish before adding another book.")
+
+    existing_text = existing_text_path.read_text(encoding="utf-8")
+    existing_chapters = _read_chapters(name)
+    volumes = _read_volumes(name)
+
+    # A previous append that wrote the text but died before the chapters/
+    # volumes writes would otherwise be compounded by this one.
+    if _book_volumes_path(name).is_file() and volumes and volumes[-1].get("char_end") != len(existing_text):
+        raise HTTPException(
+            409,
+            "A previous append looks interrupted (the recorded volume range doesn't match the book text). "
+            "Restore from the .pre-series-backup files or re-detect chapters before trying again.",
+        )
+
+    upload_dir = config.output_dir() / "_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = upload_dir / Path(file.filename).name  # same traversal guard as /api/ingest
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+    if any(v.get("source_sha256") == digest for v in volumes):
+        raise HTTPException(409, f"{dest.name} has already been added to this project.")
+
+    new_text, native_chapters, watermark_lines = _convert_upload(dest)
+    if not new_text.strip():
+        raise HTTPException(400, f"{dest.name} converted to empty text.")
+    _write_watermark_lines(name, watermark_lines, merge=True)
+
+    # First append only: volume 1's artifacts are still on bare labels, so
+    # rename them to "B1 …" before anything starts producing "B2 …".
+    migration = {"renamed": 0}
+    if len(volumes) == 1 and not _book_volumes_path(name).is_file():
+        migration = series_migration.apply_migration(
+            config.vault_path(), name, existing_text, existing_chapters,
+        )
+
+    # Never rstrip/normalize existing_text: shortening it would move the
+    # last chapter's span and needlessly invalidate that unit's hash marker.
+    new_body = new_text.lstrip("\n")
+    combined = existing_text + "\n\n" + new_body
+    offset = len(combined) - len(new_body)
+
+    # Detected over the NEW text alone -- running detection across the
+    # combined text would re-derive volume 1's boundaries from scratch and
+    # destroy every existing label.
+    if native_chapters is not None:
+        detected = native_chapters
+    else:
+        detected = chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text)
+
+    volume_no = max((v.get("volume") or 0) for v in volumes) + 1
+    new_chapters = _rebase_chapters(detected, offset, volume_no, len(combined))
+    # Backfill volume 1 explicitly now that the project is a series.
+    merged_chapters = [{**c, "volume": c.get("volume") or 1} for c in existing_chapters] + new_chapters
+
+    volumes[-1]["char_end"] = len(existing_text)
+    volumes.append({
+        "volume": volume_no,
+        "title": title or dest.stem,
+        "source_file": dest.name,
+        "source_sha256": digest,
+        "char_start": offset,
+        "char_end": len(combined),
+        "chapter_start": new_chapters[0]["index"] if new_chapters else None,
+        "chapter_end": new_chapters[-1]["index"] if new_chapters else None,
+        "word_count": len(new_body.split()),
+        "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    })
+
+    # Text first: chapters referencing offsets past EOF would make Phase A
+    # read short spans and compute the wrong hashes.
+    fileio.atomic_write_text(existing_text_path, combined)
+    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged_chapters, indent=2))
+    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(volumes, indent=2))
+
+    return {
+        "book_name": name,
+        "volume": volume_no,
+        "title": volumes[-1]["title"],
+        "word_count_added": volumes[-1]["word_count"],
+        "word_count_total": len(combined.split()),
+        "chapters": merged_chapters,
+        "volumes": volumes,
+        "migration": migration,
+    }
+
+
+# -- stage 2: chapters -----------------------------------------------------
+
+
+@app.get("/api/chapters")
+def get_chapters():
+    """Already-detected chapters for the current book, if any -- lets the
+    UI restore the chapters table on page load without re-running
+    detection (which /api/chapters/detect doing that on every load would
+    needlessly repeat, and would re-trigger the LLM verify pass too).
+    Found live: after a reload, "Cook the book" correctly resumed its job,
+    but the chapters table came back empty since nothing repopulated it,
+    which in turn left "Run scene chunking" disabled since that check
+    looks at the chapters table's own DOM state.
+    """
+    name = config.book_name()
+    if not name:
+        return {"chapters": None}
+    path = _book_chapters_path(name)
+    if not path.is_file():
+        return {"chapters": None}
+    return {"chapters": json.loads(path.read_text(encoding="utf-8"))}
+
+
+@app.post("/api/chapters/detect")
+def detect_chapters(verify: bool = False, reasoning_effort: str = "low"):
+    name = config.book_name()
+
+    # Detection runs over the WHOLE book text and replaces chapters.json
+    # wholesale. On a multi-volume project that would re-derive every
+    # boundary from scratch, drop every `volume` tag and renumber
+    # everything -- silently orphaning every "B<n> "-labelled chapter
+    # folder, script, manifest and chapters_present reference on disk.
+    if len(_read_volumes(name)) > 1:
+        raise HTTPException(
+            409,
+            "This project contains more than one book, so re-detecting across all of them would "
+            "destroy the per-book chapter labels. Use the 'Detect chapters' button on an individual "
+            "book instead -- it re-detects just that book and leaves the others untouched.",
+        )
+
+    text = _book_text_path(name).read_text(encoding="utf-8")
+
+    detected = chapters.build_chapters(text)
+    if not detected:
+        detected = chapters.detect_fixed_size_chapters(text)
+    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(detected, indent=2))
+
+    issues = []
+    if verify and detected:
+        issues = chapters.verify_with_llm(detected, reasoning_effort=reasoning_effort)
+
+    return {"chapters": detected, "issues": issues}
+
+
+# -- stage 3: characters (Phase A + B) -----------------------------------------------------
+
+
+class ExtractRequest(BaseModel):
+    force: bool = False  # Start Fresh -- see character_modeling.run_phase_b's `force` param
+    # Which llama.cpp preset Phase A extraction runs on. None = the configured
+    # default. Exposed because the choice is a real correctness lever, not just
+    # a speed one: a preset's per-slot context (ctx-size / parallel) decides
+    # whether a long extraction unit fits at all.
+    model: str = None
+    # "low" (thinking on) or "none" (thinking off) -- see the web UI's per-step
+    # toggle and scene_chunking.run_chunk's docstring for why this is exposed
+    # at all: "low" isn't actually a reliably-low ceiling on this server.
+    reasoning_effort: str = "low"
+
+
+@app.post("/api/characters/extract")
+def extract_characters(req: ExtractRequest = ExtractRequest()):
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    vault = config.vault_path()
+
+    workers = None
+    if req.model:
+        match = next((p for p in llm.list_presets() if p["id"] == req.model), None)
+        if match is None:
+            raise HTTPException(400, f"Unknown model preset {req.model!r}.")
+        workers = match["parallel"]
+
+    def run(progress_callback, cancel_event):
+        if req.model:
+            progress_callback({"message": f"Phase A on preset {req.model!r} ({workers} worker(s))."})
+        character_modeling.run_phase_a(
+            text, detected, name, vault, progress_callback=progress_callback,
+            skip_existing=not req.force, cancel_event=cancel_event, reasoning_effort=req.reasoning_effort,
+            model=req.model, workers=workers,
+        )
+        return character_modeling.run_phase_b(
+            vault, name, progress_callback=progress_callback,
+            skip_existing=not req.force, force=req.force, cancel_event=cancel_event,
+            reasoning_effort=req.reasoning_effort,
+        )
+
+    job_id = _start_job(run, name, kind="extract")
+    return {"job_id": job_id}
+
+
+# Below this, "words per extracted character" is flagged as suspiciously low
+# -- i.e. an implausible number of characters for the book's length. Real
+# books vary a lot (an ensemble epic has more named characters per word
+# than a two-hander), so this is a directional heads-up, not a hard rule --
+# confirmed directly as a real, needed signal: a 108k-word test book with
+# real extraction bugs (walk-on figures extracted as "Unknown", see
+# PROJECT_PLAN.md) produced 111 "characters" -- under 1,000 words each.
+WORDS_PER_CHARACTER_WARNING_THRESHOLD = 1500
+
+
+def _is_thin_character(c: dict) -> bool:
+    """A character with essentially no identifying information -- no real
+    voice_description, at most their own name as an "alias", seen in at
+    most one chapter. A high count of these is the same signal as a low
+    words-per-character ratio, just visible per-entry instead of in
+    aggregate -- either can catch the same kind of extraction-quality
+    problem (e.g. the "Unknown"-flood bug this was built to catch).
+    """
+    has_description = bool(c.get("voice_description")) and c["voice_description"] != "unknown"
+    return not has_description and len(c.get("aliases") or []) <= 1 and len(c.get("chapters_present") or []) <= 1
+
+
+def _character_stats(characters: list, book_name: str) -> dict:
+    text_path = _book_text_path(book_name)
+    word_count = len(text_path.read_text(encoding="utf-8").split()) if text_path.is_file() else None
+    thin = sum(1 for c in characters if _is_thin_character(c))
+    words_per_character = round(word_count / len(characters)) if word_count and characters else None
+    disagreements = [
+        {
+            "index": i, "name": c.get("name"),
+            "age_disagreement": bool(c.get("age_disagreement")), "age_values": c.get("age_values") or [],
+            "sex_disagreement": bool(c.get("sex_disagreement")), "sex_values": c.get("sex_values") or [],
+        }
+        for i, c in enumerate(characters)
+        if c.get("age_disagreement") or c.get("sex_disagreement")
+    ]
+    return {
+        "total": len(characters),
+        "thin": thin,
+        "word_count": word_count,
+        "words_per_character": words_per_character,
+        "low_words_per_character": words_per_character is not None and words_per_character < WORDS_PER_CHARACTER_WARNING_THRESHOLD,
+        "disagreements": disagreements,
+    }
+
+
+@app.get("/api/characters")
+def get_characters():
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        return {"characters": [], "stats": _character_stats([], name)}
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    # Self-healing, not a one-time migration: catches both a book cooked
+    # before the narrator was seeded by default and, harmlessly, every
+    # book cooked after (already-present check makes this a no-op then).
+    characters, inserted = character_modeling.ensure_narrator(characters)
+    if inserted:
+        fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
+    return {"characters": characters, "stats": _character_stats(characters, name)}
+
+
+@app.get("/api/voice-samples/audio")
+def voice_samples_audio(character: str, emotion: str):
+    book = config.book_name()
+    category = voice_paths.GENERIC_VOICES if character in generic_cast.ARCHETYPES else voice_paths.MAIN_CHARACTERS
+    path = voice_paths.resolve_clip_path(book, category, character, emotion)
+    if path is None:
+        raise HTTPException(404, "No sample for that character/emotion.")
+    # no-store: a regenerated clip reuses the exact same URL (character+
+    # emotion, nothing else varies it), and FileResponse sets no
+    # Cache-Control by default -- found live serving a stale clip after
+    # regeneration, since browsers heuristically cache an unmarked response
+    # and <audio> elements can reuse an already-loaded resource for an
+    # unchanged src without even issuing a new request.
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+# -- stage 5: neutral voice generation -----------------------------------------------------
+
+
+@app.get("/api/voices/neutral/status")
+def neutral_voice_status():
+    """Per-character generation status for the whole current cast, in the
+    same order as GET /api/characters -- a plain list, not a name-keyed
+    dict, since character names aren't unique (see the merge/PATCH index-
+    identity fix elsewhere in this file) and a dict would silently
+    collapse duplicates.
+    """
+    book = config.book_name()
+    path = _characters_path(book)
+    if not path.is_file():
+        return {"statuses": []}
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    return {"statuses": [voice_generation.neutral_voice_status(book, voice_paths.MAIN_CHARACTERS, c) for c in characters]}
+
+
+class NeutralVoiceGenerateRequest(BaseModel):
+    index: int  # position in characters.json -- see neutral_voice_status's docstring for why not name
+    text: str = None
+    seed: int = None
+    temperature: float = None
+    instruct: str = None
+
+
+@app.post("/api/voices/neutral/generate")
+def generate_neutral_voice_endpoint(req: NeutralVoiceGenerateRequest):
+    """Generate (or regenerate) one character's neutral voice clip as a
+    background job -- reuses the existing job/SSE machinery (not a bare
+    synchronous call) since a VoiceDesign call plus waiting out the LLM's
+    idle timer can plausibly clear a minute. The same per-book job lock
+    that already prevents two pipeline jobs racing on this book's files
+    also closes the only real race here: two concurrent "first generation"
+    requests both trying to assign the next available voice_seed.
+
+    The seed persist at the end re-reads characters.json fresh via
+    characters_store.patch_character rather than writing back the
+    `all_characters` snapshot captured at request time -- a job can run for
+    a while, and writing back a stale snapshot would silently revert any
+    PATCH/merge made in the meantime (found live: a 74-character batch
+    generation held the loop open for minutes, reverting every Step 2 edit
+    made during that window).
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    all_characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= req.index < len(all_characters)):
+        raise HTTPException(404, f"No character at index {req.index}.")
+    character = all_characters[req.index]
+    character_name = character["name"]  # captured at request time, used as the staleness guard below
+
+    def run(progress_callback, cancel_event):
+        if req.seed is not None:
+            # Explicit human choice -- one attempt, no automatic
+            # substitution even if the acoustic gate flags it.
+            metadata = voice_generation.generate_neutral_voice(
+                character, all_characters, book_name=name, text=req.text, seed=req.seed, temperature=req.temperature,
+                instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
+            )
+        else:
+            # No explicit seed -- try the character's current/resolved seed
+            # first, then let the acoustic gate retry with fresh random
+            # seeds on an implausible result (generation is deterministic,
+            # so retrying with the SAME seed would just reproduce the same
+            # wrong result -- the same bug class found on the generic
+            # archetype pool).
+            for attempt in range(1, voice_generation.MAX_ACOUSTIC_RETRIES + 1):
+                attempt_seed = None if attempt == 1 else seed_registry.pick_random_available()
+                metadata = voice_generation.generate_neutral_voice(
+                    character, all_characters, book_name=name, text=req.text, seed=attempt_seed, temperature=req.temperature,
+                    instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
+                )
+                if metadata.get("acoustic_check") != "implausible":
+                    break
+                if attempt < voice_generation.MAX_ACOUSTIC_RETRIES:
+                    progress_callback({"message": f"{character_name}: attempt {attempt}/{voice_generation.MAX_ACOUSTIC_RETRIES} sounded wrong-gender, retrying with a new seed..."})
+            else:
+                progress_callback({"message": f"{character_name}: still implausible after {voice_generation.MAX_ACOUSTIC_RETRIES} attempts -- needs a manual look (try a specific seed)."})
+        if metadata["seed_changed"]:
+            characters_store.patch_character(
+                path, req.index, character_name, {"voice_seed": metadata["seed"]}, progress_callback,
+            )
+        return metadata
+
+    job_id = _start_job(run, name, kind="voice_gen")
+    return {"job_id": job_id}
+
+
+@app.post("/api/voices/neutral/upload")
+def upload_neutral_voice_endpoint(
+    index: int = Form(...), reference_text: str = Form(...), seed: int = Form(None),
+    file: UploadFile = File(...),
+):
+    """Use an uploaded audio file as a character's neutral voice instead of
+    generating one -- a real recording, or a clip already processed
+    externally (e.g. formant-shifted with praat-parselmouth). Background
+    job like a normal generation, since the ffmpeg conversion + TTS
+    registration round trip aren't instant. `reference_text` is the exact
+    transcript of what's said in the clip -- cloning conditions on it, so
+    it's required, not optional like a design_voice call's text default.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    all_characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= index < len(all_characters)):
+        raise HTTPException(404, f"No character at index {index}.")
+    character = all_characters[index]
+    character_name = character["name"]
+
+    upload_dir = config.output_dir() / "_uploads" / "voices"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    scratch_path = upload_dir / f"{uuid.uuid4()}{Path(file.filename or '').suffix}"
+    with scratch_path.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    def run(progress_callback, cancel_event):
+        try:
+            metadata = voice_generation.upload_neutral_voice(
+                character, all_characters, book_name=name, source_path=scratch_path, reference_text=reference_text,
+                seed=seed, progress_callback=progress_callback,
+            )
+        finally:
+            scratch_path.unlink(missing_ok=True)
+        if metadata["seed_changed"]:
+            characters_store.patch_character(
+                path, index, character_name, {"voice_seed": metadata["seed"]}, progress_callback,
+            )
+        return metadata
+
+    job_id = _start_job(run, name, kind="voice_gen")
+    return {"job_id": job_id}
+
+
+@app.post("/api/voices/neutral/generate-all")
+def generate_all_neutral_voices_endpoint():
+    """Generate every character's neutral clip that doesn't have one yet, in
+    one background job -- same job/SSE machinery as a single generation,
+    kept a distinct `kind` so a reconnecting client can tell a batch run
+    apart from a single-character one. Existing clips are left alone; use
+    the per-character Regenerate for an intentional redo.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+
+    def run(progress_callback, cancel_event):
+        return voice_generation.generate_all_neutral_voices(
+            path, book_name=name, progress_callback=progress_callback, cancel_event=cancel_event,
+        )
+
+    job_id = _start_job(run, name, kind="voice_gen_batch")
+    return {"job_id": job_id}
+
+
+class SimilarityCheckRequest(BaseModel):
+    threshold: float = None
+
+
+@app.post("/api/voices/neutral/similarity")
+def check_neutral_voice_similarity(req: SimilarityCheckRequest):
+    """Pairwise CAMPPlus similarity across every main-cast character with a
+    generated neutral clip, also compared against the 13 generic archetype
+    voices (so a main-cast character's individual voice colliding with a
+    shared archetype voice gets caught too, not just main-cast-vs-main-cast
+    collisions) -- fast enough (a handful of small embeddings, not a TTS
+    call) to run synchronously rather than through the job system, and it's
+    read-only so it can't race with anything the per-book job lock guards.
+    502 if seed-vc isn't up (COMPOSE_PROFILES=vc, not always running).
+    """
+    book = config.book_name()
+    path = _characters_path(book)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    archetype_names = [voice_paths.registry_name(book, voice_paths.GENERIC_VOICES, name, "neutral") for name in generic_cast.ARCHETYPES]
+    try:
+        return voice_generation.check_cast_similarity(
+            book, characters, threshold=req.threshold, extra_names=archetype_names,
+        )
+    except seed_vc.SeedVCError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/voices/neutral/audio")
+def neutral_voice_audio(character: str):
+    """Serve a generated neutral clip. Keyed by name, not index -- the
+    underlying TTS voice registry is itself name-keyed (an external-system
+    constraint, not something introduced here), so two characters sharing
+    a literal name would already collide there before reaching this
+    endpoint. Same path-traversal posture as /api/voice-samples/audio:
+    character is a user-controlled query param.
+    """
+    book = config.book_name()
+    category = voice_paths.GENERIC_VOICES if character in generic_cast.ARCHETYPES else voice_paths.MAIN_CHARACTERS
+    path = voice_generation.resolve_neutral_clip_path(book, category, character)
+    if path is None:
+        raise HTTPException(404, "No neutral clip for that character.")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})  # see voice_samples_audio's comment on why
+
+
+# -- stage 5b: shared generic emotion pool -----------------------------------------------------
+
+
+@app.get("/api/voices/pool/status")
+def emotion_pool_taxonomy_status():
+    """Read-only: which of the 15 generic (identity, emotion) clips exist
+    for the current book. Distinct from /api/emotion-pack/pool-status
+    (stage 5c's own precondition check, filesystem-driven off actual
+    filenames) -- this one is driven by the fixed taxonomy so the UI can
+    render one card per generateable pair, including ones that don't exist
+    on disk yet.
+    """
+    return generic_pool.pool_status(config.book_name())
+
+
+@app.get("/api/voices/pool/clips")
+def emotion_pool_clips():
+    book = config.book_name()
+    return {"clips": [
+        generic_pool.pool_clip_status(book, identity, emotion)
+        for identity in generic_pool.GENERIC_IDENTITIES
+        for emotion in generic_pool.EMOTIONS
+    ]}
+
+
+class PoolClipGenerateRequest(BaseModel):
+    identity: str
+    emotion: str
+    text: str = None
+    seed: int = None
+    temperature: float = None
+    instruct: str = None
+
+
+@app.post("/api/voices/pool/generate")
+def generate_pool_clip_endpoint(req: PoolClipGenerateRequest):
+    """Generate (or regenerate) one generic pool clip, for the current
+    book, as a background job."""
+    if req.identity not in generic_pool.GENERIC_IDENTITIES:
+        raise HTTPException(404, f"Unknown identity {req.identity!r}.")
+    if req.emotion not in generic_pool.EMOTIONS:
+        raise HTTPException(404, f"Unknown emotion {req.emotion!r}.")
+    name = config.book_name()
+
+    def run(progress_callback, cancel_event):
+        return generic_pool.generate_pool_clip(
+            name, req.identity, req.emotion, text=req.text, seed=req.seed, temperature=req.temperature,
+            instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
+        )
+
+    job_id = _start_job(run, name, kind="pool_clip")
+    return {"job_id": job_id}
+
+
+@app.post("/api/voices/pool/generate-all")
+def generate_all_pool_clips_endpoint():
+    name = config.book_name()
+
+    def run(progress_callback, cancel_event):
+        return generic_pool.generate_all_missing_pool_clips(name, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="pool_clip_batch")
+    return {"job_id": job_id}
+
+
+@app.get("/api/voices/pool/audio")
+def pool_clip_audio(identity: str, emotion: str):
+    path = generic_pool.resolve_pool_clip_path(config.book_name(), identity, emotion)
+    if path is None:
+        raise HTTPException(404, "No clip for that identity/emotion.")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})  # see voice_samples_audio's comment on why
+
+
+# -- stage 5c: seed_vc emotion-pack conversion -----------------------------------------------------
+
+
+@app.get("/api/emotion-pack/pool-status")
+def emotion_pool_status():
+    """Read-only: is the current book's Generic Male/Female performance
+    pool complete? Feeds a precondition banner in the seed_vc panel.
+    """
+    return emotion_conversion.pool_status(config.book_name())
+
+
+@app.get("/api/emotion-pack/status")
+def emotion_pack_status_endpoint():
+    """Per-character emotion-pack status for the whole current cast, same
+    order/shape convention as GET /api/voices/neutral/status.
+    """
+    book = config.book_name()
+    path = _characters_path(book)
+    if not path.is_file():
+        return {"statuses": []}
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    # `defaults` so the UI can show what a pack-level generate will actually
+    # use instead of keeping its own copy of the constants, which is how a
+    # frontend ends up displaying values the backend stopped using.
+    # `f0_available` reports whether the seed-vc container was started with
+    # SEEDVC_ENABLE_F0=1 -- without it the F0 parameters are rejected, and
+    # the UI should say so rather than offer a control that 400s.
+    try:
+        f0_available = bool(seed_vc.health().get("f0_enabled"))
+    except Exception:
+        f0_available = None
+    return {
+        "statuses": [emotion_conversion.emotion_pack_status(book, voice_paths.MAIN_CHARACTERS, c["name"]) for c in characters],
+        "defaults": {"v1": emotion_conversion.V1_DEFAULTS, "v2": emotion_conversion.V2_DEFAULTS},
+        "f0_available": f0_available,
+    }
+
+
+class EmotionPackGenerateRequest(BaseModel):
+    index: int
+    force: bool = False  # bypass the "already fully generated, skipping" resumability check -- for an intentional full regenerate, not just filling gaps
+
+
+@app.post("/api/emotion-pack/generate")
+def generate_emotion_pack_endpoint(req: EmotionPackGenerateRequest):
+    """Generate (or repair) one character's 16-emotion pack as a background
+    job -- a seed-vc batch conversion call can take minutes, same reasoning
+    as the neutral-voice generate endpoint for going through jobs/SSE
+    instead of a bare synchronous call.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    all_characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= req.index < len(all_characters)):
+        raise HTTPException(404, f"No character at index {req.index}.")
+    character = all_characters[req.index]
+
+    pool_info = emotion_conversion.pool_status(name)
+    if not pool_info["ready"]:
+        raise HTTPException(400, f"{name}'s shared emotion pool isn't complete -- generate it first (Voice tab).")
+
+    def run(progress_callback, cancel_event):
+        # Runs in the job's background thread -- a raised HTTPException here
+        # would never reach the client as an HTTP response, only jobs.py's
+        # generic except-and-record-as-failed path. Let seed_vc.SeedVCError/
+        # ValueError propagate naturally; the SSE "done" event's status
+        # already carries the failure to the UI (see attachNeutralVoiceJob).
+        return emotion_conversion.generate_emotion_pack(character, book_name=name, force=req.force, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="emotion_pack")
+    return {"job_id": job_id}
+
+
+class EmotionClipGenerateRequest(BaseModel):
+    index: int  # position in characters.json -- see neutral_voice_status's docstring for why not name
+    emotion: str
+    version: str = "v1"
+    diffusion_steps: int = None
+    similarity_cfg_rate: float = None
+    intelligibility_cfg_rate: float = None
+    inference_cfg_rate: float = None
+    convert_style: bool = None
+    length_adjust: float = None
+    # v1 only. f0_condition is what carries the source performance's pitch
+    # contour through conversion; auto_f0_adjust then pins the result to the
+    # target's register. See lib/emotion_conversion.V1_DEFAULTS for the
+    # measurements behind the defaults, and seed_VC.md 9.11.
+    f0_condition: bool = None
+    auto_f0_adjust: bool = None
+    pitch_shift: float = None
+
+
+@app.post("/api/emotion-pack/generate-clip")
+def regenerate_emotion_clip_endpoint(req: EmotionClipGenerateRequest):
+    """Regenerate one (character, emotion) clip with user-tunable seed-vc
+    parameters as a background job -- the per-emotion counterpart to
+    /api/emotion-pack/generate, which always does all 15 at once with
+    fixed defaults. See emotion_conversion.regenerate_emotion_clip's
+    docstring for why each emotion can independently pick v1 or v2.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    all_characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= req.index < len(all_characters)):
+        raise HTTPException(404, f"No character at index {req.index}.")
+    character = all_characters[req.index]
+
+    def run(progress_callback, cancel_event):
+        return emotion_conversion.regenerate_emotion_clip(
+            character, req.emotion, book_name=name, version=req.version, diffusion_steps=req.diffusion_steps,
+            similarity_cfg_rate=req.similarity_cfg_rate, intelligibility_cfg_rate=req.intelligibility_cfg_rate,
+            inference_cfg_rate=req.inference_cfg_rate, convert_style=req.convert_style,
+            length_adjust=req.length_adjust, f0_condition=req.f0_condition,
+            auto_f0_adjust=req.auto_f0_adjust, pitch_shift=req.pitch_shift,
+            progress_callback=progress_callback, cancel_event=cancel_event,
+        )
+
+    job_id = _start_job(run, name, kind="emotion_pack_clip")
+    return {"job_id": job_id}
+
+
+@app.post("/api/emotion-pack/generate-all")
+def generate_all_emotion_packs_endpoint():
+    """Generate every character's emotion pack that doesn't have one yet,
+    in one background job -- mirrors /api/voices/neutral/generate-all.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+
+    pool_info = emotion_conversion.pool_status(name)
+    if not pool_info["ready"]:
+        raise HTTPException(400, f"{name}'s shared emotion pool isn't complete -- generate it first (Voice tab).")
+    if not seed_vc.is_available():
+        raise HTTPException(502, "seed-vc server isn't reachable -- start it first.")
+
+    def run(progress_callback, cancel_event):
+        return emotion_conversion.generate_all_emotion_packs(path, book_name=name, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="emotion_pack_batch")
+    return {"job_id": job_id}
+
+
+class ConsistencyCheckRequest(BaseModel):
+    index: int
+    threshold: float = None
+
+
+@app.post("/api/emotion-pack/check-consistency")
+def check_emotion_pack_consistency(req: ConsistencyCheckRequest):
+    """Pairwise similarity across one character's own emotion-pack clips --
+    fast enough (a handful of small embeddings, not a TTS call) to run
+    synchronously rather than through the job system, same reasoning as
+    /api/voices/neutral/similarity.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    all_characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= req.index < len(all_characters)):
+        raise HTTPException(404, f"No character at index {req.index}.")
+    character_name = all_characters[req.index]["name"]
+    try:
+        return emotion_conversion.check_character_emotion_consistency(name, voice_paths.MAIN_CHARACTERS, character_name, threshold=req.threshold)
+    except seed_vc.SeedVCError as e:
+        raise HTTPException(502, str(e))
+
+
+# -- stage 6: recording booth (final chapter narration) -----------------------------------------------------
+
+
+@app.get("/api/narration/status")
+def narration_status():
+    """Per-chapter narration status for the whole book -- same shape
+    convention as GET /api/book/status's phase_a/phase_4 lists.
+    """
+    name = config.book_name()
+    if not (_book_text_path(name).is_file() and _book_chapters_path(name).is_file()):
+        return {"chapters": []}
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    path = _characters_path(name)
+    characters = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    vault = config.vault_path()
+    return {"chapters": narration.book_narration_status(text, detected, characters, vault, name)}
+
+
+class NarrationGenerateRequest(BaseModel):
+    label: str
+
+
+@app.get("/api/chunking/script")
+def chunking_script(label: str):
+    """One unit's chunked script, for spot-checking in the UI rather than
+    opening the JSON on disk. Read-only."""
+    name = config.book_name()
+    path = scene_chunking.resolve_script_path(config.vault_path(), name, label)
+    if path is None:
+        raise HTTPException(404, f"No script on disk for chapter {label!r}.")
+    try:
+        lines = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        raise HTTPException(400, f"Couldn't read {path.name}: {e}")
+    speakers = {}
+    for line in lines:
+        speakers[line.get("speaker")] = speakers.get(line.get("speaker"), 0) + 1
+    return {"label": label, "line_count": len(lines), "lines": lines,
+            "speakers": sorted(speakers.items(), key=lambda kv: -kv[1])}
+
+
+class ChapterResetRequest(BaseModel):
+    label: str
+
+
+@app.post("/api/chunking/reset-chapter")
+def reset_chapter_chunking_endpoint(req: ChapterResetRequest, _: None = Depends(_require_local_origin)):
+    """Re-chunk ONE unit, leaving the rest of the book's work alone -- for
+    when a single chapter came out badly and wants a retry (e.g. with
+    thinking enabled) rather than a whole-book redo."""
+    name = config.book_name()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    result = scene_chunking.reset_chapter_chunking(config.vault_path(), name, req.label)
+    if not result["removed"]:
+        raise HTTPException(404, f"Nothing on disk for chapter {req.label!r}.")
+    return result
+
+
+class ChapterAcceptRequest(BaseModel):
+    label: str
+    accepted: bool = True
+
+
+@app.get("/api/narration/doubled")
+def narration_doubled(label: str):
+    """Flag rendered chunks that appear to say their text twice.
+
+    On demand rather than part of GET /api/narration/status, because it
+    decodes every short clip in the chapter -- fine for a button, far too
+    slow for a panel that loads on every visit (the status endpoint was
+    already reworked once for exactly that reason).
+
+    Report only: this never regenerates anything. The rule is validated
+    against a single confirmed positive, so acting on it automatically
+    would risk paying for false positives invisibly. See lib/audio_qc.py.
+    """
+    book = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(book)
+    characters = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    try:
+        lines = narration._read_script(vault, book, label)
+    except narration.ChapterNotReadyError as e:
+        raise HTTPException(400, str(e))
+    try:
+        registered = {v["name"] for v in tts.list_voices()}
+    except tts.TTSError as e:
+        raise HTTPException(502, str(e))
+
+    units = narration.resolve_chapter_units(book, label, lines, characters, registered)["units"]
+    raw_dir = narration._local_output_dir(book, label) / "raw"
+
+    def clip_path_for(index: int):
+        candidate = (raw_dir / f"{index:04d}.wav").resolve()
+        return candidate if candidate.is_relative_to(raw_dir.resolve()) else None
+
+    flagged = audio_qc.find_doubled(units, clip_path_for)
+    checked = sum(1 for u in units if len(u["text"]) <= audio_qc.MAX_CHARS_CHECKED)
+    return {"label": label, "checked": checked, "total_units": len(units), "flagged": flagged}
+
+
+@app.post("/api/narration/accept-chapter")
+def accept_chapter(req: ChapterAcceptRequest, _: None = Depends(_require_local_origin)):
+    """Mark a chapter finished-as-is so "Generate all" stops retrying it.
+
+    For chunks that provably cannot be narrated -- this book's back matter
+    is five bare URLs that hit the runaway cap on every seed -- leaving the
+    chapter "partial" forever means every whole-book run pays for them again.
+    """
+    name = config.book_name()
+    accepted = narration.set_accepted(config.vault_path(), name, req.label, req.accepted)
+    return {"label": req.label, "accepted": req.accepted, "all_accepted": sorted(accepted)}
+
+
+@app.post("/api/narration/generate")
+def generate_narration_endpoint(req: NarrationGenerateRequest):
+    """Generate (or resume) one chapter's narration as a background job.
+    400s immediately if the chapter isn't scene-chunked yet (or is on the
+    older pre-emotion schema) -- surfaced clearly rather than a job failing
+    with an opaque error.
+    """
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault = config.vault_path()
+
+    status = narration.chapter_status(vault, name, req.label, characters)
+    if status["status"] == "tts_unreachable":
+        raise HTTPException(400, f"The TTS server is unreachable -- start it before generating. ({status.get('error', '')})")
+    if status["status"] in ("not_chunked", "needs_rechunk"):
+        raise HTTPException(400, f"Chapter {req.label} {status['status'].replace('_', ' ')} -- run scene chunking for it first.")
+
+    def run(progress_callback, cancel_event):
+        return narration.generate_chapter_narration(
+            vault, name, req.label, characters, progress_callback=progress_callback, cancel_event=cancel_event,
+        )
+
+    job_id = _start_job(run, name, kind="narration")
+    return {"job_id": job_id}
+
+
+@app.post("/api/narration/generate-all")
+def generate_all_narration_endpoint():
+    """Generate every chapter's narration that isn't already done, in one
+    background job -- long-running (book-length), uses the page-level job
+    progress UI on the frontend rather than a lightweight per-card one.
+    """
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault = config.vault_path()
+
+    def run(progress_callback, cancel_event):
+        return narration.generate_all_chapters_narration(
+            text, detected, characters, vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
+        )
+
+    job_id = _start_job(run, name, kind="narration_batch")
+    return {"job_id": job_id}
+
+
+@app.get("/api/characters/unresolved-speakers")
+def unresolved_speakers():
+    """Every script speaker that resolves to nobody, with real sample lines
+    so a human can tell WHO it is before anything is auto-assigned.
+
+    Auto-assignment infers demographics from dialogue and hands out a
+    generic archetype, which is right for a genuine walk-on and wrong for
+    the cases worth a human glance: a mislabelled placeholder covering a
+    two-way conversation, or something like a LitRPG interface that should
+    arguably be one deliberate voice rather than a random villager.
+
+    `suggestions` are existing cast members whose name/aliases look close,
+    so re-attaching a speaker to a character already in the book (the most
+    common real fix) is one click rather than a search.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    samples = speaker_matching.collect_unmatched_speaker_samples(vault, name, characters)
+
+    known = [c["name"] for c in characters if c.get("name")]
+    rows = []
+    for raw, info in samples.items():
+        close = difflib.get_close_matches(raw.title(), known, n=3, cutoff=0.6)
+        rows.append({
+            "speaker": raw,
+            "line_count": info.get("line_count", 0),
+            "chapters": info.get("chapters", [])[:6],
+            "samples": info.get("lines", [])[:4],
+            "suggestions": close,
+        })
+    rows.sort(key=lambda r: -r["line_count"])
+
+    # Auto-assigned fallback stubs are listed too, with their own sample
+    # lines. They are the OTHER half of "characters without identity": once
+    # auto-assign has run, nothing is unmatched any more, but a placeholder
+    # label covering a two-way conversation, or a LitRPG interface that got
+    # handed a random villager voice, is exactly what a human should still
+    # get a look at. Identified as archetype entries Phase B never owned
+    # (no consolidated page) -- precisely what resolve_orphan_speakers adds.
+    characters_dir = vault / name / "Characters"
+    by_name = {c.get("name"): c for c in characters}
+    auto = []
+    for c in characters:
+        if c.get("voice_mode") != "archetype" or c.get("voice_description"):
+            continue
+        if (characters_dir / f"{character_modeling._safe_filename(c.get('name',''))}.md").is_file():
+            continue
+        labels = {c.get("name", "").upper(), *(a.upper() for a in (c.get("aliases") or []))}
+        auto.append({
+            "name": c.get("name"),
+            "aliases": c.get("aliases") or [],
+            "archetype": c.get("archetype"),
+            "sex": c.get("sex"), "age_bucket": c.get("age_bucket"),
+            "labels": sorted(labels),
+        })
+
+    # Attach real sample lines to each stub, from the script itself.
+    if auto:
+        wanted = {lbl: a for a in auto for lbl in a["labels"]}
+        found = {}
+        for script_path in sorted((vault / name / "script").glob("Chapter *.json")):
+            try:
+                lines = json.loads(script_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            for line in lines:
+                raw = (line.get("speaker") or "").upper()
+                if raw in wanted and len(found.setdefault(raw, [])) < 4:
+                    found[raw].append(line.get("text", "")[:160])
+        for a in auto:
+            a["samples"] = [t for lbl in a["labels"] for t in found.get(lbl, [])][:4]
+            a["line_count"] = sum(len(found.get(lbl, [])) for lbl in a["labels"])
+        auto.sort(key=lambda a: -len(a["samples"]))
+
+    return {"unresolved": rows, "auto_assigned": auto,
+            "archetypes": sorted(generic_cast.ARCHETYPES), "characters": sorted(known)}
+
+
+class AssignSpeakerRequest(BaseModel):
+    speaker: str                 # the raw script label, e.g. "MAN IN COVERALLS"
+    target: str                  # existing character name, an archetype name, or "__narrator__"
+    mode: str = "alias"          # "alias" | "archetype" | "narrator"
+
+
+@app.post("/api/characters/assign-speaker")
+def assign_speaker(req: AssignSpeakerRequest, _: None = Depends(_require_local_origin)):
+    """Resolve ONE unmatched speaker by hand.
+
+    "alias"     -- attach the label to an existing character, so every line
+                   it speaks becomes that character's (the usual fix for a
+                   spelling variant or a title the extractor missed).
+    "narrator"  -- same, onto the Narrator.
+    "archetype" -- create a supporting-cast entry for it with a chosen
+                   generic voice, i.e. what auto-assign would do, but with
+                   the archetype picked deliberately rather than inferred.
+
+    Script files are never rewritten: attaching an alias is reversible and
+    keeps the extractor's raw output intact, whereas editing the scripts
+    would invalidate their hashes and force a re-chunk.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+
+    if req.mode in ("alias", "narrator"):
+        target = character_modeling.NARRATOR_NAME if req.mode == "narrator" else req.target
+        index = next((i for i, c in enumerate(characters) if c.get("name") == target), None)
+        if index is None:
+            raise HTTPException(404, f"No character named {target!r}.")
+        aliases = list(characters[index].get("aliases") or [])
+        if req.speaker not in aliases:
+            aliases.append(req.speaker)
+        characters_store.patch_character(path, index, target, {"aliases": aliases})
+        return {"speaker": req.speaker, "assigned_to": target, "mode": req.mode}
+
+    if req.mode == "archetype":
+        if req.target not in generic_cast.ARCHETYPES:
+            raise HTTPException(400, f"Unknown archetype {req.target!r}.")
+        added = characters_store.add_characters(path, [{
+            "name": req.speaker.title(),
+            "aliases": [req.speaker],
+            "voice_mode": "archetype",
+            "archetype": req.target,
+            "chapters_present": [],
+        }])
+        return {"speaker": req.speaker, "assigned_to": req.target, "mode": "archetype", "added": added}
+
+    raise HTTPException(400, f"Unknown mode {req.mode!r}.")
+
+
+@app.post("/api/narration/resolve-orphan-speakers")
+def resolve_orphan_speakers_endpoint():
+    """Give every unmatched script speaker (the per-chapter card's
+    "Unmatched speakers" list) a real stub characters.json entry routed to
+    the nearest-matching generic archetype voice by inferred sex/age, so
+    their lines actually get narrated instead of being silently dropped by
+    resolve_chapter_units. Background job -- one LLM call per unmatched
+    speaker. Idempotent: a speaker already given a stub entry exact-matches
+    by name on a re-run and won't show up as unmatched again.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    vault = config.vault_path()
+
+    def run(progress_callback, cancel_event):
+        return character_modeling.resolve_orphan_speakers(vault, name, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="orphan_speakers")
+    return {"job_id": job_id}
+
+
+@app.get("/api/narration/audio")
+def narration_audio(label: str):
+    """Serve a finished chapter's narration wav. Path-traversal guarded --
+    `label` is a user-controlled query param, same posture as every other
+    audio-serving endpoint in this file.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = narration.resolve_chapter_audio_path(vault, name, label)
+    if path is None:
+        raise HTTPException(404, "No finished narration for that chapter.")
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})  # see voice_samples_audio's comment on why
+
+
+class MergeRequest(BaseModel):
+    indices: list[int]  # positions in characters.json -- see note below on why not name
+    merged: dict  # the final character, built client-side by the merge-diff modal (see app.js)
+
+
+@app.post("/api/characters/merge")
+def merge_characters(req: MergeRequest):
+    """Replace the characters at `req.indices` with the single character
+    `req.merged` -- built entirely client-side by a per-field diff/merge
+    modal (Perforce-style: each field defaults to blank, the user picks
+    which source character's value to keep per field, aliases/
+    chapters_present auto-union). No server-side merge heuristic anymore --
+    this used to auto-pick "first non-unknown value wins" server-side, but
+    that made it impossible to deliberately discard a bad field (e.g.
+    consolidating a pile of thin/junk characters down to one placeholder
+    without also keeping whichever one happened to have *a* non-"unknown"
+    voice_description).
+
+    Identified by list position, not `name` -- found live that name isn't
+    unique (a cast with several literal "Unknown" entries, exactly the
+    kind of junk merge exists to clean up) collapses distinct characters
+    together the moment two share a name, both in a `{name: char}` dict
+    server-side and in a name-keyed Set client-side.
+    """
+    if len(req.indices) < 2:
+        raise HTTPException(400, "Need at least two characters to merge.")
+    if not req.merged.get("name"):
+        raise HTTPException(400, "The merged character needs a name.")
+    path = _characters_path(config.book_name())
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+
+    # Locked read-modify-write -- the other half of the stale-write race a
+    # concurrent voice-gen job's characters_store.patch_character guards
+    # against from its side; this closes it from the merge/PATCH side too.
+    with fileio.path_lock(path):
+        all_characters = json.loads(path.read_text(encoding="utf-8"))
+        bad = [i for i in req.indices if not (0 <= i < len(all_characters))]
+        if bad:
+            raise HTTPException(404, f"Character index/indices out of range: {bad}")
+
+        indices = set(req.indices)
+        result = [req.merged] + [c for i, c in enumerate(all_characters) if i not in indices]
+        fileio.atomic_write_text(path, json.dumps(result, indent=2, ensure_ascii=False))
+    return {"characters": result}
+
+
+@app.patch("/api/characters/{index}")
+def update_character(index: int, updates: dict):
+    """Direct field edit from the character card's expanded view (item 8)
+    -- any subset of characters.json's fields, applied in place. No
+    validation against the voice-enrichment schema here deliberately: this
+    is a free-text editor for the extracted/consolidated profile fields,
+    not the enrichment fields (which come from a real LLM pass with its own
+    fixed vocabularies, see voice_enrichment.py).
+
+    Identified by list position -- see merge_characters' docstring for why
+    `name` isn't a safe identifier here (this endpoint used to silently
+    always edit whichever same-named character came first in the file).
+    """
+    path = _characters_path(config.book_name())
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+    with fileio.path_lock(path):
+        all_characters = json.loads(path.read_text(encoding="utf-8"))
+        if not (0 <= index < len(all_characters)):
+            raise HTTPException(404, f"No character at index {index}.")
+        all_characters[index].update(updates)
+        fileio.atomic_write_text(path, json.dumps(all_characters, indent=2, ensure_ascii=False))
+    return all_characters[index]
+
+
+@app.post("/api/characters/reset", dependencies=[Depends(_require_local_origin)])
+def reset_characters():
+    """Wipes every artifact the character-extraction run produced for the
+    current book -- Chapter */ notes, Characters/ pages, the clustering
+    checkpoint, the running index, and characters.json (which also holds
+    the enrichment fields). See character_modeling.reset_book's docstring
+    for why this is a genuinely separate action from "Start Fresh"
+    (skip_existing=False / force=True): those redo *processing*, they
+    don't delete stale files a previous buggy run left on disk. A book's
+    text/chapters and any scene-chunking output are untouched.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait for it, then reset.")
+    character_modeling.reset_book(vault, name)
+    return {"reset": True}
+
+
+@app.post("/api/characters/enrich")
+def enrich_characters(reasoning_effort: str = "low"):
+    vault = config.vault_path()
+    name = config.book_name()
+
+    def run(progress_callback, cancel_event):
+        return voice_enrichment.enrich_cast(
+            vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
+            reasoning_effort=reasoning_effort,
+        )
+
+    job_id = _start_job(run, name, kind="enrich")
+    return {"job_id": job_id}
+
+
+@app.post("/api/characters/{index}/suggest")
+def suggest_character_reconsolidation(index: int, reasoning_effort: str = "low"):
+    """Re-run consolidation for one character (background job -- a real LLM
+    call, not instant) as a suggestion the client applies manually via
+    PATCH /api/characters/{index} -- never auto-committed. Feeds the
+    age/sex disagreement review modal's "Suggest" action: lets a prompt fix
+    benefit an already-extracted character without a full re-extraction.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= index < len(characters)):
+        raise HTTPException(404, f"No character at index {index}.")
+    character_name = characters[index]["name"]
+
+    def run(progress_callback, cancel_event):
+        return character_modeling.reconsolidate_character(vault, name, character_name, reasoning_effort=reasoning_effort)
+
+    job_id = _start_job(run, name, kind="reconsolidate")
+    return {"job_id": job_id}
+
+
+@app.get("/api/characters/line-counts")
+def character_line_counts():
+    """Real per-character speaking tally from already-scene-chunked script
+    output -- what cast-tiering's rule is applied against. Returns lines,
+    spoken characters and distinct-chapter counts, because the last two are
+    what the walk-on filter reads (see classify_cast) and the panel has to
+    show the same numbers the decision is made on.
+    Synchronous: pure file-glob + counting, no LLM/TTS call.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    # Returned alongside the tally so the UI can disable "Apply split" for
+    # the same reason classify-cast would refuse it (see _chunking_completeness).
+    return {**speaker_matching.tally_speaking_lines(vault, name, characters),
+            "chunking": _chunking_completeness(name)}
+
+
+@app.get("/api/characters/new-in-volume")
+def characters_new_in_volume(volume: int = None):
+    """Which characters first appear in a given book of the series.
+
+    Read-only and LLM-free: it reads `chapters_present` (which Phase B
+    derives from each note's own chapter label) against the label->volume
+    map, so it inherits whatever extraction has already produced.
+
+    This is information for deciding where to put the cast-tiering
+    threshold, NOT a second classification mechanism -- promoting or
+    demoting anyone still goes through /api/characters/classify-cast, which
+    is deliberately book-wide (a bit player in book 1 who becomes a lead in
+    book 2 must be promoted, and only a whole-project tally sees that).
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+
+    volumes = _read_volumes(name)
+    volume = volume or max((v.get("volume") or 1) for v in volumes)
+
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    units = character_modeling.merge_short_chapters(_read_chapters(name), text=text)
+    label_volume = {u["label"]: u.get("volume", 1) for u in units}
+    volume_labels = {lbl for lbl, v in label_volume.items() if v == volume}
+
+    totals = speaker_matching.tally_speaking_lines(vault, name, characters)["counts"]
+    in_volume = speaker_matching.tally_speaking_lines(vault, name, characters, labels=volume_labels)["counts"]
+
+    rows, stale = [], set()
+    for character in characters:
+        present = character.get("chapters_present") or []
+        known = [label_volume[lbl] for lbl in present if lbl in label_volume]
+        stale.update(lbl for lbl in present if lbl not in label_volume)
+        if not known:
+            continue
+        first_volume = min(known)
+        if first_volume < volume:
+            continue
+        cname = character.get("name")
+        rows.append({
+            "name": cname,
+            "aliases": character.get("aliases") or [],
+            "first_volume": first_volume,
+            "chapters_present": present,
+            "line_count_total": totals.get(cname, 0),
+            "line_count_in_volume": in_volume.get(cname, 0),
+            "voice_mode": character.get("voice_mode"),
+            "archetype": character.get("archetype"),
+            "has_generated_voice": character.get("voice_seed") is not None,
+        })
+    rows.sort(key=lambda r: -r["line_count_in_volume"])
+
+    return {
+        "volume": volume,
+        "volumes": volumes,
+        "new_characters": rows,
+        # Should always be empty. A non-empty list means some chapters_present
+        # value no longer matches any unit label -- i.e. labels moved without
+        # the references being migrated, which is the regression this feature
+        # is most at risk of.
+        "stale_labels": sorted(stale),
+    }
+
+
+def _chunking_completeness(name: str) -> dict:
+    """How much of the book is scene-chunked -- the precondition for any
+    line-count-based decision.
+
+    Cast tiering is applied against `tally_speaking_lines`, which counts
+    only what exists under script/. An unchunked chapter therefore doesn't
+    read as "not counted yet", it reads as "this character never speaks" --
+    so tiering before chunking finishes silently demotes real characters to
+    the shared archetype pool. Measured on a two-book project mid-append: 36
+    characters showed 0 lines purely because book 2 wasn't chunked yet.
+    """
+    try:
+        text = _book_text_path(name).read_text(encoding="utf-8")
+        chapters = _read_chapters(name)
+    except (OSError, HTTPException):
+        return {"total": 0, "done": 0, "complete": False}
+    units = scene_chunking.phase_4_status(text, chapters, config.vault_path(), name)
+    done = sum(1 for u in units if u.get("status") == "done")
+    return {"total": len(units), "done": done,
+            "pending": [u["unit"] for u in units if u.get("status") != "done"],
+            "complete": bool(units) and done == len(units)}
+
+
+# -- script enhancement passes (user-authored rewrites over chunked scripts) ----
+
+def _chunked_labels(name: str) -> list:
+    """Labels of every chapter that actually has a script on disk."""
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    units = scene_chunking.phase_4_status(text, _read_chapters(name), config.vault_path(), name)
+    script_dir = config.vault_path() / name / "script"
+    return [u["unit"] for u in units if (script_dir / f"Chapter {u['unit']}.json").is_file()]
+
+
+class EnhancementPromptRequest(BaseModel):
+    text: str
+
+
+class RunEnhancementsRequest(BaseModel):
+    # Exposed for the same reason the extract step exposes them: a
+    # straightforward find-and-replace-ish instruction runs fine with
+    # thinking off and is much faster, while a judgement call ("remove modern
+    # idioms while retaining meaning") wants it on.
+    model: str = None
+    reasoning_effort: str = "none"
+    force: bool = False  # discard an unreviewed pending result and re-run
+
+
+@app.get("/api/enhancements")
+def list_enhancements():
+    name = config.book_name()
+    vault = config.vault_path()
+    order = _chunked_labels(name)
+    result = script_enhancement.status(vault, name, order)
+    # The chapter list drives the span pickers, and each prompt reports how
+    # many chapters it currently reaches -- a scoped prompt covering 0 is the
+    # thing a user most needs to see, since "no changes" looks identical to
+    # "never ran here".
+    for prompt in result["prompts"]:
+        prompt["covers_chapters"] = sum(1 for lab in order if script_enhancement.covers(prompt, lab, order))
+        prompt["stale_span"] = script_enhancement.stale_span(prompt, order)
+    return {**result, "chapters": order, "chunking": _chunking_completeness(name)}
+
+
+@app.post("/api/enhancements")
+def add_enhancement(req: EnhancementPromptRequest, _: None = Depends(_require_local_origin)):
+    if not (req.text or "").strip():
+        raise HTTPException(400, "A prompt needs some text.")
+    name = config.book_name()
+    return script_enhancement.add_prompt(config.vault_path(), name, req.text)
+
+
+class PatchEnhancementRequest(BaseModel):
+    enabled: bool = None
+    text: str = None
+    span: dict = None   # {"from": <chapter label>, "to": <chapter label>}; nulls = open-ended
+    move: int = None    # -1 promote, +1 demote
+
+
+@app.patch("/api/enhancements/{prompt_id}")
+def patch_enhancement(prompt_id: str, req: PatchEnhancementRequest, _: None = Depends(_require_local_origin)):
+    name = config.book_name()
+    vault = config.vault_path()
+    if req.span is not None:
+        order = _chunked_labels(name)
+        for key in ("from", "to"):
+            value = req.span.get(key)
+            if value and value not in order:
+                raise HTTPException(400, f"Chapter {value!r} isn't one of this book's chapters.")
+    changed = False
+    if req.enabled is not None:
+        changed |= script_enhancement.set_enabled(vault, name, prompt_id, req.enabled)
+    if req.move:
+        changed |= script_enhancement.move_prompt(vault, name, prompt_id, req.move)
+    if req.text is not None or req.span is not None:
+        changed |= script_enhancement.update_prompt(vault, name, prompt_id, text=req.text, span=req.span) is not None
+    if not changed:
+        raise HTTPException(404, "No such prompt, or nothing to change.")
+    return {"prompts": script_enhancement.read_prompts(vault, name)}
+
+
+@app.post("/api/enhancements/check")
+def check_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest(),
+                       _: None = Depends(_require_local_origin)):
+    """Ask the model up front whether it will comply with each prompt.
+
+    Seconds, not a book pass -- and ADVISORY. It never blocks a run: a model
+    refusing the *description* of a task it would happily perform is the more
+    likely error direction here, and blocking on that would cost the user a
+    working prompt. See script_enhancement.check_prompts.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    if not script_enhancement.read_prompts(vault, name):
+        raise HTTPException(400, "No prompts saved -- add one first.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
+    labels = _chunked_labels(name)
+    return {"prompts": script_enhancement.check_prompts(
+        vault, name, labels, reasoning_effort=req.reasoning_effort, model=req.model)}
+
+
+@app.delete("/api/enhancements/{prompt_id}")
+def remove_enhancement(prompt_id: str, _: None = Depends(_require_local_origin)):
+    name = config.book_name()
+    if not script_enhancement.delete_prompt(config.vault_path(), name, prompt_id):
+        raise HTTPException(404, "No such prompt.")
+    return {"deleted": prompt_id}
+
+
+@app.post("/api/enhancements/discard-all", dependencies=[Depends(_require_local_origin)])
+def discard_enhancements():
+    """Delete every prompt AND every derived script, so narration goes back to
+    the pristine chunker output. Refused mid-job: the derived scripts are
+    narration's input, and pulling them out from under a running render would
+    leave half a chapter rendered from enhanced text and half from original.
+    """
+    name = config.book_name()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
+    return script_enhancement.discard_all(config.vault_path(), name)
+
+
+@app.get("/api/enhancements/diff")
+def enhancement_diff(state: str = "pending"):
+    if state not in ("pending", "accepted"):
+        raise HTTPException(400, "state must be 'pending' or 'accepted'.")
+    return script_enhancement.diff(config.vault_path(), config.book_name(), state)
+
+
+@app.post("/api/enhancements/accept", dependencies=[Depends(_require_local_origin)])
+def accept_enhancements():
+    """Promote the pending rewrite to the live one narration reads.
+
+    Refused mid-job: accepting changes what `_read_script` returns, so a
+    render already in flight would produce some chunks from the old text and
+    some from the new, in one manifest, with one script hash covering both.
+    """
+    name = config.book_name()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
+    return script_enhancement.accept(config.vault_path(), name)
+
+
+@app.post("/api/enhancements/reject", dependencies=[Depends(_require_local_origin)])
+def reject_enhancements():
+    return script_enhancement.reject(config.vault_path(), config.book_name())
+
+
+@app.post("/api/enhancements/run")
+def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest(),
+                     _: None = Depends(_require_local_origin)):
+    """Run every saved prompt as ONE combined pass over every chunked chapter,
+    into `pending` for review. Narration is untouched until Accept.
+
+    Refused while chunking is incomplete, for the same reason cast tiering is:
+    a chapter with no script yet would silently be left un-rewritten while
+    every other chapter got the edit, and nothing downstream would ever say so.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    if not script_enhancement.read_prompts(vault, name):
+        raise HTTPException(400, "No prompts saved -- add one first.")
+    # Enforced here as well as in the UI: run_all clears patches/pending on
+    # entry, so starting a run while an unreviewed result is waiting would
+    # destroy it. `force` exists for the deliberate "I know, redo it" case.
+    pending = script_enhancement.diff(vault, name, "pending", limit=1)["total"]
+    if pending and not req.force:
+        raise HTTPException(
+            409,
+            f"{pending} rewritten line(s) are waiting for review. Accept or Reject them first, "
+            "or re-run with force=true to discard them and start over.",
+        )
+    if req.model and not any(p["id"] == req.model for p in llm.list_presets()):
+        raise HTTPException(400, f"Unknown model preset {req.model!r}.")
+    chunking = _chunking_completeness(name)
+    if not chunking["complete"]:
+        raise HTTPException(
+            409,
+            f"Scene chunking isn't finished ({chunking['done']}/{chunking['total']} chapter(s)). "
+            "Chapters without a script would silently be skipped by the rewrite.",
+        )
+    labels = _chunked_labels(name)
+    # Sized from the chosen preset's slot count, same as Phase A. Sequentially
+    # this is ~460 calls at ~4s for a two-book vault -- half an hour spent
+    # keeping two of three slots idle.
+    match = next((p for p in llm.list_presets() if p["id"] == req.model), None) if req.model else None
+    workers = (match or {}).get("parallel") or llm.DEFAULT_MODEL_PARALLEL_SLOTS
+
+    def run(progress_callback, cancel_event):
+        progress_callback({"message": f"Using {workers} parallel worker(s) on {req.model or 'the default preset'}."})
+        return script_enhancement.run_all(
+            vault, name, labels, progress_callback=progress_callback, cancel_event=cancel_event,
+            reasoning_effort=req.reasoning_effort, model=req.model, workers=workers,
+        )
+
+    return {"job_id": _start_job(run, name, kind="enhance")}
+
+
+class ClassifyCastRequest(BaseModel):
+    # BOTH are required to stay main cast: at least `min_chars` spoken
+    # characters AND at least `min_chapters` distinct chapters. Failing
+    # either one demotes. See classify_cast.
+    min_chars: int = 3000
+    min_chapters: int = 2
+    # Legacy line-count gate, retired as the primary signal (see classify_cast)
+    # but kept so an older client / saved request still classifies the same way.
+    # 0 = no line gate, which is the shipped behaviour.
+    threshold: int = 0
+    # Off by default: an existing archetype assignment is identity, not a
+    # preference -- see classify_cast. Set true to deliberately reshuffle.
+    reassign_archetypes: bool = False
+
+
+@app.post("/api/characters/classify-cast")
+def classify_cast(req: ClassifyCastRequest):
+    """Apply the cast-tiering rule to every non-narrator character:
+    line_count >= threshold AND not a walk-on -> voice_mode="individual"
+    (archetype cleared); otherwise -> voice_mode="archetype", assigned to the
+    nearest (age_bucket, sex) archetype via generic_cast.resolve_archetype,
+    round-robining
+    same-bucket variants across this one run. Persists one character at a
+    time via characters_store.patch_character -- the same staleness-guarded
+    path every other batch job already uses (e.g.
+    voice_generation.generate_all_neutral_voices) -- rather than one bulk
+    rewrite.
+
+    Idempotent -- every run reflects the CURRENT tally + threshold and
+    rewrites every non-narrator character's voice_mode, not just
+    newly-crossing ones. An archetype a character has ALREADY been assigned
+    is preserved rather than recomputed (see below), unless
+    `reassign_archetypes` is set.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait, then reclassify.")
+
+    # Refuse rather than silently mis-tier: an unchunked chapter contributes
+    # no lines, which is indistinguishable from a character who never speaks.
+    chunking = _chunking_completeness(name)
+    if not chunking["complete"]:
+        pending = chunking.get("pending") or []
+        raise HTTPException(
+            409,
+            f"Scene chunking isn't finished ({chunking['done']}/{chunking['total']} chapter(s) done). "
+            f"Characters in the remaining chapter(s) would count as having zero lines and be demoted to "
+            f"supporting cast by mistake. Finish chunking first"
+            + (f" -- still pending: {', '.join(pending[:5])}" + (" ..." if len(pending) > 5 else "") if pending else "")
+            + ".",
+        )
+
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    tally = speaker_matching.tally_speaking_lines(vault, name, characters)
+    counts = tally["counts"]
+    char_counts = tally["chars"]
+    chapter_counts = tally["chapters"]
+
+    cursor = {}
+    applied = []
+    for index, character in enumerate(characters):
+        if character["name"] == character_modeling.NARRATOR_NAME:
+            continue
+        name = character["name"]
+        line_count = counts.get(name, 0)
+        # Walk-on filter -- the primary tiering signal, replacing the old
+        # speaking-LINE threshold. A line count provably cannot distinguish a
+        # recurring character from the NPC who haggles for two pages and is
+        # never heard again: measured on this book, Hephaestus and The Paladin
+        # have exactly the same 38 lines, but Hephaestus speaks 7,639
+        # characters across 9 chapters where The Paladin speaks 3,792 in a
+        # single one. Lydia ranks 6th by lines and 14th by volume (138 lines
+        # averaging 61 chars). Spoken characters answer "how much will I hear
+        # this person" and chapter spread answers "will I need to recognise
+        # them later"; a bespoke voice is only worth minting when at least one
+        # clears its bar. Both are REQUIRED, not alternatives: too little
+        # spoken text demotes on its own, and so does appearing in too few
+        # chapters however much is said there. An OR would let a character
+        # ride on spread alone -- live example, Cam speaks 290 characters
+        # total but across 4 chapters, which is not a voice worth minting.
+        walk_on = (char_counts.get(name, 0) < req.min_chars
+                   or chapter_counts.get(name, 0) < req.min_chapters)
+        if line_count >= req.threshold and not walk_on:
+            fields = {"voice_mode": "individual", "archetype": None}
+        else:
+            # Keep an archetype a character already has. resolve_archetype
+            # round-robins across a bucket's variants using a cursor that
+            # advances in ITERATION ORDER, so simply adding characters
+            # reshuffles everyone downstream of them -- measured on a real
+            # two-book project: 22 already-rendered characters would have
+            # been moved to a different archetype voice, changing who they
+            # sound like relative to a finished audiobook. The assignment is
+            # identity to everything downstream, so it only gets decided
+            # once; `reassign_archetypes` forces a fresh spread when that's
+            # actually what the user wants.
+            keep = character.get("archetype") if character.get("voice_mode") == "archetype" else None
+            if req.reassign_archetypes:
+                keep = None
+            fields = {"voice_mode": "archetype",
+                      "archetype": keep or generic_cast.resolve_archetype(character, cursor)}
+        characters_store.patch_character(path, index, character["name"], fields)
+        applied.append({"name": name, "line_count": line_count,
+                        "char_count": char_counts.get(name, 0),
+                        "chapter_count": chapter_counts.get(name, 0),
+                        "walk_on": walk_on, **fields})
+    return {"applied": applied, "threshold": req.threshold,
+            "min_chars": req.min_chars, "min_chapters": req.min_chapters,
+            "walk_ons": sorted(a["name"] for a in applied if a["walk_on"])}
+
+
+@app.post("/api/characters/discard-unused-voices")
+def discard_unused_voices():
+    """Delete individually-generated voices (neutral clip + emotion pack,
+    files and TTS registrations) for every character currently on
+    voice_mode="archetype" -- the cleanup counterpart to classify-cast, for
+    when a lot of individual voices were already generated before a
+    tighter threshold was applied.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+
+    def run(progress_callback, cancel_event):
+        return generic_cast.discard_unused_individual_voices(name, path, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="discard_voices")
+    return {"job_id": job_id}
+
+
+# -- stage 5d: generic archetype pool -----------------------------------------------------
+
+
+@app.get("/api/voices/archetypes/status")
+def archetype_pool_status():
+    """Per-archetype combined status (neutral + 16-emotion pack), for the
+    current book (archetypes are duplicated per book, not shared globally
+    -- see voice_paths.py). Combined (unlike the real cast's separately-
+    staged neutral/emotion-pack status endpoints) because archetype
+    generation is one self-contained admin panel, not a staged per-book
+    workflow.
+    """
+    book = config.book_name()
+    return {"archetypes": [
+        {
+            "name": name,
+            **{k: v for k, v in generic_cast.ARCHETYPES[name].items() if k != "voice_seed"},
+            "voice_seed": generic_cast.get_archetype(name)["voice_seed"],  # reflects a persisted override if one exists, not just the hardcoded default
+            "neutral": voice_generation.neutral_voice_status(book, voice_paths.GENERIC_VOICES, generic_cast.get_archetype(name)),
+            "emotion_pack": emotion_conversion.emotion_pack_status(book, voice_paths.GENERIC_VOICES, name),
+        }
+        for name in generic_cast.ARCHETYPES
+    ]}
+
+
+class ArchetypeBatchGenerateRequest(BaseModel):
+    stage: str  # "neutral" | "emotion_pack"
+
+
+@app.post("/api/voices/archetypes/generate-all")
+def generate_all_archetypes(req: ArchetypeBatchGenerateRequest):
+    if req.stage not in ("neutral", "emotion_pack"):
+        raise HTTPException(400, f"Unknown stage {req.stage!r}.")
+    name = config.book_name()  # job registered under the current book purely for the shared job/SSE mechanism, same looseness as /api/voices/pool/generate
+
+    def run(progress_callback, cancel_event):
+        if req.stage == "neutral":
+            return generic_cast.generate_all_neutral_voices(name, progress_callback=progress_callback, cancel_event=cancel_event)
+        return generic_cast.generate_all_emotion_packs(name, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="archetype_pool_batch")
+    return {"job_id": job_id}
+
+
+class ArchetypeGenerateRequest(BaseModel):
+    name: str
+    stage: str  # "neutral" | "emotion_pack"
+    seed: int = None  # neutral stage only -- explicit override; omitted on an already-generated archetype means "randomize", see below
+    text: str = None  # neutral stage only -- same manual-override fields the main-cast neutral-voice card already has, added here for side-by-side testing (e.g. isolating why some archetypes land wrong-gender regardless of seed)
+    temperature: float = None
+    instruct: str = None
+
+
+@app.post("/api/voices/archetypes/generate")
+def generate_one_archetype(req: ArchetypeGenerateRequest):
+    """Regenerate ONE archetype's neutral clip or emotion pack -- the per-
+    archetype counterpart to generate-all, for retrying a single failure
+    without redoing all 13.
+
+    Neutral-stage seed handling (the actual fix for the live
+    generic_middleage_female_1/_2 stuck-seed bug): an explicit `req.seed`
+    always wins and gets persisted as that archetype's new override.
+    Otherwise, if the archetype already has a clip (this is an intentional
+    Regenerate, not a first-time Generate), a fresh seed is drawn via
+    generic_cast.randomize_seed() -- generation is fully deterministic, so
+    reusing the same seed on Regenerate can never escape a stuck one. A
+    genuinely first-time generation (no clip yet) uses whatever
+    get_archetype() currently resolves (a prior override, or the hardcoded
+    default) rather than randomizing, so a fresh archetype's very first
+    clip isn't needlessly unpredictable.
+    """
+    if req.name not in generic_cast.ARCHETYPES:
+        raise HTTPException(404, f"Unknown archetype {req.name!r}.")
+    if req.stage not in ("neutral", "emotion_pack"):
+        raise HTTPException(400, f"Unknown stage {req.stage!r}.")
+    book = config.book_name()
+
+    def run(progress_callback, cancel_event):
+        if req.stage != "neutral":
+            return emotion_conversion.generate_emotion_pack(generic_cast.get_archetype(req.name), book_name=book, category=voice_paths.GENERIC_VOICES, progress_callback=progress_callback, cancel_event=cancel_event)
+
+        if req.seed is not None:
+            # Explicit human choice -- use it exactly once, no automatic
+            # substitution even if the acoustic gate flags it (the whole
+            # point of a manual override is the user gets the final say).
+            generic_cast.set_seed_override(req.name, req.seed)
+            profile = generic_cast.get_archetype(req.name)
+            return voice_generation.generate_neutral_voice(
+                profile, generic_cast.all_archetype_profiles(), book_name=book, category=voice_paths.GENERIC_VOICES,
+                seed=req.seed, text=req.text, temperature=req.temperature, instruct=req.instruct,
+                progress_callback=progress_callback, cancel_event=cancel_event,
+            )
+
+        # No explicit seed -- automatic resolution, so the acoustic gate is
+        # allowed to retry with a fresh seed on an implausible result. This
+        # is the actual fix for the live generic_middleage_female_1/_2 bug:
+        # a Regenerate click used to always reuse the same stuck seed
+        # (generation is deterministic) with no way to escape it.
+        is_regenerate = voice_generation.resolve_neutral_clip_path(book, voice_paths.GENERIC_VOICES, req.name) is not None
+        for attempt in range(1, voice_generation.MAX_ACOUSTIC_RETRIES + 1):
+            seed = generic_cast.randomize_seed(req.name) if is_regenerate or attempt > 1 else generic_cast.get_archetype(req.name)["voice_seed"]
+            profile = generic_cast.get_archetype(req.name)
+            metadata = voice_generation.generate_neutral_voice(
+                profile, generic_cast.all_archetype_profiles(), book_name=book, category=voice_paths.GENERIC_VOICES,
+                seed=seed, text=req.text, temperature=req.temperature, instruct=req.instruct,
+                progress_callback=progress_callback, cancel_event=cancel_event,
+            )
+            if metadata.get("acoustic_check") != "implausible":
+                return metadata
+            if attempt < voice_generation.MAX_ACOUSTIC_RETRIES:
+                progress_callback({"message": f"{req.name}: attempt {attempt}/{voice_generation.MAX_ACOUSTIC_RETRIES} sounded wrong-gender, retrying with a new seed..."})
+        progress_callback({"message": f"{req.name}: still implausible after {voice_generation.MAX_ACOUSTIC_RETRIES} attempts -- needs a manual look (try a specific seed)."})
+        return metadata
+
+    job_id = _start_job(run, book, kind="archetype_single")
+    return {"job_id": job_id}
+
+
+# -- stage 4: scene chunking -----------------------------------------------------
+
+
+@app.post("/api/chunking/run")
+def run_chunking(reasoning_effort: str = "none"):
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    detected = _read_chapters(name)
+    vault = config.vault_path()
+
+    characters_path = _characters_path(name)
+    if not characters_path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    cast = json.loads(characters_path.read_text(encoding="utf-8"))
+
+    def run(progress_callback, cancel_event):
+        return scene_chunking.run_phase_4(
+            text, detected, cast, vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
+            reasoning_effort=reasoning_effort,
+        )
+
+    job_id = _start_job(run, name, kind="chunk")
+    return {"job_id": job_id}
+
+
+@app.post("/api/chunking/reset", dependencies=[Depends(_require_local_origin)])
+def reset_chunking():
+    """Wipes <book>/script/'s per-unit output -- the scene-chunking
+    equivalent of /api/characters/reset. Leaves chapters/characters.json
+    untouched, guarded the same way against racing an in-progress job.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait for it, then reset.")
+    scene_chunking.reset_chunking(vault, name)
+    return {"reset": True}
+
+
+# -- job progress (SSE) -----------------------------------------------------
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str, since: int = 0):
+    """SSE stream of a job's progress events. `since` (default 0) replays
+    that many events from the start of the job's history before continuing
+    live -- a client re-attaching after a page reload just omits it and
+    gets the full history plus everything still to come, since jobs.py now
+    keeps every event rather than a one-shot queue that a reload could
+    silently drain.
+    """
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "No such job.")
+
+    async def event_stream():
+        async for event in jobs.stream_events(job_id, start_index=since):
+            yield f"data: {json.dumps(event)}\n\n"
+        final = jobs.get(job_id)
+        yield f"event: done\ndata: {json.dumps({'status': final.status, 'error': final.error, 'result': final.result})}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+# -- static frontend -----------------------------------------------------
+
+
+@app.get("/")
+def index():
+    """Serve index.html with a cache-busting version on its own asset links.
+
+    The links on disk stay clean ("/static/app.js"); the version is stamped
+    in per request from the assets' mtimes, so editing app.js/style.css is
+    enough to invalidate a browser's copy. index.html itself is sent
+    no-store -- caching it would pin the OLD version string and defeat the
+    whole mechanism.
+
+    Added after a real hour-long confusion: a restart shipped new JS, the
+    browser kept serving the cached file, and the UI silently behaved like
+    the previous build (a stale line-count panel, and a button whose new
+    enable/disable logic never ran). A hard refresh fixed it, which is not
+    something a user should have to know to do.
+    """
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    version = 0
+    for asset in ("app.js", "style.css"):
+        try:
+            version = max(version, int((STATIC_DIR / asset).stat().st_mtime))
+        except OSError:
+            pass
+    for asset in ("app.js", "style.css"):
+        html = html.replace(f"/static/{asset}", f"/static/{asset}?v={version}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
