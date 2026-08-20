@@ -319,6 +319,36 @@ def origin_allowed(origin: str, local_port: int) -> bool:
         return False
 
 
+def cross_origin_blocked(method: str, origin: str | None, local_port: int) -> bool:
+    """True if this looks like a cross-origin state-changing request.
+
+    The threat is narrow and worth stating exactly, because the check reads
+    stronger than it is: a cross-origin form POST to a BODYLESS endpoint
+    does not trigger a CORS preflight, so any page open in the same browser
+    can fire one at a server it can reach. JSON-body endpoints are
+    incidentally self-protecting -- a form post cannot set
+    Content-Type: application/json, and FastAPI 422s anything else.
+
+    Returns False when no Origin header is present, and that is deliberate:
+    a same-origin request may or may not send one depending on browser and
+    method, so a missing header proves nothing either way. This is a
+    browser-CSRF guard and NOTHING else -- it is not a defence against a
+    non-browser client, which simply omits the header. The real protections
+    are the read-only gate and a credential.
+
+    Decided here rather than per-endpoint so it covers every route,
+    including ones added later. It previously rode on a per-endpoint
+    dependency and reached 12 of 42 mutating routes; the 16 bodyless ones it
+    missed included discarding generated voice clips, while
+    /api/chunking/reset beside them carried it. Nothing separated the two
+    sets -- it was drift, which is exactly what a list you have to remember
+    to join produces.
+    """
+    if method not in MUTATING_METHODS or origin is None:
+        return False
+    return not origin_allowed(origin, local_port)
+
+
 def describe() -> dict:
     """What the frontend needs to render the mode. Never includes the
     allowlist contents (local filesystem paths) or anything about the

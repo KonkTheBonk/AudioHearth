@@ -108,6 +108,8 @@ async def _gate_request(request: Request, call_next):
         response = _unauthenticated_response()
     elif access.blocks(request.method, request.url.path):
         response = JSONResponse({"detail": access.READ_ONLY_MESSAGE}, status_code=403)
+    elif access.cross_origin_blocked(request.method, request.headers.get("origin"), _ALLOWED_ORIGIN_PORT):
+        response = JSONResponse({"detail": "Cross-origin request blocked."}, status_code=403)
     # Only a navigation can be redirected: bouncing a POST through a 303
     # would turn it into a GET and drop its body. Anything else carrying a
     # valid token is served normally and just collects the cookie on the way
@@ -395,38 +397,15 @@ def _characters_path(book_name: str) -> Path:
     return config.vault_path() / book_name / "characters.json"
 
 
+# The port a direct (non-tunnel) browser is expected to reach this on. The
+# cross-origin check itself now lives in the _gate_request middleware and
+# access.cross_origin_blocked() -- it used to be a per-endpoint dependency,
+# which covered 12 of 42 mutating routes and missed 16 bodyless ones
+# including "discard unused voices", while /api/chunking/reset beside them
+# carried it. Same reasoning the middleware docstring already gives for
+# authentication: a list you have to remember to join is a list that gets
+# forgotten.
 _ALLOWED_ORIGIN_PORT = 8000
-
-
-def _require_local_origin(request: Request) -> None:
-    """Blocks a cross-origin form POST to a bodyless endpoint -- those don't
-    trigger a CORS preflight the way the JSON-body endpoints incidentally
-    do, so they'd otherwise be reachable from any page a user has open.
-    Only checked when an Origin header is present -- a same-origin request
-    may or may not send one depending on browser/method, so a missing
-    header can't be used to prove anything either way.
-
-    Accepts localhost/loopback OR any private-range address (LAN, WireGuard
-    -- ipaddress.is_private covers RFC1918 + loopback + link-local in one
-    check), port 8000 only. Originally a fixed two-string set assuming
-    uvicorn only ever binds 127.0.0.1 -- widened once this server started
-    actually being run with --host 0.0.0.0 for real LAN/WireGuard access
-    (see the module's `Run with:` line), at which point the old hardcoded
-    set would have 403'd every legitimate request from that access pattern.
-    Still meaningful even on a private network: without this, any other
-    page open in the same browser could POST to these endpoints using
-    nothing but the fact that the server happens to be reachable.
-
-    Behind a tunnel the browser's Origin is the public https hostname with
-    no port, which none of the above accepts -- set AUDIOBOOK_PUBLIC_HOST
-    so those requests are recognised instead of 403'd. The decision itself
-    lives in access.origin_allowed(); this stays the FastAPI adapter.
-    """
-    origin = request.headers.get("origin")
-    if origin is None:
-        return
-    if not access.origin_allowed(origin, _ALLOWED_ORIGIN_PORT):
-        raise HTTPException(403, "Cross-origin request blocked.")
 
 
 def _start_job(fn, book_name: str, kind: str) -> str:
@@ -468,7 +447,7 @@ class ConfigUpdate(BaseModel):
 
 
 @app.patch("/api/config")
-def update_config(req: ConfigUpdate, _: None = Depends(_require_local_origin)):
+def update_config(req: ConfigUpdate):
     """Repoint the vault/output directories.
 
     Both values are validated against an allowlist of roots (access.py)
@@ -651,7 +630,7 @@ class HygieneApply(BaseModel):
 
 
 @app.post("/api/hygiene/apply")
-def apply_hygiene(req: HygieneApply, _: None = Depends(_require_local_origin)):
+def apply_hygiene(req: HygieneApply):
     """Rewrite the book text with the chosen rules applied.
 
     Chapter boundaries are dropped rather than rebased: a removal shifts
@@ -728,7 +707,7 @@ class EndpointUpdate(BaseModel):
 
 
 @app.patch("/api/endpoints/{service}")
-def update_endpoints(service: str, req: EndpointUpdate, _: None = Depends(_require_local_origin)):
+def update_endpoints(service: str, req: EndpointUpdate):
     """Repoint one service. No allowlist check here, unlike PATCH /api/config:
     a path there is something this server *deletes under*, while an address
     here is something it sends requests to, and the entire point of the
@@ -747,7 +726,7 @@ class EndpointProbe(BaseModel):
 
 
 @app.post("/api/endpoints/{service}/test")
-def test_endpoint(service: str, req: EndpointProbe, _: None = Depends(_require_local_origin)):
+def test_endpoint(service: str, req: EndpointProbe):
     """Is anything answering there? Tests the address in the box, which is
     not necessarily the saved one -- the point is finding out before saving.
     Mutating verb so the read-only gate covers it: it makes an outbound
@@ -793,7 +772,7 @@ def get_status():
     return result
 
 
-@app.post("/api/llm/force-stop", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/llm/force-stop")
 def force_stop_llm():
     """Abort whatever's currently generating by restarting the llama-cpp
     container outright -- see module docstring. Safe specifically because
@@ -812,7 +791,7 @@ def force_stop_llm():
     return {"restarted": LLAMA_CPP_CONTAINER}
 
 
-@app.post("/api/llm/start", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/llm/start")
 def start_llm():
     """Brings the llama-cpp container up if it's been taken all the way
     down (stopped, or removed outright) -- e.g. after a manual `podman
@@ -836,7 +815,7 @@ def start_llm():
     return {"started": LLAMA_CPP_CONTAINER}
 
 
-@app.post("/api/tts/force-stop", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/tts/force-stop")
 def force_stop_tts():
     """Abort whatever's currently generating on the TTS/seed-vc side by
     restarting both containers outright -- same rationale and safety
@@ -855,7 +834,7 @@ def force_stop_tts():
     return {"restarted": TTS_CONTAINERS}
 
 
-@app.post("/api/tts/start", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/tts/start")
 def start_tts():
     """Brings the qwen3-tts + seed-vc containers up if they've been taken
     all the way down -- same rationale as start_llm. COMPOSE_PROFILES=vc
@@ -876,7 +855,7 @@ def start_tts():
     return {"started": TTS_CONTAINERS}
 
 
-@app.post("/api/emergency-stop", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/emergency-stop")
 def emergency_stop():
     """Terminate the backend process outright -- the true last resort, for
     when the web backend itself (not just the LLM) is unresponsive.
@@ -938,8 +917,7 @@ def volume_impact(volume: int):
 
 
 @app.post("/api/volumes/{volume}/detect-chapters")
-def detect_volume_chapters(volume: int, verify: bool = False, reasoning_effort: str = "low",
-                           _: None = Depends(_require_local_origin)):
+def detect_volume_chapters(volume: int, verify: bool = False, reasoning_effort: str = "low"):
     """Re-detect chapters for ONE book, leaving the others untouched.
 
     This is the mixed-source case: an epub with a clean native TOC sitting
@@ -987,7 +965,7 @@ def detect_volume_chapters(volume: int, verify: bool = False, reasoning_effort: 
 
 
 @app.delete("/api/volumes/{volume}")
-def remove_volume(volume: int, _: None = Depends(_require_local_origin)):
+def remove_volume(volume: int):
     """Remove one book from the project.
 
     Deletes only that book's chapter-keyed artifacts (chapter notes, scripts,
@@ -1018,8 +996,7 @@ def remove_volume(volume: int, _: None = Depends(_require_local_origin)):
 
 
 @app.post("/api/volumes/{volume}/replace")
-def replace_volume(volume: int, file: UploadFile, title: str = Form(None),
-                   _: None = Depends(_require_local_origin)):
+def replace_volume(volume: int, file: UploadFile, title: str = Form(None)):
     """Swap one book's source file for a different one.
 
     The old book's chapters are gone, so its chapter-keyed artifacts are
@@ -2015,7 +1992,7 @@ class ChapterResetRequest(BaseModel):
 
 
 @app.post("/api/chunking/reset-chapter")
-def reset_chapter_chunking_endpoint(req: ChapterResetRequest, _: None = Depends(_require_local_origin)):
+def reset_chapter_chunking_endpoint(req: ChapterResetRequest):
     """Re-chunk ONE unit, leaving the rest of the book's work alone -- for
     when a single chapter came out badly and wants a retry (e.g. with
     thinking enabled) rather than a whole-book redo."""
@@ -2073,7 +2050,7 @@ def narration_doubled(label: str):
 
 
 @app.post("/api/narration/accept-chapter")
-def accept_chapter(req: ChapterAcceptRequest, _: None = Depends(_require_local_origin)):
+def accept_chapter(req: ChapterAcceptRequest):
     """Mark a chapter finished-as-is so "Generate all" stops retrying it.
 
     For chunks that provably cannot be narrated -- this book's back matter
@@ -2145,7 +2122,7 @@ class GenerateChaptersRequest(BaseModel):
 
 
 @app.post("/api/narration/generate-chapters")
-def generate_chapters_endpoint(req: GenerateChaptersRequest, _: None = Depends(_require_local_origin)):
+def generate_chapters_endpoint(req: GenerateChaptersRequest):
     """Render a named set of chapters in one job -- what the QC pass's
     "regenerate flagged" action runs.
 
@@ -2301,7 +2278,7 @@ class AssignSpeakerRequest(BaseModel):
 
 
 @app.post("/api/characters/assign-speaker")
-def assign_speaker(req: AssignSpeakerRequest, _: None = Depends(_require_local_origin)):
+def assign_speaker(req: AssignSpeakerRequest):
     """Resolve ONE unmatched speaker by hand.
 
     "alias"     -- attach the label to an existing character, so every line
@@ -2459,7 +2436,7 @@ def update_character(index: int, updates: dict):
     return all_characters[index]
 
 
-@app.post("/api/characters/reset", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/characters/reset")
 def reset_characters():
     """Wipes every artifact the character-extraction run produced for the
     current book -- Chapter */ notes, Characters/ pages, the clustering
@@ -2671,7 +2648,7 @@ def list_enhancements():
 
 
 @app.post("/api/enhancements")
-def add_enhancement(req: EnhancementPromptRequest, _: None = Depends(_require_local_origin)):
+def add_enhancement(req: EnhancementPromptRequest):
     if not (req.text or "").strip():
         raise HTTPException(400, "A prompt needs some text.")
     name = config.book_name()
@@ -2686,7 +2663,7 @@ class PatchEnhancementRequest(BaseModel):
 
 
 @app.patch("/api/enhancements/{prompt_id}")
-def patch_enhancement(prompt_id: str, req: PatchEnhancementRequest, _: None = Depends(_require_local_origin)):
+def patch_enhancement(prompt_id: str, req: PatchEnhancementRequest):
     name = config.book_name()
     vault = config.vault_path()
     if req.span is not None:
@@ -2708,8 +2685,7 @@ def patch_enhancement(prompt_id: str, req: PatchEnhancementRequest, _: None = De
 
 
 @app.post("/api/enhancements/check")
-def check_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest(),
-                       _: None = Depends(_require_local_origin)):
+def check_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
     """Ask the model up front whether it will comply with each prompt.
 
     Seconds, not a book pass -- and ADVISORY. It never blocks a run: a model
@@ -2729,14 +2705,14 @@ def check_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest(),
 
 
 @app.delete("/api/enhancements/{prompt_id}")
-def remove_enhancement(prompt_id: str, _: None = Depends(_require_local_origin)):
+def remove_enhancement(prompt_id: str):
     name = config.book_name()
     if not script_enhancement.delete_prompt(config.vault_path(), name, prompt_id):
         raise HTTPException(404, "No such prompt.")
     return {"deleted": prompt_id}
 
 
-@app.post("/api/enhancements/discard-all", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/enhancements/discard-all")
 def discard_enhancements():
     """Delete every prompt AND every derived script, so narration goes back to
     the pristine chunker output. Refused mid-job: the derived scripts are
@@ -2756,7 +2732,7 @@ def enhancement_diff(state: str = "pending"):
     return script_enhancement.diff(config.vault_path(), config.book_name(), state)
 
 
-@app.post("/api/enhancements/accept", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/enhancements/accept")
 def accept_enhancements():
     """Promote the pending rewrite to the live one narration reads.
 
@@ -2770,14 +2746,13 @@ def accept_enhancements():
     return script_enhancement.accept(config.vault_path(), name)
 
 
-@app.post("/api/enhancements/reject", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/enhancements/reject")
 def reject_enhancements():
     return script_enhancement.reject(config.vault_path(), config.book_name())
 
 
 @app.post("/api/enhancements/run")
-def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest(),
-                     _: None = Depends(_require_local_origin)):
+def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
     """Run every saved prompt as ONE combined pass over every chunked chapter,
     into `pending` for review. Narration is untouched until Accept.
 
@@ -3102,7 +3077,7 @@ def run_chunking(reasoning_effort: str = "none"):
     return {"job_id": job_id}
 
 
-@app.post("/api/chunking/reset", dependencies=[Depends(_require_local_origin)])
+@app.post("/api/chunking/reset")
 def reset_chunking():
     """Wipes <book>/script/'s per-unit output -- the scene-chunking
     equivalent of /api/characters/reset. Leaves chapters/characters.json

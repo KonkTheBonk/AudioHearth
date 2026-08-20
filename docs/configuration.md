@@ -39,7 +39,11 @@ Ship read-only plus one credential before any URL leaves your machine. `deploy/c
 
 ### What the origin check is and isn't
 
-Some endpoints carry a cross-origin guard that blocks a form POST from another page in your browser. It **returns early when no `Origin` header is present**, because a same-origin request may or may not send one. It is a browser-CSRF guard and nothing else — it is not a defence against a non-browser client, and it is not a substitute for the read-only flag or a credential.
+Every state-changing request (POST/PUT/PATCH/DELETE) is rejected when it carries an `Origin` header that isn't loopback, a private address on the app's port, or the configured `AUDIOBOOK_PUBLIC_HOST` over https. It is enforced in the middleware, so it covers every route including ones added later.
+
+It **passes any request with no `Origin` header at all**, because a same-origin request may or may not send one and a missing header proves nothing. That makes it a browser-CSRF guard and nothing else: a non-browser client simply omits the header. It is **not** an access control and not a substitute for the read-only flag or a credential.
+
+If you tunnel without setting `AUDIOBOOK_PUBLIC_HOST`, every mutating request is rejected — the browser's `Origin` is then the public hostname, which none of the other rules accept.
 
 ## Chunking and cast tuning
 
