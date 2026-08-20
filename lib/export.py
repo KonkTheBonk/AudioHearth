@@ -17,9 +17,11 @@ Three things this deliberately does NOT do:
     unacceptable on a finished product, so the title, author and the rest
     are stored separately and edited by the user.
 """
+import contextlib
 import json
 import re
 import subprocess
+import wave
 from pathlib import Path
 
 import character_modeling
@@ -38,6 +40,20 @@ class ExportError(RuntimeError):
 
 
 def _probe_seconds(path: Path) -> float:
+    """Duration in seconds. Reads the wav header directly where it can.
+
+    Chapter audio is PCM, whose header states the duration outright -- so
+    spawning ffprobe for it is 61 subprocesses to learn something already on
+    disk, which is most of what made the export panel slow to load. ffprobe
+    stays as the fallback for anything that is not a plain wav.
+    """
+    try:
+        with contextlib.closing(wave.open(str(path), "rb")) as handle:
+            rate = handle.getframerate()
+            if rate:
+                return handle.getnframes() / float(rate)
+    except (wave.Error, EOFError, OSError):
+        pass
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
         capture_output=True, text=True)
@@ -65,7 +81,8 @@ def _clean_heading(heading: str) -> str:
 
 
 def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list, volume: int,
-                    characters: list = None, by_source_chapter: bool = True) -> list:
+                    characters: list = None, by_source_chapter: bool = True,
+                    with_positions: bool = True) -> list:
     """Every finished chapter wav in one volume, in reading order, with the
     marker positions a player should show.
 
@@ -116,8 +133,21 @@ def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
                 carried = chapter
         carried_title = (_clean_heading(carried.get("heading")) if carried else "") or entry["title"]
 
-        marks = _marks_from_control_lines(vault_path, book_name, unit, characters or [], carried_title,
-                                          file_seconds=entry["seconds"]) if by_source_chapter else []
+        if not by_source_chapter:
+            marks = []
+        elif with_positions:
+            marks = _marks_from_control_lines(vault_path, book_name, unit, characters or [], carried_title,
+                                              file_seconds=entry["seconds"])
+        else:
+            # Names only. Computing real positions decodes every clip in the
+            # book -- ~15,000 wavs, 32 seconds -- which is far too expensive
+            # for a panel that loads on every visit. The status panel only
+            # needs to say WHICH chapters will be marked; where they land is
+            # settled at export time.
+            marks = [(0.0, _clean_heading(c.get("heading")) or f"Chapter {c['index']}")
+                     for c in in_volume if unit["start"] <= c["start"] < unit["end"]]
+            if not marks:
+                marks = [(0.0, entry["title"])]
         if not marks:
             # No trustworthy placement for this file. Describe what it holds
             # rather than claiming a position: "(cont.)" would be a lie about

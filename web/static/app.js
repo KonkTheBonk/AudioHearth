@@ -8,7 +8,22 @@ async function api(path, opts) {
   const res = await fetch(path, opts);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    // FastAPI returns validation errors as a LIST of objects, which
+    // stringifies to "[object Object]" and tells the user nothing. Flatten
+    // them into the field and the reason.
+    const detail = body.detail;
+    let message;
+    if (Array.isArray(detail)) {
+      message = detail.map(d => {
+        const field = Array.isArray(d.loc) ? d.loc.filter(p => p !== "body").join(".") : "";
+        return field ? `${field}: ${d.msg}` : d.msg;
+      }).join("; ");
+    } else if (detail && typeof detail === "object") {
+      message = JSON.stringify(detail);
+    } else {
+      message = detail;
+    }
+    throw new Error(message || `${res.status} ${res.statusText}`);
   }
   return res.json();
 }

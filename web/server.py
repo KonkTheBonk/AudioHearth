@@ -444,8 +444,8 @@ def get_config():
 
 
 class ConfigUpdate(BaseModel):
-    vault_path: str = None
-    output_dir: str = None
+    vault_path: str | None = None
+    output_dir: str | None = None
 
 
 @app.patch("/api/config")
@@ -577,7 +577,7 @@ def update_pacing(req: PacingUpdate):
 
 
 class ReassembleRequest(BaseModel):
-    labels: list[str] = None
+    labels: list[str] | None = None
     skip_finished: bool = True
 
 
@@ -709,7 +709,8 @@ def export_status(name: str = None):
     for entry in _read_volumes(name):
         number = entry.get("volume") or 1
         rendered = export.volume_chapters(config.vault_path(), name, text, chapters, number,
-                                          characters=_load_characters_or_none(name))
+                                          characters=_load_characters_or_none(name),
+                                          with_positions=False)
         values = stored.get(str(number), {})
         cover = _ensure_cover(name, entry, values)
         target = out_dir / f"{export_filename(values, entry, name, number)}"
@@ -737,12 +738,12 @@ def export_filename(values: dict, volume_entry: dict, book_name: str, number: in
 
 class ExportMetadata(BaseModel):
     volume: int
-    title: str = None
-    author: str = None
-    series: str = None
-    series_index: str = None
-    year: str = None
-    comment: str = None
+    title: str | None = None
+    author: str | None = None
+    series: str | None = None
+    series_index: str | None = None
+    year: str | None = None
+    comment: str | None = None
 
 
 @app.patch("/api/export/metadata")
@@ -777,8 +778,12 @@ def upload_export_cover(volume: int = Form(...), file: UploadFile = File(...)):
 
 class ExportRequest(BaseModel):
     volume: int
-    destination: str = None
-    bitrate: str = None
+    # `str | None`, not `str = None`: the UI sends an explicit null for an
+    # empty folder field, and a bare default types the field as str, so
+    # Pydantic 422s on null with a message the frontend then rendered as
+    # "[object Object]".
+    destination: str | None = None
+    bitrate: str | None = None
 
 
 @app.post("/api/export/volume")
@@ -1007,7 +1012,7 @@ def update_endpoints(service: str, req: EndpointUpdate):
 
 
 class EndpointProbe(BaseModel):
-    base_url: str = None
+    base_url: str | None = None
 
 
 @app.post("/api/endpoints/{service}/test")
@@ -1659,7 +1664,7 @@ class ExtractRequest(BaseModel):
     # default. Exposed because the choice is a real correctness lever, not just
     # a speed one: a preset's per-slot context (ctx-size / parallel) decides
     # whether a long extraction unit fits at all.
-    model: str = None
+    model: str | None = None
     # "low" (thinking on) or "none" (thinking off) -- see the web UI's per-step
     # toggle and scene_chunking.run_chunk's docstring for why this is exposed
     # at all: "low" isn't actually a reliably-low ceiling on this server.
@@ -1797,10 +1802,10 @@ def neutral_voice_status():
 
 class NeutralVoiceGenerateRequest(BaseModel):
     index: int  # position in characters.json -- see neutral_voice_status's docstring for why not name
-    text: str = None
-    seed: int = None
-    temperature: float = None
-    instruct: str = None
+    text: str | None = None
+    seed: int | None = None
+    temperature: float | None = None
+    instruct: str | None = None
 
 
 @app.post("/api/voices/neutral/generate")
@@ -1938,7 +1943,7 @@ def generate_all_neutral_voices_endpoint():
 
 
 class SimilarityCheckRequest(BaseModel):
-    threshold: float = None
+    threshold: float | None = None
 
 
 @app.post("/api/voices/neutral/similarity")
@@ -2011,10 +2016,10 @@ def emotion_pool_clips():
 class PoolClipGenerateRequest(BaseModel):
     identity: str
     emotion: str
-    text: str = None
-    seed: int = None
-    temperature: float = None
-    instruct: str = None
+    text: str | None = None
+    seed: int | None = None
+    temperature: float | None = None
+    instruct: str | None = None
 
 
 @app.post("/api/voices/pool/generate")
@@ -2135,19 +2140,19 @@ class EmotionClipGenerateRequest(BaseModel):
     index: int  # position in characters.json -- see neutral_voice_status's docstring for why not name
     emotion: str
     version: str = "v1"
-    diffusion_steps: int = None
-    similarity_cfg_rate: float = None
-    intelligibility_cfg_rate: float = None
-    inference_cfg_rate: float = None
-    convert_style: bool = None
-    length_adjust: float = None
+    diffusion_steps: int | None = None
+    similarity_cfg_rate: float | None = None
+    intelligibility_cfg_rate: float | None = None
+    inference_cfg_rate: float | None = None
+    convert_style: bool | None = None
+    length_adjust: float | None = None
     # v1 only. f0_condition is what carries the source performance's pitch
     # contour through conversion; auto_f0_adjust then pins the result to the
     # target's register. See lib/emotion_conversion.V1_DEFAULTS for the
     # measurements behind the defaults, and seed_VC.md 9.11.
-    f0_condition: bool = None
-    auto_f0_adjust: bool = None
-    pitch_shift: float = None
+    f0_condition: bool | None = None
+    auto_f0_adjust: bool | None = None
+    pitch_shift: float | None = None
 
 
 @app.post("/api/emotion-pack/generate-clip")
@@ -2206,7 +2211,7 @@ def generate_all_emotion_packs_endpoint():
 
 class ConsistencyCheckRequest(BaseModel):
     index: int
-    threshold: float = None
+    threshold: float | None = None
 
 
 @app.post("/api/emotion-pack/check-consistency")
@@ -2911,7 +2916,7 @@ class RunEnhancementsRequest(BaseModel):
     # straightforward find-and-replace-ish instruction runs fine with
     # thinking off and is much faster, while a judgement call ("remove modern
     # idioms while retaining meaning") wants it on.
-    model: str = None
+    model: str | None = None
     reasoning_effort: str = "none"
     force: bool = False  # discard an unreviewed pending result and re-run
 
@@ -2941,8 +2946,8 @@ def add_enhancement(req: EnhancementPromptRequest):
 
 
 class PatchEnhancementRequest(BaseModel):
-    enabled: bool = None
-    text: str = None
+    enabled: bool | None = None
+    text: str | None = None
     span: dict = None   # {"from": <chapter label>, "to": <chapter label>}; nulls = open-ended
     move: int = None    # -1 promote, +1 demote
 
@@ -3268,8 +3273,8 @@ class ArchetypeGenerateRequest(BaseModel):
     stage: str  # "neutral" | "emotion_pack"
     seed: int = None  # neutral stage only -- explicit override; omitted on an already-generated archetype means "randomize", see below
     text: str = None  # neutral stage only -- same manual-override fields the main-cast neutral-voice card already has, added here for side-by-side testing (e.g. isolating why some archetypes land wrong-gender regardless of seed)
-    temperature: float = None
-    instruct: str = None
+    temperature: float | None = None
+    instruct: str | None = None
 
 
 @app.post("/api/voices/archetypes/generate")
