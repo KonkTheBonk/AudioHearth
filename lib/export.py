@@ -116,17 +116,34 @@ def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
                 carried = chapter
         carried_title = (_clean_heading(carried.get("heading")) if carried else "") or entry["title"]
 
-        marks = _marks_from_control_lines(vault_path, book_name, unit, characters or [], carried_title) \
-            if by_source_chapter else []
-        if not marks or marks[0][0] > 0.5:
-            marks.insert(0, (0.0, f"{carried_title} (cont.)" if marks or carried else entry["title"]))
+        marks = _marks_from_control_lines(vault_path, book_name, unit, characters or [], carried_title,
+                                          file_seconds=entry["seconds"]) if by_source_chapter else []
+        if not marks:
+            # No trustworthy placement for this file. Describe what it holds
+            # rather than claiming a position: "(cont.)" would be a lie about
+            # a file that does open a chapter, and we no longer know which.
+            marks = [(0.0, entry["title"])]
+        elif marks[0][0] > 0.5:
+            marks.insert(0, (0.0, f"{carried_title} (cont.)" if carried else entry["title"]))
         entry["marks"] = marks
         entries.append(entry)
     return entries
 
 
+# How far the reconstructed timeline may diverge from the real file before its
+# mid-file markers are discarded. Offsets are rebuilt from the clips that
+# currently resolve; if a chapter's audio was assembled from a DIFFERENT set
+# (book 1 was rendered under an older chunk window, and only ~110 of one
+# chapter's 336 chunks still hash-match) the reconstruction is far shorter
+# than the audio, and every marker after the first lands minutes early.
+# Measured: book 2 reconstructs within 0.6s, book 1 by as much as 24 minutes.
+MARKER_DRIFT_TOLERANCE = 0.02   # 2% of the file
+MARKER_DRIFT_FLOOR = 5.0        # ...but always allow a few seconds
+
+
 def _marks_from_control_lines(vault_path: Path, book_name: str, unit: dict,
-                              characters: list, carried_title: str) -> list:
+                              characters: list, carried_title: str,
+                              file_seconds: float = None) -> list:
     """[(seconds into this file, title)] from the chapter-start control lines
     recorded in the script.
 
@@ -170,7 +187,26 @@ def _marks_from_control_lines(vault_path: Path, book_name: str, unit: dict,
             continue
         marks.append((offset_by_index[at], mark.get("title") or f"Chapter {mark.get('index')}"))
     marks.sort(key=lambda m: m[0])
+
+    # Sanity-check the reconstruction against the file it describes. A marker
+    # is a promise about where something is; one that is minutes out is worse
+    # than a chapter missing from the contents, so an untrustworthy timeline
+    # is dropped rather than published.
+    if file_seconds and rendered_indexes:
+        last = rendered_indexes[-1]
+        predicted = offset_by_index[last] + _clip_seconds(offset_by_index, times, ordered, last)
+        allowed = max(MARKER_DRIFT_FLOOR, file_seconds * MARKER_DRIFT_TOLERANCE)
+        if abs(predicted - file_seconds) > allowed:
+            return []
     return marks
+
+
+def _clip_seconds(offset_by_index: dict, times: list, ordered: list, index: int) -> float:
+    """Length of the last clip, inferred from the offsets already computed."""
+    positions = [t for t in times if t is not None]
+    if len(positions) < 2:
+        return 0.0
+    return max(0.0, positions[-1] - positions[-2])
 
 
 def _escape_metadata(value: str) -> str:
