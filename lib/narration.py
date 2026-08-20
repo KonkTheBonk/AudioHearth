@@ -969,8 +969,18 @@ def dry_run_batch_narration(
     }
 
 
+# Annotations that describe how a chapter is ASSEMBLED rather than what gets
+# synthesized. Excluded from the script hash on purpose: that hash gates
+# narration reuse, and a paragraph marker changes where a pause goes, not what
+# any clip contains. Including it would mark all 61 manifests stale the moment
+# the field was added -- disabling chapter_status' fast path book-wide -- to
+# record something no chunk's audio depends on.
+_NON_AUDIO_FIELDS = ("paragraph_break",)
+
+
 def _script_content_hash(lines: list) -> str:
-    return hashlib.sha256(json.dumps(lines, sort_keys=True).encode("utf-8")).hexdigest()
+    stripped = [{k: v for k, v in line.items() if k not in _NON_AUDIO_FIELDS} for line in lines]
+    return hashlib.sha256(json.dumps(stripped, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _read_script(vault_path: Path, book_name: str, label: str) -> list:
@@ -1080,7 +1090,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
 
     blocked = {}
     units = []
-    for chunk_text, speaker, emotion in merged:
+    for chunk_text, speaker, emotion, opens_paragraph in merged:
         if speaker not in speaker_map:
             continue  # unmatched -- already counted above
         character_name = speaker_map[speaker]
@@ -1129,6 +1139,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
             emotion_mapped = True
 
         units.append({
+            "paragraph_break": opens_paragraph,
             "index": len(units), "text": chunk_text, "character": character_name,
             "voice_name": voice_name, "seed": voice_seed,
             "temperature": TEMPERATURE_DEFAULT, "emotion_mapped": emotion_mapped, "note": note,

@@ -8,6 +8,7 @@ from pathlib import Path
 import character_modeling
 import fileio
 import llm
+import pacing
 import resource_monitor
 
 
@@ -398,6 +399,12 @@ def run_phase_4(
             text, unit, characters, progress_callback=progress_callback, cancel_event=cancel_event,
             reasoning_effort=reasoning_effort,
         )
+        # Record which lines open a paragraph in the source, while the source
+        # span is still in hand. Assembly needs it to decide pause length, and
+        # recovering it later means locating each line's text back in the book
+        # -- which works, but only for lines a rewrite pass has not since
+        # altered. Recording it here is exact.
+        pacing.annotate_paragraph_breaks(lines, unit_text)
         fileio.atomic_write_text(_script_path(script_dir, label), json.dumps(lines, indent=2, ensure_ascii=False))
         fileio.atomic_write_text(_script_hash_path(script_dir, label), _hash_text(unit_text))
         return label, lines

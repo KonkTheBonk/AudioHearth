@@ -27,6 +27,7 @@ everywhere else, since adjacent chunks are usually different speakers and
 blending them doubles the voice.
 """
 import contextlib
+import re
 import wave
 from pathlib import Path
 
@@ -206,43 +207,73 @@ PARAGRAPH_FIELD = "paragraph_break"
 _PROBE_CHARS = 40
 
 
+# How far ahead of the cursor a line is allowed to match. Generous enough to
+# skip a stat block or a passage the chunker dropped, tight enough that a
+# common short phrase cannot match somewhere else entirely.
+_SEARCH_WINDOW = 4000
+
+
+def _probe_pattern(text: str, max_words: int = 8) -> "re.Pattern | None":
+    """A whitespace-insensitive matcher for a line's opening words.
+
+    Whitespace differs between the script and the source more than expected:
+    LitRPG stat blocks come back with blank lines where the source has single
+    newlines, and the source carries non-breaking spaces. Matching literally
+    lost lines that are plainly present.
+    """
+    words = re.findall(r"[^\s]+", text)[:max_words]
+    if not words:
+        return None
+    return re.compile(r"\s+".join(re.escape(w) for w in words))
+
+
 def annotate_paragraph_breaks(lines: list, source_text: str) -> int:
     """Mark each script line that starts a new paragraph in the source.
 
     Sets `paragraph_break` on every line and returns how many were located.
-    A line that cannot be found in the source is left as False rather than
-    guessed at -- an unlocated boundary falls back to the speaker rules,
-    which is a worse pause than the right one but never a wrong claim about
-    the text.
 
-    Scene chunking preserves the author's wording, so a prefix of each line
-    can be located in the source span. Matching walks FORWARD from the last
-    match so a repeated phrase resolves to the right occurrence; only if
-    that fails does it search from the start. In this book's source a
-    paragraph is a single newline (12,472 of them against 91 blank lines),
-    so any newline between two consecutive lines is a paragraph boundary.
+    Walks the source FORWARD, anchoring each line near where the previous one
+    ended, rather than searching the whole span per line. That distinction is
+    the whole algorithm: two thirds of the lines in some chapters are one or
+    two words ("Rarity", "Magical", "1) Cure Disease" -- LitRPG stat blocks),
+    and a one-word probe searched globally matches nothing useful. Anchored,
+    those same lines are located by position, because scene chunking never
+    reorders anything.
 
-    Called by scene_chunking when a chapter is chunked, so new books record
-    this rather than inferring it. tools/backfill_paragraph_breaks.py applies
-    the same function to scripts that predate the field.
+    A line that still cannot be found is left unmarked rather than guessed
+    at; the pause then falls back to the speaker rules, which is a worse
+    pause than the right one but never a wrong claim about the text.
+
+    In this book's source a paragraph is a single newline (12,472 of them
+    against 91 blank lines), so any newline between two consecutive matches
+    is a paragraph boundary.
+
+    Called by scene_chunking as a chapter is written, so new books record
+    this exactly. tools/backfill_paragraph_breaks.py applies the same
+    function to scripts written before the field existed.
     """
     located = 0
-    position = 0
+    cursor = 0
     previous_end = None
     for line in lines:
         text = (line.get("text") or "").strip()
         line[PARAGRAPH_FIELD] = False
-        if len(text) < 12:
+        pattern = _probe_pattern(text)
+        if pattern is None:
             continue
-        probe = text[:_PROBE_CHARS]
-        index = source_text.find(probe, position)
-        if index < 0:
-            index = source_text.find(probe)
-        if index < 0:
+
+        match = pattern.search(source_text, cursor, cursor + _SEARCH_WINDOW)
+        if match is None and len(re.findall(r"[^\s]+", text)) >= 4:
+            # Long enough to be unambiguous: allow a global search, for a
+            # line the chunker moved further than the window allows.
+            match = pattern.search(source_text)
+        if match is None:
             continue
+
         located += 1
-        if previous_end is not None and "\n" in source_text[previous_end:index]:
-            line[PARAGRAPH_FIELD] = True
-        previous_end = index + len(probe)
-        position = previous_end
+        if previous_end is not None and match.start() >= previous_end:
+            if "\n" in source_text[previous_end:match.start()]:
+                line[PARAGRAPH_FIELD] = True
+        previous_end = match.end()
+        cursor = max(cursor, match.end())
     return located
