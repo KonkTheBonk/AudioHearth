@@ -106,43 +106,37 @@ def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
             "marks": [],
         }
 
-        starting_here = [c for c in in_volume if unit["start"] <= c["start"] < unit["end"]] if by_source_chapter else []
         # What this file OPENS in the middle of, if anything -- the last
         # chapter that began before it. A file that resumes a chapter still
         # wants a marker at 0 so a player can seek to it, but naming it after
-        # that chapter again produces two identical entries in the contents.
+        # that chapter again produces two identical contents entries.
         carried = None
         for chapter in in_volume:
             if chapter["start"] < unit["start"]:
                 carried = chapter
         carried_title = (_clean_heading(carried.get("heading")) if carried else "") or entry["title"]
 
-        if not starting_here:
-            entry["marks"] = [(0.0, f"{carried_title} (cont.)")]
-            entries.append(entry)
-            continue
-
-        offsets = _chapter_offsets_within(vault_path, book_name, unit, starting_here, text, characters)
-        for chapter, offset in zip(starting_here, offsets):
-            title = _clean_heading(chapter.get("heading")) or f"Chapter {chapter['index']}"
-            entry["marks"].append((offset, title))
-        if not entry["marks"] or entry["marks"][0][0] > 0.5:
-            entry["marks"].insert(0, (0.0, f"{carried_title} (cont.)"))
+        marks = _marks_from_control_lines(vault_path, book_name, unit, characters or [], carried_title) \
+            if by_source_chapter else []
+        if not marks or marks[0][0] > 0.5:
+            marks.insert(0, (0.0, f"{carried_title} (cont.)" if marks or carried else entry["title"]))
+        entry["marks"] = marks
         entries.append(entry)
     return entries
 
 
-def _chapter_offsets_within(vault_path: Path, book_name: str, unit: dict, starting_here: list,
-                            text: str, characters: list) -> list:
-    """Seconds into a unit's audio at which each of `starting_here` begins."""
+def _marks_from_control_lines(vault_path: Path, book_name: str, unit: dict,
+                              characters: list, carried_title: str) -> list:
+    """[(seconds into this file, title)] from the chapter-start control lines
+    recorded in the script.
+
+    No text matching here: the control lines already say which chunk opens
+    which chapter, and pacing.chunk_offsets says where that chunk begins in
+    the assembled audio -- walking the same trim and gap rules as assemble(),
+    so a marker cannot drift from what a player hears.
+    """
     import narration
     import pacing
-    first_at_zero = [0.0 if c["start"] <= unit["start"] else None for c in starting_here]
-    if all(o is not None for o in first_at_zero):
-        return first_at_zero
-    if characters is None:
-        return [o if o is not None else 0.0 for o in first_at_zero]
-
     try:
         lines = narration._read_script(vault_path, book_name, unit["label"])
         registered = narration._registered_voices()
@@ -150,26 +144,33 @@ def _chapter_offsets_within(vault_path: Path, book_name: str, unit: dict, starti
         clips = narration.rendered_clip_paths(vault_path, book_name, unit["label"], chunks)
         ordered = [c for c in chunks if c["index"] in clips]
         if not ordered:
-            raise ValueError("no rendered clips")
+            return []
         normalized_dir = narration._local_output_dir(book_name, unit["label"]) / "normalized"
         paths = [normalized_dir / clips[c["index"]].name for c in ordered]
         paths = [p if p.is_file() else clips[c["index"]] for p, c in zip(paths, ordered)]
-        settings = pacing.load_settings(vault_path, book_name)
-        times = pacing.chunk_offsets(paths, ordered, settings)
-        positions = pacing.locate_units(ordered, text[unit["start"]:unit["end"]])
+        times = pacing.chunk_offsets(paths, ordered, pacing.load_settings(vault_path, book_name))
     except Exception:
-        return [o if o is not None else 0.0 for o in first_at_zero]
+        return []
 
-    out = []
-    for chapter, preset in zip(starting_here, first_at_zero):
-        if preset is not None:
-            out.append(preset)
+    # Walk ALL chunks, not just the rendered ones. A chapter's opening chunk
+    # may have no clip -- book 1 was rendered under a different chunk window,
+    # so only 110 of its 336 chunks still hash-match -- and dropping the
+    # marker because that exact chunk is missing loses the chapter from the
+    # contents entirely. Falling forward to the next rendered chunk puts the
+    # marker slightly late rather than not at all.
+    offset_by_index = {chunk["index"]: offset for chunk, offset in zip(ordered, times) if offset is not None}
+    rendered_indexes = sorted(offset_by_index)
+    marks = []
+    for chunk in chunks:
+        mark = chunk.get("chapter_start")
+        if not mark:
             continue
-        target = chapter["start"] - unit["start"]
-        index = next((i for i, pos in enumerate(positions)
-                      if pos is not None and pos >= target), None)
-        out.append(times[index] if index is not None and times[index] is not None else 0.0)
-    return out
+        at = next((i for i in rendered_indexes if i >= chunk["index"]), None)
+        if at is None:
+            continue
+        marks.append((offset_by_index[at], mark.get("title") or f"Chapter {mark.get('index')}"))
+    marks.sort(key=lambda m: m[0])
+    return marks
 
 
 def _escape_metadata(value: str) -> str:

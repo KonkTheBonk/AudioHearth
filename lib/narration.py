@@ -976,7 +976,7 @@ def dry_run_batch_narration(
 # any clip contains. Including it would mark all 61 manifests stale the moment
 # the field was added -- disabling chapter_status' fast path book-wide -- to
 # record something no chunk's audio depends on.
-_NON_AUDIO_FIELDS = ("paragraph_break",)
+_NON_AUDIO_FIELDS = ("paragraph_break", "chapter_start")
 
 
 def _script_content_hash(lines: list) -> str:
@@ -1091,7 +1091,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
 
     blocked = {}
     units = []
-    for chunk_text, speaker, emotion, opens_paragraph in merged:
+    for chunk_text, speaker, emotion, opens_paragraph, opens_chapter in merged:
         if speaker not in speaker_map:
             continue  # unmatched -- already counted above
         character_name = speaker_map[speaker]
@@ -1140,7 +1140,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
             emotion_mapped = True
 
         units.append({
-            "paragraph_break": opens_paragraph,
+            "paragraph_break": opens_paragraph, "chapter_start": opens_chapter,
             "index": len(units), "text": chunk_text, "character": character_name,
             "voice_name": voice_name, "seed": voice_seed,
             "temperature": TEMPERATURE_DEFAULT, "emotion_mapped": emotion_mapped, "note": note,

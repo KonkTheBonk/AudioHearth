@@ -138,32 +138,41 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
     older scripts, in which case it is False throughout and pacing falls back
     to the speaker rules.
     """
-    units = []  # (sentence, speaker, emotion, paragraph_break)
+    units = []  # (sentence, speaker, emotion, paragraph_break, chapter_start)
     for line in lines:
+        pending_chapter = None
         speaker = line["speaker"]
+        # Handed to the next chunk produced, so assembly can ask "which chunk
+        # opens chapter N" without matching any text.
+        pending_chapter = line.get("chapter_start") or None
         # Only the FIRST sentence of a line can open a paragraph; the rest
         # continue it.
         first = True
         for sentence, emotion in _line_sentence_emotions(line):
-            units.append((sentence, speaker, emotion, bool(line.get("paragraph_break")) and first))
+            units.append((sentence, speaker, emotion,
+                          bool(line.get("paragraph_break")) and first,
+                          pending_chapter if first else None))
             first = False
+        pending_chapter = None
 
     chunks = []
     current_text = ""
     current_speaker = None
     current_emotion = None
     current_break = False
+    current_chapter = None
 
     def flush():
-        nonlocal current_text, current_speaker, current_emotion, current_break
+        nonlocal current_text, current_speaker, current_emotion, current_break, current_chapter
         if current_text:
-            chunks.append((current_text, current_speaker, current_emotion, current_break))
+            chunks.append((current_text, current_speaker, current_emotion, current_break, current_chapter))
         current_text = ""
         current_speaker = None
         current_emotion = None
         current_break = False
+        current_chapter = None
 
-    for sentence, speaker, emotion, opens_paragraph in units:
+    for sentence, speaker, emotion, opens_paragraph, opens_chapter in units:
         for piece in _split_long_sentence(sentence, max_chars):
             boundary_changed = speaker != current_speaker or emotion != current_emotion
             if boundary_changed:
@@ -172,6 +181,7 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
                 current_speaker = speaker
                 current_emotion = emotion
                 current_break = opens_paragraph
+                current_chapter = current_chapter or opens_chapter
             else:
                 candidate = f"{current_text} {piece}".strip()
                 if len(candidate) > max_chars:
@@ -180,8 +190,10 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
                     current_speaker = speaker
                     current_emotion = emotion
                     current_break = opens_paragraph
+                    current_chapter = current_chapter or opens_chapter
                 else:
                     current_text = candidate
+                    current_chapter = current_chapter or opens_chapter
             if len(current_text) >= target_chars:
                 flush()
     flush()
@@ -216,7 +228,7 @@ def _absorb_stubs(chunks: list, min_chars: int, max_chars: int) -> list:
     merged = True
     while merged:
         merged = False
-        for i, (text, speaker, emotion, opens_paragraph) in enumerate(chunks):
+        for i, (text, speaker, emotion, opens_paragraph, opens_chapter) in enumerate(chunks):
             if len(text) >= min_chars:
                 continue
             candidates = [
@@ -237,7 +249,7 @@ def _absorb_stubs(chunks: list, min_chars: int, max_chars: int) -> list:
             # The merged chunk starts where the EARLIER one did, so it opens a
             # paragraph exactly when that one did -- not when the longer of
             # the two happens to.
-            chunks[lo:hi + 1] = [(joined, speaker, keep[2], a[3])]
+            chunks[lo:hi + 1] = [(joined, speaker, keep[2], a[3], a[4] or b[4])]
             merged = True
             break
     return chunks

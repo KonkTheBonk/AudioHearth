@@ -405,6 +405,11 @@ def run_phase_4(
         # -- which works, but only for lines a rewrite pass has not since
         # altered. Recording it here is exact.
         pacing.annotate_paragraph_breaks(lines, unit_text)
+        # Tag the line opening each source chapter inside this unit. Never
+        # narrated and never hashed, but it is what lets export place an m4b
+        # marker at the book's own chapter rather than at whichever extraction
+        # unit happened to contain it.
+        pacing.mark_chapter_starts(lines, unit, chapters, text)
         fileio.atomic_write_text(_script_path(script_dir, label), json.dumps(lines, indent=2, ensure_ascii=False))
         fileio.atomic_write_text(_script_hash_path(script_dir, label), _hash_text(unit_text))
         return label, lines

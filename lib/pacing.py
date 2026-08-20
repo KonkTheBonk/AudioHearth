@@ -372,3 +372,65 @@ def locate_units(units: list, source_text: str) -> list:
         offsets.append(match.start())
         cursor = max(cursor, match.end())
     return offsets
+
+
+# -- chapter marks -----------------------------------------------------------
+# Which of the BOOK's own chapters a script line begins. Export reads it to
+# place m4b markers, so the contents follow the book rather than our
+# extraction units.
+#
+# Recorded as a FIELD on the line that opens the chapter, NOT as an inserted
+# control line. That distinction is load-bearing and was learned the hard way:
+# accepted script_enhancement patches are keyed by line INDEX, so inserting a
+# line shifts every entry after it, their base_sha guards fail, flatten()
+# silently drops them, and the chapter quietly reverts to pristine text.
+# Measured when it happened: 28 of 61 chapters flipped from done to partial.
+# A field changes no index and no hash -- the same reason paragraph_break is
+# a field.
+
+CHAPTER_FIELD = "chapter_start"
+
+
+def mark_chapter_starts(lines: list, unit: dict, chapters: list, source_text: str) -> int:
+    """Tag the line that opens each source chapter falling inside this unit.
+
+    Returns how many were placed. Uses the same anchored matching as
+    annotate_paragraph_breaks, and only here, once, when the script is
+    written -- everything downstream reads the field instead of matching
+    again. A boundary that cannot be placed is skipped rather than guessed
+    at: a marker in the wrong place is worse than one chapter missing from
+    the contents.
+    """
+    inside = [c for c in chapters if unit["start"] <= c["start"] < unit["end"]]
+    for line in lines:
+        line.pop(CHAPTER_FIELD, None)
+    if not inside:
+        return 0
+
+    span = source_text[unit["start"]:unit["end"]]
+    positions, cursor = [], 0
+    for line in lines:
+        pattern = _probe_pattern((line.get("text") or "").strip())
+        if pattern is None:
+            positions.append(None)
+            continue
+        match = pattern.search(span, cursor, cursor + _SEARCH_WINDOW) or pattern.search(span, cursor)
+        if match is None:
+            positions.append(None)
+            continue
+        positions.append(match.start())
+        cursor = max(cursor, match.end())
+
+    placed = 0
+    used = set()
+    for chapter in inside:
+        target = chapter["start"] - unit["start"]
+        at = 0 if target <= 0 else next(
+            (i for i, pos in enumerate(positions) if pos is not None and pos >= target and i not in used), None)
+        if at is None:
+            continue
+        used.add(at)
+        title = re.sub(r"\s+", " ", (chapter.get("heading") or "").split("\n")[0].strip())
+        lines[at][CHAPTER_FIELD] = {"index": chapter["index"], "title": title or f"Chapter {chapter['index']}"}
+        placed += 1
+    return placed
