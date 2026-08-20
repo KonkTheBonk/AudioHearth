@@ -1,0 +1,248 @@
+"""Chapter pacing: trim the silence the TTS left, then insert deliberate gaps.
+
+Chapter assembly was a plain butt-splice of normalized clips, so the gap
+between any two lines was whatever silence the model happened to leave on
+their edges. Measured across 120 real clips:
+
+    leading silence    median 144 ms   mean 244 ms   p90 660 ms   max  832 ms
+    trailing silence   median 124 ms   mean 132 ms   p90 236 ms   max  664 ms
+    gap at a splice    median 292 ms   mean 377 ms   p90 778 ms   max 1248 ms
+
+7.3% of runtime was clip-edge silence, and the gap varied by more than 4x
+with no relationship to the text. Leading silence is the worse half -- twice
+the mean of trailing and far more variable -- because the model takes an
+inconsistent run-up before speaking, which a listener hears as hesitation.
+
+So: trim both edges to a fixed margin, then insert a gap chosen by what
+actually changed between the two lines. The point is not shorter pauses, it
+is *intentional* ones -- a scene break and a mid-paragraph continuation
+should not sound the same, and today they do.
+
+Fade ramps, not crossfades. Because a gap of silence is inserted between
+clips, there is nothing to crossfade into; the risk trimming introduces is a
+click when a cut lands mid-waveform, and a few milliseconds of fade at each
+edge removes it. A true crossfade overlaps two clips, which is right only
+where the gap is negative -- one character talking over another -- and wrong
+everywhere else, since adjacent chunks are usually different speakers and
+blending them doubles the voice.
+"""
+import contextlib
+import wave
+from pathlib import Path
+
+import numpy as np
+
+# All durations in milliseconds. Defaults are a starting point to judge by
+# ear, not measured optima -- the whole set is meant to be user-tunable,
+# because how much air a book wants is a property of its prose style.
+DEFAULTS = {
+    "trim_lead_ms": 60,        # silence kept before speech starts
+    "trim_tail_ms": 90,        # silence kept after speech ends
+    "fade_ms": 10,             # ramp at each trimmed edge; declick only
+    "gap_same_speaker_ms": 180,     # same voice, same paragraph: keep it moving
+    "gap_speaker_change_ms": 380,   # a different voice takes over
+    "gap_narrator_switch_ms": 420,  # character <-> narrator: enforce the handoff
+    "gap_paragraph_ms": 650,        # a paragraph break in the source
+    "gap_trailing_off_ms": 700,     # previous line ended in an ellipsis
+    "gap_interrupted_ms": 60,       # previous line was cut off mid-word
+    "silence_floor": 0.02,     # fraction of peak counted as "not speech"
+}
+
+NARRATOR_LABELS = {"NARRATOR", "Narrator"}
+
+
+def _read_wav(path: Path):
+    with contextlib.closing(wave.open(str(path), "rb")) as w:
+        rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32)
+    if channels == 2:
+        audio = audio.reshape(-1, 2).mean(axis=1)
+    return audio, rate, width
+
+
+def speech_bounds(audio: np.ndarray, floor: float) -> tuple:
+    """(first, last) sample indices of speech, or None when the clip is silent."""
+    if audio.size == 0:
+        return None
+    envelope = np.abs(audio)
+    peak = envelope.max()
+    if peak <= 0:
+        return None
+    voiced = np.flatnonzero(envelope > peak * floor)
+    if voiced.size == 0:
+        return None
+    return int(voiced[0]), int(voiced[-1])
+
+
+def trim_clip(audio: np.ndarray, rate: int, settings: dict) -> np.ndarray:
+    """Trim to a fixed margin around the speech and fade both edges.
+
+    Never trims INTO speech: the margin is clamped to what the clip actually
+    has, so a clip that starts abruptly is left alone rather than clipped
+    tighter than its own first syllable.
+    """
+    bounds = speech_bounds(audio, settings["silence_floor"])
+    if bounds is None:
+        return audio[:0]
+    first, last = bounds
+    lead = int(rate * settings["trim_lead_ms"] / 1000)
+    tail = int(rate * settings["trim_tail_ms"] / 1000)
+    start = max(0, first - lead)
+    end = min(audio.size, last + tail)
+    clip = audio[start:end].copy()
+
+    fade = int(rate * settings["fade_ms"] / 1000)
+    if fade > 0 and clip.size > fade * 2:
+        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        clip[:fade] *= ramp
+        clip[-fade:] *= ramp[::-1]
+    return clip
+
+
+def speaker_of(unit: dict) -> str:
+    """Who this unit is voiced as.
+
+    Resolved narration units carry `character` (the canonical name matched
+    from the script's raw speaker label) -- NOT `speaker`, which only exists
+    on the raw script lines. Reading the wrong one is silent: every unit
+    returns None, every comparison says "same speaker", and the speaker rules
+    below never fire. Measured on a real chapter that way: 186 of 186
+    boundaries reported as same-speaker in a chapter with eight voices.
+    """
+    return (unit.get("character") or unit.get("speaker") or "").strip()
+
+
+def _is_narrator(speaker: str) -> bool:
+    return (speaker or "").strip().upper() == "NARRATOR"
+
+
+def gap_for(previous: dict, current: dict, settings: dict) -> tuple:
+    """(milliseconds, why) for the gap between two consecutive units.
+
+    Order matters: the most specific signal wins. An interruption is checked
+    before anything else because a cut-off line is the one case where a
+    normal pause would actively contradict the text.
+    """
+    if previous is None:
+        return 0, "chapter start"
+
+    prev_text = (previous.get("text") or "").rstrip()
+    if prev_text.endswith(("—", "--", "–")):
+        return settings["gap_interrupted_ms"], "interrupted"
+    if prev_text.endswith(("…", "...")):
+        return settings["gap_trailing_off_ms"], "trailing off"
+    if current.get("paragraph_break"):
+        return settings["gap_paragraph_ms"], "paragraph break"
+
+    prev_speaker, speaker = speaker_of(previous), speaker_of(current)
+    if _is_narrator(prev_speaker) != _is_narrator(speaker):
+        return settings["gap_narrator_switch_ms"], "narrator handoff"
+    if (prev_speaker or "") != (speaker or ""):
+        return settings["gap_speaker_change_ms"], "speaker change"
+    return settings["gap_same_speaker_ms"], "same speaker"
+
+
+def assemble(clips: list, units: list, destination: Path, settings: dict = None) -> dict:
+    """Trim, gap and concatenate one chapter into `destination`.
+
+    `clips` are paths in playback order; `units` the matching metadata
+    (speaker, text, paragraph_break). Returns a summary including a count of
+    each gap reason, which is what makes the result reviewable -- "412 same
+    speaker, 190 paragraph break, 3 interrupted" says more about whether the
+    rules fired correctly than the finished duration does.
+    """
+    settings = {**DEFAULTS, **(settings or {})}
+    if not clips:
+        raise ValueError("No clips to assemble.")
+
+    pieces, reasons, rate, width = [], {}, None, 2
+    trimmed_ms = inserted_ms = 0.0
+    previous = None
+    for path, unit in zip(clips, units):
+        audio, clip_rate, clip_width = _read_wav(Path(path))
+        rate = rate or clip_rate
+        width = clip_width
+        if clip_rate != rate:
+            raise ValueError(f"{Path(path).name} is {clip_rate} Hz but the chapter is {rate} Hz.")
+        original = audio.size
+        clip = trim_clip(audio, rate, settings)
+        if clip.size == 0:
+            continue
+        trimmed_ms += (original - clip.size) / rate * 1000
+
+        gap_ms, why = gap_for(previous, unit, settings)
+        reasons[why] = reasons.get(why, 0) + 1
+        if gap_ms > 0 and pieces:
+            pieces.append(np.zeros(int(rate * gap_ms / 1000), dtype=np.float32))
+            inserted_ms += gap_ms
+        pieces.append(clip)
+        previous = unit
+
+    if not pieces:
+        raise ValueError("Every clip was silent.")
+
+    combined = np.concatenate(pieces)
+    np.clip(combined, -32768, 32767, out=combined)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(wave.open(str(destination), "wb")) as w:
+        w.setnchannels(1)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(combined.astype(np.int16).tobytes())
+
+    return {
+        "path": str(destination),
+        "seconds": combined.size / rate,
+        "clips": len(clips),
+        "trimmed_seconds": trimmed_ms / 1000,
+        "inserted_seconds": inserted_ms / 1000,
+        "gap_reasons": reasons,
+    }
+
+
+# -- paragraph boundaries ----------------------------------------------------
+
+PARAGRAPH_FIELD = "paragraph_break"
+_PROBE_CHARS = 40
+
+
+def annotate_paragraph_breaks(lines: list, source_text: str) -> int:
+    """Mark each script line that starts a new paragraph in the source.
+
+    Sets `paragraph_break` on every line and returns how many were located.
+    A line that cannot be found in the source is left as False rather than
+    guessed at -- an unlocated boundary falls back to the speaker rules,
+    which is a worse pause than the right one but never a wrong claim about
+    the text.
+
+    Scene chunking preserves the author's wording, so a prefix of each line
+    can be located in the source span. Matching walks FORWARD from the last
+    match so a repeated phrase resolves to the right occurrence; only if
+    that fails does it search from the start. In this book's source a
+    paragraph is a single newline (12,472 of them against 91 blank lines),
+    so any newline between two consecutive lines is a paragraph boundary.
+
+    Called by scene_chunking when a chapter is chunked, so new books record
+    this rather than inferring it. tools/backfill_paragraph_breaks.py applies
+    the same function to scripts that predate the field.
+    """
+    located = 0
+    position = 0
+    previous_end = None
+    for line in lines:
+        text = (line.get("text") or "").strip()
+        line[PARAGRAPH_FIELD] = False
+        if len(text) < 12:
+            continue
+        probe = text[:_PROBE_CHARS]
+        index = source_text.find(probe, position)
+        if index < 0:
+            index = source_text.find(probe)
+        if index < 0:
+            continue
+        located += 1
+        if previous_end is not None and "\n" in source_text[previous_end:index]:
+            line[PARAGRAPH_FIELD] = True
+        previous_end = index + len(probe)
+        position = previous_end
+    return located
