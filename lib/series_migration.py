@@ -187,10 +187,24 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
         renames, conflicts = _stage_renames(book_dir, book_name, mapping)
         if conflicts:
             raise RuntimeError(f"Refusing to rename: target already exists, e.g. {conflicts[0]}")
+        done = []
         for src, dst in renames:
             dst.parent.mkdir(parents=True, exist_ok=True)
             src.rename(dst)
-        return len(renames)
+            done.append((src, dst))
+        return done
+
+    # Validate the FINAL targets before touching anything. Without this, the
+    # two-phase path checked phase 2's targets only after phase 1 had already
+    # renamed every path to __mig__N -- and phase 2 checks against a
+    # different `sources` set, so a pre-existing final target that phase 1
+    # legitimately excused becomes a conflict there. The raise then landed
+    # with the whole book sitting under __mig__ names and no way back.
+    # Checking the real map first means that failure happens while everything
+    # is still at its original name.
+    _, final_conflicts = _stage_renames(book_dir, book_name, label_map)
+    if final_conflicts:
+        raise RuntimeError(f"Refusing to rename: target already exists, e.g. {final_conflicts[0]}")
 
     # Per-chapter notes carry their own `chapter:` frontmatter, rewritten
     # while the folders are still at their current paths.
@@ -201,14 +215,35 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
 
     if needs_two_phase:
         tmp_map = {old: f"__mig__{i}" for i, old in enumerate(label_map)}
-        renamed = do(tmp_map)
-        do({tmp: label_map[old] for old, tmp in tmp_map.items()})
+        staged = do(tmp_map)
+        try:
+            do({tmp: label_map[old] for old, tmp in tmp_map.items()})
+        except Exception as e:
+            # The pre-check above rules out the predictable conflict, but a
+            # rename can still fail on a full disk or a permission change
+            # mid-run. Undo phase 1 rather than leaving the book under
+            # __mig__ names, which nothing else in the project understands.
+            undone, failed = 0, []
+            for src_path, dst_path in reversed(staged):
+                try:
+                    dst_path.rename(src_path)
+                    undone += 1
+                except OSError as undo_error:
+                    failed.append(f"{dst_path} -> {src_path}: {undo_error}")
+            if progress_callback:
+                progress_callback({"message": f"Rename failed ({e}); rolled back {undone} of {len(staged)} path(s)."})
+            if failed:
+                raise RuntimeError(
+                    f"Rename failed ({e}) AND rollback was incomplete -- {len(failed)} path(s) are still "
+                    f"under temporary __mig__ names and need manual repair: {failed[0]}") from e
+            raise RuntimeError(f"Rename failed and was rolled back cleanly; nothing was changed. Cause: {e}") from e
+        renamed = len(staged)
     else:
-        renamed = do(label_map)
+        renamed = len(do(label_map))
 
     db_path = book_dir / "characters.json"
     if db_path.is_file():
-        fileio.atomic_write_text(db_path, _rewrite_labels_in_text(db_path.read_text(encoding="utf-8"), label_map))
+        fileio.atomic_write_text(db_path, _rewrite_labels_in_json(db_path.read_text(encoding="utf-8"), label_map))
         rewritten += 1
     for note in sorted((book_dir / "Characters").glob("*.md")):
         fileio.atomic_write_text(note, _rewrite_labels_in_text(note.read_text(encoding="utf-8"), label_map))
@@ -233,16 +268,59 @@ def _rewrite_note_chapter_field(path: Path, label_map: dict) -> bool:
 
 
 def _rewrite_labels_in_text(content: str, label_map: dict) -> str:
-    """Rewrite chapters_present entries and [[Chapter <label>/...]] wikilinks.
+    """Rewrite a character note's chapters_present frontmatter and its
+    [[Chapter <label>/...]] wikilinks -- and nothing else.
+
+    Scoped to those two contexts on purpose. It used to replace every
+    occurrence of json.dumps(label) anywhere in the file, which is safe only
+    while labels never collide with an unrelated string value. They can: a
+    single-chapter unit's label is a bare number ("40"), the first-append
+    migration maps it to "B1 40", and this book's own cast has three
+    characters whose `age` is the string "40"/"35"/"34" and one alias of
+    "4872". A 40-chapter book would have quietly rewritten an age into a
+    chapter label.
 
     Longest label first: "1.01" is a prefix of "1.01-2.01", and rewriting
     the short one first would corrupt the long one.
     """
-    for old in sorted(label_map, key=len, reverse=True):
-        new = label_map[old]
-        content = content.replace(f'[[Chapter {old}/', f'[[Chapter {new}/')
-        content = content.replace(json.dumps(old, ensure_ascii=False), json.dumps(new, ensure_ascii=False))
-    return content
+    ordered = sorted(label_map, key=len, reverse=True)
+
+    def rewrite_labels(line: str) -> str:
+        for old in ordered:
+            line = line.replace(json.dumps(old, ensure_ascii=False),
+                                json.dumps(label_map[old], ensure_ascii=False))
+        return line
+
+    out = []
+    for line in content.split("\n"):
+        if line.lstrip().startswith("chapters_present:"):
+            line = rewrite_labels(line)
+        for old in ordered:
+            line = line.replace(f'[[Chapter {old}/', f'[[Chapter {label_map[old]}/')
+        out.append(line)
+    return "\n".join(out)
+
+
+def _rewrite_labels_in_json(content: str, label_map: dict) -> str:
+    """characters.json's chapters_present entries, rewritten structurally.
+
+    The file is JSON, so there is no reason to guess at it with string
+    replacement -- map the exact field and re-serialise. Falls back to the
+    text path if the file cannot be parsed, so a hand-edited or truncated
+    characters.json still gets a best effort rather than an exception in the
+    middle of a migration.
+    """
+    try:
+        characters = json.loads(content)
+    except (json.JSONDecodeError, ValueError):
+        return _rewrite_labels_in_text(content, label_map)
+    if not isinstance(characters, list):
+        return _rewrite_labels_in_text(content, label_map)
+    for character in characters:
+        present = character.get("chapters_present") if isinstance(character, dict) else None
+        if isinstance(present, list):
+            character["chapters_present"] = [label_map.get(label, label) for label in present]
+    return json.dumps(characters, indent=2, ensure_ascii=False)
 
 
 def _refresh_reuse_hashes(vault_path: Path, book_name: str) -> int:
