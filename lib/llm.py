@@ -113,7 +113,17 @@ def _resolve(base_url: str = None) -> str:
 # 3 workers over 5 when something else is using the card.
 DEFAULT_MODEL = "Gemma 4 12B (QAT) - MTP - 3 Workers Max Context"
 DEFAULT_MODEL_PARALLEL_SLOTS = 3
-BIG_CONTEXT_MODEL = "Gemma 4 12B (QAT) - Big Context MTP"
+# NOTE: this string must match a preset the router actually serves. It did
+# not for six days: the preset was renamed to "... - MTP - Big Context MTP"
+# on 2026-08-15 when the MTP build replaced the non-MTP one, and this constant
+# was not updated. Every Phase B1/B2 call then failed all its retries and fell
+# back silently -- clustering degraded to one cluster per note and produced a
+# cast of 539 entries for 116 people. It stayed invisible because B1's result
+# is checkpointed and reused whenever the note set is unchanged, so the broken
+# call was skipped on every run until a re-cook changed the notes. See
+# assert_model_available below, which turns this class of mistake into an
+# immediate, named error.
+BIG_CONTEXT_MODEL = "Gemma 4 12B (QAT) - MTP - Big Context MTP"
 # MTP speculative decoding at the full 256k context, replacing the non-MTP
 # Big Context preset outright (removed from config.ini) after a direct
 # measurement: same prompt, same 256k ctx-size, ~2.06x throughput (62.7 ->
@@ -341,6 +351,44 @@ def parse_json_object(response: str):
     return parsed if isinstance(parsed, dict) else None
 
 
+class ModelNotServedError(RuntimeError):
+    """A configured preset name does not exist on the router."""
+
+
+_served_cache: dict = {}
+
+
+def assert_model_available(model: str, base_url: str = None) -> None:
+    """Raise if `model` is not a preset the router serves.
+
+    Exists because a stale preset name is indistinguishable from a flaky
+    server at the call site: both surface as a failed request, both burn
+    every retry, and both end in a silent fallback. The difference is that
+    one will never succeed, no matter how many times it is retried or how
+    long the user waits.
+
+    Cached per (base_url, name) for the process lifetime -- a name that
+    resolves once will not stop existing mid-run, and a name that does not
+    resolve should fail on every attempt rather than re-query per retry.
+    Never blocks the call on a lookup failure: if the model list itself
+    cannot be fetched, that is the server being unreachable, which the
+    normal error path already reports properly.
+    """
+    key = (base_url, model)
+    if not model or _served_cache.get(key):
+        return
+    try:
+        served = {p["id"] for p in list_presets(base_url)}
+    except Exception:
+        return
+    if model in served:
+        _served_cache[key] = True
+        return
+    close = [s for s in served if model.split(" - ")[0] in s]
+    hint = f" Did you mean one of: {close}?" if close else f" Served: {sorted(served)}"
+    raise ModelNotServedError(f"The router does not serve a model named {model!r}.{hint}")
+
+
 def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, parse_fn, **chat_kwargs):
     """chat() + parse_fn(response), retried on a parse failure or transient
     API error -- except a context-exceeded error, which means the prompt
@@ -350,6 +398,11 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
     burning through every retry first. Returns parse_fn's result, or None
     if every attempt failed.
     """
+    # Before spending retries: a name the router does not serve can never
+    # succeed, and the resulting silent fallback is far more expensive to
+    # diagnose than a loud failure here.
+    assert_model_available(chat_kwargs.get("model"), chat_kwargs.get("base_url"))
+
     for attempt in range(max_retries):
         try:
             response = chat(prompt, max_tokens=max_tokens, label=label, **chat_kwargs)
