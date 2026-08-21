@@ -4,6 +4,7 @@ import ebooklib
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
+import character_modeling
 import helper_context
 import llm
 
@@ -25,7 +26,31 @@ _CHAPTER_MIDTEXT = re.compile(
     r'\b[\s:.\-–—]*([A-Z][^\n]{0,80})?'
 )
 
-HEADING_PATTERNS = [_KEYWORD_START, _ALLCAPS_TITLE, _CHAPTER_MIDTEXT]
+# Chapter-like divisions that carry no number and no keyword the patterns
+# above look for. Missing these is what put a book's Prologue in the wrong
+# place (issue #10): with nothing matching it, the Prologue is not a boundary,
+# so it falls into whichever span happens to surround it -- absorbed into the
+# first chapter in one volume of the test project, and left inside no chapter
+# at all in the other, where 9,876 words including the Prologue sat before the
+# first detected heading.
+#
+# The (?:^|\n\n) anchor is doing real work here beyond marking a paragraph
+# start: a book's table of contents lists "Prologue" too, but as one line of a
+# run separated by single newlines, so it does not match and the TOC entry is
+# not mistaken for the section itself.
+#
+# Deliberately a short list. "Foreword", "Preface" and "Introduction" are also
+# front matter, but they are ordinary enough words to appear in body text,
+# and a false chapter boundary is worse than a missed one -- it splits a
+# chapter mid-scene.
+# No optional trailing-title group, unlike the keyword patterns above: these
+# divisions are almost never subtitled, and allowing one made the match run on
+# into the body ("Prologue\nThomas sat back with a groan as the wagon...").
+_UNNUMBERED_DIVISION = re.compile(
+    r'(?:^|\n\n)(PROLOGUE|Prologue|EPILOGUE|Epilogue|INTERLUDE|Interlude)\b'
+)
+
+HEADING_PATTERNS = [_KEYWORD_START, _ALLCAPS_TITLE, _CHAPTER_MIDTEXT, _UNNUMBERED_DIVISION]
 
 VERIFY_SYSTEM_PROMPT = llm.load_prompt("prompt_to_verify_chapters")
 VERIFY_MAX_TOKENS = 8000
@@ -38,6 +63,26 @@ FALLBACK_PAGE_WORDS = 275
 FALLBACK_PAGES_PER_CHAPTER = 100
 # Divisor passed to helper_context -- see detect_fixed_size_chapters.
 FALLBACK_HELPER_LENGTH = 50
+
+
+
+def stamp_algorithm(chapters: list) -> list:
+    """Record which unit algorithm these freshly-detected chapters belong to.
+
+    Every producer in this module stamps its output, so a book detected from
+    now on gets the current boundary rules while one detected earlier keeps
+    the rules its labels -- and therefore its scripts, notes and rendered
+    audio -- were built under. See character_modeling._chapter_algorithm for
+    why the value rides on each chapter rather than living once per book.
+
+    Chapters are only ever written by a detection run, so stamping here means
+    an existing chapters.json is never rewritten as a side effect of anything
+    else: opting a book in is exactly "detect chapters again", which is
+    already the action that re-labels a book.
+    """
+    for chapter in chapters:
+        chapter["unit_algorithm"] = character_modeling.UNITS_V2_DETECTED_SEP
+    return chapters
 
 
 def detect_headings(text: str) -> list:
@@ -76,7 +121,7 @@ def _headings_to_chapters(text: str, headings: list) -> list:
             "heading": h["heading"],
             "word_count": len(text[h["offset"]:end].split()),
         })
-    return chapters
+    return stamp_algorithm(chapters)
 
 
 def build_chapters(text: str) -> list:
@@ -228,4 +273,4 @@ def detect_fixed_size_chapters(
             if i < len(chapters) - 1 else ""
         )
 
-    return chapters
+    return stamp_algorithm(chapters)

@@ -12,6 +12,7 @@ import characters_store
 import fileio
 import generic_cast
 import llm
+import paragraphs
 import resource_monitor
 import speaker_matching
 import voice_paths
@@ -90,6 +91,23 @@ MIN_EXTRACTION_WORDS = 2000
 # already documented as highly variable run to run (see EXTRACT_MAX_TOKENS).
 MAX_EXTRACTION_WORDS = 4000
 
+# How extraction-unit boundaries are computed. This is versioned rather than
+# simply fixed because the boundaries ARE the labels: `Chapter B2 13.02-14.01`
+# names a folder of character notes, a script, a narration manifest and a
+# rendered wav, and merge_short_chapters is called at request time in a dozen
+# places rather than its result being stored. Changing the algorithm therefore
+# renames every unit of an already-rendered book instantly, orphaning all of
+# it -- so a book records which version it was chunked under and keeps it.
+#
+#   1  blank-line paragraphs; max_words capped individual chapters only, and
+#      the merge could push a unit back over it. What every book chunked
+#      before issue #10 was built with.
+#   2  paragraph separator detected per book (see lib/paragraphs.py), and
+#      max_words enforced through the merge as well as the split.
+UNITS_V1_BLANK_LINE = 1
+UNITS_V2_DETECTED_SEP = 2
+DEFAULT_UNIT_ALGORITHM = UNITS_V1_BLANK_LINE
+
 # A generous max_tokens ceiling costs nothing when the model finishes early
 # -- confirmed directly: a 124000-token ceiling on a real 107-note book used
 # only ~12.5k tokens (well within the server's actual 32768 ctx-size) and
@@ -152,22 +170,33 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _split_oversized_chapter(chapter: dict, text: str, max_words: int) -> list:
+def _split_oversized_chapter(chapter: dict, text: str, max_words: int,
+                             paragraph_sep: str = paragraphs.BLANK_LINE) -> list:
     """Split one chapter's span into pieces of at most ~max_words, snapped to
     paragraph boundaries (same technique as chapters.detect_fixed_size_chapters's
     fallback splitter). Split pieces get a fractional `index` (6 -> 6.01,
     6.02, ...) so unit_label() stays unique per piece downstream -- nothing
     else does arithmetic on `index`/`chapter_indices`, just str()s them.
+
+    `paragraph_sep` is how THIS book separates paragraphs, from
+    paragraphs.separator(). It defaults to a blank line, which is the
+    convention this function assumed unconditionally until issue #10: on a
+    book whose paragraphs are single newlines, "\n\n" marks chapter
+    boundaries instead, leaving a median of two candidate cut points per
+    chapter -- both at the chapter's own edges. Every checkpoint then snaps to
+    the same terminal mark and the chapter comes back as one enormous piece
+    plus a scrap. The default is kept as-is so a caller that has not been
+    updated behaves exactly as before; see merge_short_chapters.
     """
     span_text = text[chapter["start"]:chapter["end"]]
-    paragraphs = span_text.split("\n\n")
+    blocks = span_text.split(paragraph_sep)
     marks = []  # (offset within span, cumulative words before this paragraph)
     offset = 0
     cumulative = 0
-    for para in paragraphs:
+    for para in blocks:
         marks.append((offset, cumulative))
         cumulative += len(para.split())
-        offset += len(para) + 2
+        offset += len(para) + len(paragraph_sep)
     total_words = cumulative
 
     cut_offsets = [0]
@@ -195,8 +224,36 @@ def _split_oversized_chapter(chapter: dict, text: str, max_words: int) -> list:
         # stay byte-identical to what they were before volumes existed.
         if "volume" in chapter:
             piece["volume"] = chapter["volume"]
+        # Same for the algorithm stamp, and for a sharper reason: the merge
+        # step reads it off the first chapter of each volume run, and a run
+        # whose first chapter was split would otherwise start with a piece
+        # carrying no stamp -- silently dropping that volume back to v1
+        # behaviour. Measured as a unit of 5,944 words surviving a cap of
+        # 4,000 before this line existed.
+        if "unit_algorithm" in chapter:
+            piece["unit_algorithm"] = chapter["unit_algorithm"]
         pieces.append(piece)
     return pieces
+
+
+def _chapter_algorithm(chapter: dict) -> int:
+    """Which unit algorithm this chapter was detected under.
+
+    Stamped per chapter rather than held once per book for the same reason
+    `volume` is (see _chapter_volume): chapters.json is a bare list with
+    nowhere to put book-level metadata, and every caller already has the
+    chapter dicts in hand -- so a value carried on them needs no threading
+    through the dozen call sites that recompute units at request time.
+
+    Absent means 1: a book detected before issue #10 is v1 by definition and
+    must stay that way, because its labels are the names of everything it has
+    already produced on disk.
+
+    Per chapter, not per book, so that appending a newly-detected volume to an
+    older project gives the new book the current algorithm without retroactively
+    re-labelling the old one.
+    """
+    return chapter.get("unit_algorithm") or DEFAULT_UNIT_ALGORITHM
 
 
 def _chapter_volume(chapter: dict) -> int:
@@ -209,6 +266,7 @@ def _chapter_volume(chapter: dict) -> int:
 def merge_short_chapters(
     chapters: list, min_words: int = MIN_EXTRACTION_WORDS,
     max_words: int = MAX_EXTRACTION_WORDS, text: str = None,
+    algorithm: int = None,
 ) -> list:
     """Group consecutive chapters into extraction units of at least min_words
     (and, when `text` is given, split any chapter over max_words first --
@@ -227,11 +285,29 @@ def merge_short_chapters(
     if not chapters:
         return []
 
+    def algorithm_for(chapter):
+        return _chapter_algorithm(chapter) if algorithm is None else algorithm
+
     if text is not None:
+        # Detecting the separator means splitting the whole book text, and
+        # this function runs at request time in a dozen places (status polls
+        # included). Computed at most once per call, and only when a v2 book
+        # actually has an oversized chapter to split -- a v1 book never pays
+        # for it at all.
+        detected = None
+
+        def detected_separator():
+            nonlocal detected
+            if detected is None:
+                detected = paragraphs.separator(text)
+            return detected
+
         expanded = []
         for chapter in chapters:
             if chapter["word_count"] > max_words:
-                expanded.extend(_split_oversized_chapter(chapter, text, max_words))
+                sep = (detected_separator() if algorithm_for(chapter) >= UNITS_V2_DETECTED_SEP
+                       else paragraphs.BLANK_LINE)
+                expanded.extend(_split_oversized_chapter(chapter, text, max_words, paragraph_sep=sep))
             else:
                 expanded.append(chapter)
         chapters = expanded
@@ -252,9 +328,24 @@ def merge_short_chapters(
 
     units = []
     for volume, run in groupby(chapters, key=_chapter_volume):
+        run = list(run)
+        # Resolved once per volume from its own chapters, not per unit: the
+        # in-progress `current` below is a unit dict and carries no stamp.
+        run_algorithm = algorithm if algorithm is not None else _chapter_algorithm(run[0])
         current = None
         run_units = []
         for chapter in run:
+            # v2 only: never carry a unit past max_words. The loop below emits
+            # as soon as it reaches min_words, so a piece just under the cap
+            # merged with a small neighbour lands over it -- measured as 41 of
+            # 95 units, worst 1.49x, after the split itself was fixed. Closing
+            # a unit slightly under min_words costs some LLM efficiency;
+            # exceeding max_words cost unrecoverable Phase A failures, so the
+            # cap wins when the two conflict.
+            if (run_algorithm >= UNITS_V2_DETECTED_SEP and current is not None
+                    and current["word_count"] + chapter["word_count"] > max_words):
+                run_units.append(current)
+                current = None
             if current is None:
                 current = {
                     "start": chapter["start"],
@@ -274,7 +365,9 @@ def merge_short_chapters(
                 current = None
 
         if current is not None:
-            if run_units:
+            over_cap = (run_units and run_algorithm >= UNITS_V2_DETECTED_SEP
+                        and run_units[-1]["word_count"] + current["word_count"] > max_words)
+            if run_units and not over_cap:
                 prev = run_units[-1]
                 prev["end"] = current["end"]
                 prev["heading"] += f" + {current['heading']}"
@@ -283,7 +376,9 @@ def merge_short_chapters(
             else:
                 # A volume too short to reach min_words on its own stays its
                 # own undersized unit rather than being absorbed backwards --
-                # absorbing it would merge two books into one unit.
+                # absorbing it would merge two books into one unit. Under v2
+                # a trailing group that would push the previous unit over
+                # max_words is kept separate for the same reason.
                 run_units.append(current)
 
         # The label is stamped here and nowhere else: this is the only place
