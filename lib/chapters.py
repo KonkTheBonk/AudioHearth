@@ -4,7 +4,6 @@ import ebooklib
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
-import character_modeling
 import helper_context
 import llm
 
@@ -66,25 +65,6 @@ FALLBACK_HELPER_LENGTH = 50
 
 
 
-def stamp_algorithm(chapters: list) -> list:
-    """Record which unit algorithm these freshly-detected chapters belong to.
-
-    Every producer in this module stamps its output, so a book detected from
-    now on gets the current boundary rules while one detected earlier keeps
-    the rules its labels -- and therefore its scripts, notes and rendered
-    audio -- were built under. See character_modeling._chapter_algorithm for
-    why the value rides on each chapter rather than living once per book.
-
-    Chapters are only ever written by a detection run, so stamping here means
-    an existing chapters.json is never rewritten as a side effect of anything
-    else: opting a book in is exactly "detect chapters again", which is
-    already the action that re-labels a book.
-    """
-    for chapter in chapters:
-        chapter["unit_algorithm"] = character_modeling.UNITS_V2_DETECTED_SEP
-    return chapters
-
-
 def detect_headings(text: str) -> list:
     """Regex-based chapter-heading detection over already-reconstructed text.
 
@@ -121,7 +101,7 @@ def _headings_to_chapters(text: str, headings: list) -> list:
             "heading": h["heading"],
             "word_count": len(text[h["offset"]:end].split()),
         })
-    return stamp_algorithm(chapters)
+    return chapters
 
 
 def build_chapters(text: str) -> list:
@@ -273,4 +253,4 @@ def detect_fixed_size_chapters(
             if i < len(chapters) - 1 else ""
         )
 
-    return stamp_algorithm(chapters)
+    return chapters
