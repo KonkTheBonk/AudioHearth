@@ -2118,10 +2118,17 @@ document.getElementById("reset-btn").addEventListener("click", async () => {
 });
 
 async function loadModelPresets() {
-  const sel = document.getElementById("cook-model");
-  if (!sel) return;
+  // Every stage that can choose one, not just the cook: enrichment and
+  // scene chunking accept a preset too, and until they had a selector the
+  // backend simply never received one and fell back to the default preset's
+  // slot count -- three workers regardless of what was loaded.
+  const sels = ["cook-model", "enrich-model", "chunk-model"]
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+  if (!sels.length) return;
   try {
     const { presets, default: def } = await api("/api/llm/presets");
+    for (const sel of sels) {
     sel.innerHTML = "";
     for (const p of presets) {
       const opt = document.createElement("option");
@@ -2135,8 +2142,9 @@ async function loadModelPresets() {
       sel.appendChild(opt);
     }
     sel.title = "Fewer workers with a larger per-slot context can extract long chapters that otherwise fail outright; more workers is faster when every unit already fits.";
+    }
   } catch (e) {
-    sel.innerHTML = '<option value="">(default preset)</option>';
+    for (const sel of sels) sel.innerHTML = '<option value="">(default preset)</option>';
   }
 }
 
@@ -4745,7 +4753,12 @@ document.getElementById("enrich-btn").addEventListener("click", async () => {
   document.getElementById("enrich-summary").innerHTML = "";
   try {
     const enrichEffort = state.thinkingEnrich ? "low" : "none";
-    const { job_id } = await api(`/api/characters/enrich?reasoning_effort=${enrichEffort}`, { method: "POST" });
+    const enrichModel = document.getElementById("enrich-model")?.value || "";
+    const { job_id } = await api(
+      `/api/characters/enrich?reasoning_effort=${enrichEffort}`
+      + (enrichModel ? `&model=${encodeURIComponent(enrichModel)}` : ""),
+      { method: "POST" },
+    );
     attachJob("enrich", job_id);
   } catch (e) {
     document.getElementById("enrich-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
@@ -4761,7 +4774,12 @@ document.getElementById("chunk-btn").addEventListener("click", async () => {
   document.getElementById("chunk-summary").innerHTML = "";
   try {
     const chunkEffort = state.thinkingChunk ? "low" : "none";
-    const { job_id } = await api(`/api/chunking/run?reasoning_effort=${chunkEffort}`, { method: "POST" });
+    const chunkModel = document.getElementById("chunk-model")?.value || "";
+    const { job_id } = await api(
+      `/api/chunking/run?reasoning_effort=${chunkEffort}`
+      + (chunkModel ? `&model=${encodeURIComponent(chunkModel)}` : ""),
+      { method: "POST" },
+    );
     attachJob("chunk", job_id);
   } catch (e) {
     document.getElementById("chunk-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;

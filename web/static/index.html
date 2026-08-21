@@ -197,6 +197,10 @@
         <button class="btn ab-btn-danger" id="reset-btn" disabled title="Deletes all extracted/consolidated character data on disk for this book -- source text and chapters are kept">🗑 Reset &amp; clean up</button>
         <button class="btn btn-secondary" id="enrich-btn" disabled>✨ Enrich voice profiles</button>
         <button class="btn btn-secondary" id="enrich-cancel-btn" style="display:none">Cancel</button>
+        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+            model preset
+            <select class="input" id="enrich-model" style="padding:6px 8px;min-width:280px"></select>
+          </label>
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off is faster and was found more reliable for this kind of structured task">
           <button class="ab-toggle on" id="toggle-thinking-enrich"><span class="ab-toggle-knob"></span></button>
           thinking
@@ -277,6 +281,10 @@
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:var(--space-3)">
           <button class="btn btn-primary" id="chunk-btn" disabled>Run scene chunking</button>
           <button class="btn btn-secondary" id="chunk-cancel-btn" style="display:none">Cancel</button>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
+            model preset
+            <select class="input" id="chunk-model" style="padding:6px 8px;min-width:280px"></select>
+          </label>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off by default -- found live that 'low' isn't a reliable low ceiling for this task on this server, and off is both faster and more reliable">
             <button class="ab-toggle" id="toggle-thinking-chunk"><span class="ab-toggle-knob"></span></button>
             thinking
