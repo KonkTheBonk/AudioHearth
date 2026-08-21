@@ -628,6 +628,37 @@ Raised while folding `System` into the Narrator: an adopted alias keeps the pare
 
 Two things already point the right way. Chunking keys on the **raw** speaker label, so `SYSTEM` lines never share a chunk with `NARRATOR` lines and remain independently addressable — the constraint has somewhere to attach. And `resolve_chapter_units` already rewrites a unit's effective voice per chunk (that is exactly what `voice_mode="archetype"` does), so an emotion override would ride the same path rather than needing a new one. The open questions are where the mapping lives (a field on the parent character keyed by alias, most likely) and whether it should pin one emotion or whitelist several.
 
+### 20. Model-server context sizing — *measured rather than assumed; every 12B preset resized*
+
+The preset numbers had been chosen once to be "safe" and then trusted afterwards, and two of the beliefs holding them up were wrong.
+
+**"12.8GB of the 16GB card" was a card reading, not the model's footprint.** Measured against the llama-server process itself: the model held 9,688MiB while the card showed 12,211MiB — the difference is the desktop. The project already learned this distinction for TTS (`narration._qwen_tts_vram_mib` exists precisely to isolate one container's VRAM from the card total) but had not applied it here.
+
+**256k was treated as a ceiling on total allocation. It is the per-sequence attention limit.** `ctx-size` is the *total* KV allocation and each slot gets `ctx-size / parallel` — confirmed by the server's own rounding, `150000 → 150528`, `n_ctx_slot = 50176`. So KV scales with the total and is nearly indifferent to how it is split, and above one worker the only real constraint is VRAM. A single worker can never spend the budget, because one sequence may not exceed 256k.
+
+Four loads of the same model+draft, varying both dimensions, fit to under 1%:
+
+```
+VRAM_MiB = 7016 + 14.02 * (total_ctx / 1000) + 214 * n_slots
+
+  65,536 tok / 4 slots   measured  8,820   fit  8,790
+ 101,120 tok / 5 slots   measured  9,520   fit  9,503
+ 150,528 tok / 3 slots   measured  9,688   fit  9,767
+ 256,000 tok / 1 slot    measured 10,850   fit 10,818
+```
+
+Weights + draft are a fixed ~7.0GB, KV is ~14MiB per 1k tokens, and each slot adds ~214MiB of non-KV overhead. The fit allows roughly 380,000 total tokens; **300,000 was chosen instead, deliberately short of the limit.** Measured after resizing, against ~3.0GB of desktop:
+
+```
+3 x 100,096   11,600 MiB   1,798 MiB card free
+4 x  75,008   11,800 MiB   1,598 MiB card free
+5 x  60,160   12,038 MiB   1,317 MiB card free
+```
+
+The old default used 150,528 of a ~380,000 budget — under 40%. The binding risk is not the model but the desktop: browser video and Electron apps have crashed before with a big model resident (see the VRAM entry under Known Gaps), and the desktop grew ~470MiB during the measurement itself. That is why 300,000 rather than 380,000, and why 3 workers is preferable to 5 when anything else is using the card.
+
+**The principle this settles**, at the user's direction: cap what you control, not what you don't. Bounding *input* is right — that is what `MAX_EXTRACTION_WORDS` does and what §19 fixed. Bounding *completion* is guessing at a distribution, because reasoning length is not a function of the input; a fixed cap does not bound a cost, it selects which fraction of the tail fails. `scene_chunking.CHUNK_MAX_TOKENS` is the outstanding example: it sits at 10000, held there by a comment citing a 12288-token slot ceiling that two preset changes have since made irrelevant.
+
 ## Open Decisions
 
 - Vault location decided: an Obsidian vault outside the repo, resolved by `lib/vault.py` (`$AUDIOBOOK_VAULT`, else `web/config.json`'s `vault_path`, else `~/AudioBookVault`) rather than hardcoded. Note structure and naming convention for character notes **decided and implemented**: `<book>/Chapter <label>/<Character>.md` per extraction unit (YAML frontmatter + evolving-traits body), a root-level `<book>/Characters.md` rolling index with wiki-links (Phase A), and `<book>/Characters/<Name>.md` final consolidated pages (Phase B) — see §3.

@@ -74,12 +74,43 @@ def _resolve(base_url: str = None) -> str:
 # prompt observed in practice) rather than the historical 12288/slot, which
 # was tight enough to hit the completion cap and force a handful of
 # split-retries.
-# 3 workers x 50176 tokens/slot, not 5 x 20000. Phase A extraction genuinely
-# needs the bigger slot: a long unit's prompt (unit text + the known_characters
-# index, which grows with every book added to a series + template) reached
-# ~18.4k of prefill against a 20k slot, leaving no room for the completion --
-# 5 units failed unrecoverably that way, at any retry count. Verified on load:
-# "n_slots = 3, n_ctx_slot = 50176", 12.8GB of the 16GB card.
+# 3 workers x 100096 tokens/slot. Phase A extraction genuinely needs a big
+# slot: a long unit's prompt (unit text + the known_characters index, which
+# grows with every book added to a series + template) once reached ~18.4k of
+# prefill against a 20k slot, leaving no room for the completion -- 5 units
+# failed unrecoverably that way, at any retry count.
+#
+# Every preset was resized after measuring what the card actually holds,
+# replacing a set of numbers that had been picked to be "safe" and then left
+# alone. Four loads of this same model+draft, reading the llama-server
+# process's own VRAM (not the card total -- see _qwen_tts_vram_mib for why
+# that distinction bites) fit to under 1%:
+#
+#     VRAM_MiB = 7016 + 14.02 * (total_ctx / 1000) + 214 * n_slots
+#
+# So weights+draft are a fixed ~7.0GB, KV costs ~14MiB per 1k tokens, and each
+# slot adds ~214MiB of non-KV overhead. Two things follow that the old numbers
+# got wrong:
+#
+#   * ctx-size is the TOTAL allocation; each slot gets ctx-size / parallel.
+#     KV therefore scales with the total and is nearly indifferent to how it
+#     is split, so more workers is close to free as long as the total fits.
+#   * 256k is the model's PER-SEQUENCE attention limit, not a cap on the
+#     total. Above one worker the only real constraint is VRAM, which is why
+#     300000 total is legal even though no single slot may exceed 256k.
+#
+# Every 12B preset now targets 300000 total, chosen with headroom rather than
+# at the ~380000 the fit allows. Measured on load, against ~3.0GB of desktop:
+#
+#     3 x 100096   11600 MiB   1798 MiB card free
+#     4 x  75008   11800 MiB   1598 MiB card free
+#     5 x  60160   12038 MiB   1317 MiB card free
+#
+# The binding risk is NOT the model, it is the desktop: browser video and
+# Electron apps have crashed before with a big model resident (see
+# PROJECT_PLAN), and the desktop moved ~470MiB during this very measurement.
+# That is the reason for 300000 rather than 380000, and the reason to prefer
+# 3 workers over 5 when something else is using the card.
 DEFAULT_MODEL = "Gemma 4 12B (QAT) - MTP - 3 Workers Max Context"
 DEFAULT_MODEL_PARALLEL_SLOTS = 3
 BIG_CONTEXT_MODEL = "Gemma 4 12B (QAT) - Big Context MTP"

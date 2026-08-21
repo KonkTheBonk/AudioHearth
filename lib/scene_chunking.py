@@ -45,13 +45,18 @@ CHUNK_TARGET_WORDS = 250
 # calls landing at exactly this ceiling (150-170s+ each), with periodic
 # forced splits -- reasoning-length variance eating the completion budget
 # on some chunks, the same documented behavior as EXTRACT_MAX_TOKENS.
-# Deliberately NOT raised further to fix this: unlike CLUSTER_MAX_TOKENS/
-# CONSOLIDATE_MAX_TOKENS (BIG_CONTEXT_MODEL, ~256k context, headroom to
-# burn), this value is already close to DEFAULT_MODEL's hard 12288-token
-# n_ctx_slot ceiling -- raising it risks trading a recoverable truncation
-# failure for an unrecoverable "context exceeded" one. Needs real
-# measurement (reasoning vs. completion token split -- not currently
-# visible, see llm.chat's timings) before touching this number.
+# That justification is now stale and is kept only to explain the value:
+# raising it was refused because 10000 was "already close to DEFAULT_MODEL's
+# hard 12288-token n_ctx_slot ceiling." DEFAULT_MODEL's slot has since been
+# 50176 and is now 100096 (see llm.py's measured VRAM model), so the ceiling
+# that argument rests on is gone -- the cap outlived its reason, which is the
+# failure mode the presets were just resized to avoid.
+#
+# There is now real room to raise this. The case for doing so: reasoning
+# length is not a function of the input, so a fixed completion cap does not
+# bound a cost, it just chooses which fraction of the reasoning-length
+# distribution fails. Left at 10000 for now only so that a change here is
+# not confounded with the thinking-mode comparison in progress.
 CHUNK_MAX_TOKENS = 10000
 # Retry once at full size, then split -- was 2. A chunk that fails once at
 # this size is not obviously more likely to succeed identically retried at
