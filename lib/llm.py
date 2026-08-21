@@ -315,16 +315,33 @@ def chat(
     prompt_ms = timings.get("prompt_ms")
     prompt_tok_s = timings.get("prompt_per_second")
     cache_n = timings.get("cache_n")
+    # Whether the model stopped because it was finished or because it hit
+    # max_tokens. This was discarded entirely, and the difference is the
+    # difference between "the answer" and "most of the answer" -- a response
+    # cut off mid-JSON fails to parse exactly like a malformed one, so a cap
+    # set too low presents as a mysterious parse failure and a retry, never
+    # as "the budget was too small". Cost real time to diagnose on scene
+    # chunking, where every failing call was landing on exactly 10000 tokens.
+    finish_reason = None
+    try:
+        finish_reason = response.choices[0].finish_reason
+    except (AttributeError, IndexError):
+        pass
+    hit_cap = finish_reason == "length"
+
     if n_tokens is not None and tok_s is not None:
         message = f"[{label}] {n_tokens} tokens in {elapsed:.1f}s ({tok_s:.1f} tok/s)"
         if prompt_n is not None and prompt_ms is not None:
             message += f" -- prefill {prompt_n}tok ({cache_n or 0} cached) in {prompt_ms:.0f}ms"
+        if hit_cap:
+            message += f" -- TRUNCATED: hit the {max_tokens}-token output cap"
     else:
         message = f"[{label}] done in {elapsed:.1f}s (no timings reported)"
     if progress_callback:
         progress_callback({
             "message": message, "tok_s": tok_s, "n_tokens": n_tokens,
             "prompt_n": prompt_n, "prompt_ms": prompt_ms, "prompt_tok_s": prompt_tok_s, "cache_n": cache_n,
+            "finish_reason": finish_reason, "hit_token_cap": hit_cap,
         })
     else:
         print(f"    {message}")

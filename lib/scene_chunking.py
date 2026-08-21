@@ -57,7 +57,18 @@ CHUNK_TARGET_WORDS = 250
 # bound a cost, it just chooses which fraction of the reasoning-length
 # distribution fails. Left at 10000 for now only so that a change here is
 # not confounded with the thinking-mode comparison in progress.
-CHUNK_MAX_TOKENS = 10000
+# Measured with thinking on, against a 100,096-token slot: the prompt is
+# 500-1,000 tokens plus ~3,000 cached, so ~96k of the slot goes unused while
+# calls die at this ceiling. Successful chunks land at 7.7k-9.0k -- right
+# against the old 10,000 -- and anything whose reasoning runs longer is cut
+# off mid-JSON, fails to parse, and gets split in half and redone.
+#
+# 32,000 gives reasoning ~3.5x the room a successful chunk needs while still
+# bounding a runaway: at the observed ~85 tok/s a call that burns the whole
+# budget takes about six minutes and is then split, rather than ten-plus.
+# Splitting is the expensive outcome -- it re-runs both halves -- so trading
+# a longer worst case for far fewer splits is the right direction.
+CHUNK_MAX_TOKENS = 32000
 # Retry once at full size, then split -- was 2. A chunk that fails once at
 # this size is not obviously more likely to succeed identically retried at
 # the exact same size than it is to just need splitting; the second retry
