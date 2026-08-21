@@ -354,7 +354,7 @@ def reset_chunking(vault_path: Path, book_name: str) -> None:
 def run_phase_4(
     text: str, chapters: list, characters: list, vault_path: Path, book_name: str,
     progress_callback=_print_event, skip_existing: bool = True, cancel_event=None,
-    reasoning_effort: str = "none",
+    reasoning_effort: str = "none", model: str = None, workers: int = None,
 ) -> dict:
     """Scene chunking across a whole book.
 
@@ -375,7 +375,11 @@ def run_phase_4(
     """
     resource_monitor.ensure_tts_not_loaded()
     units = character_modeling.merge_short_chapters(chapters, text=text)
-    workers = MAX_CHAPTER_WORKERS
+    # Caller's choice wins. MAX_CHAPTER_WORKERS is the default preset's slot
+    # count, which is only the right number when the default preset is what is
+    # actually loaded -- selecting a 5-slot preset elsewhere used to leave this
+    # stage running 3 workers against it. See issue #15.
+    workers = workers or MAX_CHAPTER_WORKERS
 
     script_dir = vault_path / book_name / "script"
     script_dir.mkdir(parents=True, exist_ok=True)
@@ -401,7 +405,7 @@ def run_phase_4(
         label = unit["label"]
         unit_text = text[unit["start"]:unit["end"]]
         lines = run_chapter_chunks(
-            text, unit, characters, progress_callback=progress_callback, cancel_event=cancel_event,
+            text, unit, characters, model=model, progress_callback=progress_callback, cancel_event=cancel_event,
             reasoning_effort=reasoning_effort,
         )
         # Record which lines open a paragraph in the source, while the source

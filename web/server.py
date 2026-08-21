@@ -3360,7 +3360,7 @@ def generate_one_archetype(req: ArchetypeGenerateRequest):
 
 
 @app.post("/api/chunking/run")
-def run_chunking(reasoning_effort: str = "none"):
+def run_chunking(reasoning_effort: str = "none", model: str | None = None):
     name = config.book_name()
     text = _book_text_path(name).read_text(encoding="utf-8")
     detected = _read_chapters(name)
@@ -3371,10 +3371,22 @@ def run_chunking(reasoning_effort: str = "none"):
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
     cast = json.loads(characters_path.read_text(encoding="utf-8"))
 
+    # Sized from the chosen preset, same as extract / enrich / rewrite.
+    # Units run in parallel here (chunks *within* a unit stay sequential for
+    # rolling-tail continuity), so this is the stage's real throughput lever.
+    workers = None
+    if model:
+        match = next((p for p in llm.list_presets() if p["id"] == model), None)
+        if match is None:
+            raise HTTPException(400, f"Unknown model preset {model!r}.")
+        workers = match["parallel"]
+
     def run(progress_callback, cancel_event):
+        if model:
+            progress_callback({"message": f"Scene chunking on preset {model!r} ({workers} worker(s))."})
         return scene_chunking.run_phase_4(
             text, detected, cast, vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=reasoning_effort, model=model, workers=workers,
         )
 
     job_id = _start_job(run, name, kind="chunk")
