@@ -95,7 +95,7 @@ def _validate(response: str) -> dict:
     return result
 
 
-def enrich_character(character: dict, progress_callback=None, reasoning_effort: str = "low") -> dict:
+def enrich_character(character: dict, progress_callback=None, reasoning_effort: str = "low", model: str = None) -> dict:
     """One LLM call, resolving is_human/age_bucket/age_number/pitch/
     characteristics/vocal_trait for a single character. Returns None if
     every retry failed."""
@@ -112,12 +112,14 @@ def enrich_character(character: dict, progress_callback=None, reasoning_effort: 
     return llm.chat_with_retry(
         prompt, ENRICH_MAX_TOKENS, ENRICH_MAX_RETRIES, "enrich", _validate,
         reasoning_effort=reasoning_effort, progress_callback=progress_callback,
+        **({"model": model} if model else {}),
     )
 
 
 def enrich_cast(
     vault_path: Path, book_name: str, progress_callback=_print_event,
     skip_existing: bool = True, cancel_event=None, reasoning_effort: str = "low",
+    model: str = None, workers: int = None,
 ) -> dict:
     """Resolve voice-design fields for every character in <book>/characters.json
     that doesn't already have them (or every character, if skip_existing is
@@ -146,19 +148,22 @@ def enrich_cast(
         todo = list(enumerate(characters))
         already = []
 
+    workers = workers or MAX_WORKERS
     progress_callback({
-        "message": f"{len(already)} already enriched, {len(todo)} to process, {MAX_WORKERS} parallel worker(s)...",
+        "message": f"{len(already)} already enriched, {len(todo)} to process, {workers} parallel worker(s)"
+                   f"{f' on {model}' if model else ''}...",
         "current": 0, "total": len(todo),
     })
 
     def process(index, character):
-        result = enrich_character(character, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
+        result = enrich_character(character, progress_callback=progress_callback,
+                                  reasoning_effort=reasoning_effort, model=model)
         return index, character, result
 
     enriched = 0
     completed = 0
     failed = []
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    with ThreadPoolExecutor(max_workers=workers) as executor:
         future_to_meta = {}
         for orig_index, c in todo:
             if cancel_event is not None and cancel_event.is_set():
@@ -166,6 +171,15 @@ def enrich_cast(
                 break
             future_to_meta[executor.submit(process, orig_index, c)] = c["name"]
         for future in as_completed(future_to_meta):
+            # Checked here as well as in the submission loop above. Submission
+            # queues every character in milliseconds, so a Cancel pressed at
+            # any realistic moment lands after that loop has finished and was
+            # previously never seen -- the same defect fixed in Phase B2.
+            if cancel_event is not None and cancel_event.is_set():
+                dropped = sum(1 for f in future_to_meta if f.cancel())
+                progress_callback({"message": f"Enrichment cancelled -- dropped {dropped} queued "
+                                              f"character(s); {completed} already enriched are kept."})
+                break
             completed += 1
             name = future_to_meta[future]
             try:

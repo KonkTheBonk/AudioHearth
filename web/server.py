@@ -2746,14 +2746,28 @@ def reset_characters():
 
 
 @app.post("/api/characters/enrich")
-def enrich_characters(reasoning_effort: str = "low"):
+def enrich_characters(reasoning_effort: str = "low", model: str | None = None):
     vault = config.vault_path()
     name = config.book_name()
 
+    # Sized from the chosen preset's slot count, same as Phase A and the
+    # rewrite pass. Enrichment is many small independent calls -- one per
+    # character -- so it is one of the stages parallelism helps most, and it
+    # was previously pinned to DEFAULT_MODEL's slot count with no way to say
+    # otherwise. See issue #15.
+    workers = None
+    if model:
+        match = next((p for p in llm.list_presets() if p["id"] == model), None)
+        if match is None:
+            raise HTTPException(400, f"Unknown model preset {model!r}.")
+        workers = match["parallel"]
+
     def run(progress_callback, cancel_event):
+        if model:
+            progress_callback({"message": f"Enrichment on preset {model!r} ({workers} worker(s))."})
         return voice_enrichment.enrich_cast(
             vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=reasoning_effort, model=model, workers=workers,
         )
 
     job_id = _start_job(run, name, kind="enrich")
