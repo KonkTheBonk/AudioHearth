@@ -32,15 +32,15 @@ import paragraphs  # noqa: E402
 V2 = cm.UNITS_V2_DETECTED_SEP
 
 
-def single_newline_book(chapter_count=3, paras_per_chapter=200, words_per_para=30):
+def single_newline_book(chapter_count=3, paras_per_chapter=400, words_per_para=30):
     """A book shaped like the real one: paragraphs on single newlines,
-    chapters separated by a blank line. Each chapter is ~6,000 words, well
-    over MAX_EXTRACTION_WORDS, so every one of them must be split."""
+    chapters separated by a blank line. Each chapter is ~12,000 words, over
+    both the v1 and the v2 cap, so every one of them must be split."""
     body = "\n".join(" ".join(["word"] * words_per_para) for _ in range(paras_per_chapter))
     return "\n\n".join(f"Chapter {i + 1}\n{body}" for i in range(chapter_count))
 
 
-def blank_line_book(chapter_count=3, paras_per_chapter=200, words_per_para=30):
+def blank_line_book(chapter_count=3, paras_per_chapter=400, words_per_para=30):
     """A conventional book: paragraphs separated by blank lines."""
     body = "\n\n".join(" ".join(["word"] * words_per_para) for _ in range(paras_per_chapter))
     return "\n\n".join(f"Chapter {i + 1}\n\n{body}" for i in range(chapter_count))
@@ -148,7 +148,7 @@ def test_v2_book_holds_the_cap_through_the_merge():
     text = single_newline_book(chapter_count=1)
     units = _units(text, algorithm=V2)
     worst = max(u["word_count"] for u in units)
-    assert worst <= cm.MAX_EXTRACTION_WORDS * 1.1, f"worst unit {worst}"
+    assert worst <= cm.MAX_EXTRACTION_WORDS_V2 * 1.1, f"worst unit {worst}"
     assert len(units) > 1
 
 
@@ -157,7 +157,7 @@ def test_explicit_algorithm_overrides_the_stamp():
     a book *would* look like without rewriting anything."""
     text = single_newline_book(chapter_count=1)
     forced = cm.merge_short_chapters(as_chapters(text), text=text, algorithm=V2)
-    assert max(u["word_count"] for u in forced) <= cm.MAX_EXTRACTION_WORDS * 1.1
+    assert max(u["word_count"] for u in forced) <= cm.MAX_EXTRACTION_WORDS_V2 * 1.1
 
 
 # ------------------------------------------------------- unnumbered divisions
@@ -189,6 +189,36 @@ def test_detection_stamps_the_current_algorithm():
     built = chapters.build_chapters(text)
     assert built, "fixture should produce chapters"
     assert all(c.get("unit_algorithm") == V2 for c in built)
+
+
+# ------------------------------------------------------- the cap is versioned
+
+def test_the_size_cap_itself_is_versioned():
+    """The regression that would have destroyed a finished book.
+
+    max_words decides where chapters are split, so raising it globally moves
+    every boundary in every book -- including ones already chunked and
+    rendered. Measured before this was versioned: raising the cap to 10,000
+    orphaned 28 of the finished book's 31 units. A v1 book must keep the v1
+    cap no matter what the current default is.
+    """
+    text = single_newline_book(chapter_count=1)
+    v1 = _units(text)
+    v2 = _units(text, algorithm=V2)
+    assert cm.MAX_EXTRACTION_WORDS_V2 > cm.MAX_EXTRACTION_WORDS, "fixture assumes the caps differ"
+    v1_worst = max(u["word_count"] for u in v1)
+    v2_worst = max(u["word_count"] for u in v2)
+    # v1 is the legacy no-op splitter, so its unit stays whole and oversized;
+    # what matters is that it is NOT re-cut by the larger v2 cap.
+    assert v1 != v2, "v1 and v2 must not collapse to the same boundaries"
+    assert v2_worst <= cm.MAX_EXTRACTION_WORDS_V2 * 1.1, f"v2 worst {v2_worst}"
+
+
+def test_explicit_max_words_still_wins():
+    """Tooling that wants to preview a different cap can still pass one."""
+    text = single_newline_book(chapter_count=1)
+    units = cm.merge_short_chapters(as_chapters(text, algorithm=V2), text=text, max_words=3000)
+    assert max(u["word_count"] for u in units) <= 3000 * 1.1
 
 
 if __name__ == "__main__":

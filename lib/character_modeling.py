@@ -90,6 +90,20 @@ MIN_EXTRACTION_WORDS = 2000
 # word), leaving real room for reasoning -- this task's reasoning length is
 # already documented as highly variable run to run (see EXTRACT_MAX_TOKENS).
 MAX_EXTRACTION_WORDS = 4000
+# v2 books only. 4000 was chosen as a context-budget number when a slot held
+# 12288 tokens; a slot now holds 60160-100096 (see llm.py's measured VRAM
+# model), so the budget stopped being the binding constraint and the number
+# was never revisited. Measured against this project's real chapters --
+# 67 of them, median 5,916 words, p75 7,752, p90 10,304 -- a 4000-word cap
+# splits 75% of all chapters mid-scene, cutting a character's introduction
+# away from their description, which is exactly what Phase A has to read
+# together. At 10000 that drops to 10%.
+#
+# Affordability, worst case, at 10000 words (~13,300 tokens) with
+# EXTRACT_MAX_TOKENS=16000 and the rolling character index projected ten
+# books out (~14,000 tokens): ~43,900 of a 60,160 slot, leaving real room
+# for reasoning. So this is comfortable even for a long series.
+MAX_EXTRACTION_WORDS_V2 = 10000
 
 # How extraction-unit boundaries are computed. This is versioned rather than
 # simply fixed because the boundaries ARE the labels: `Chapter B2 13.02-14.01`
@@ -265,7 +279,7 @@ def _chapter_volume(chapter: dict) -> int:
 
 def merge_short_chapters(
     chapters: list, min_words: int = MIN_EXTRACTION_WORDS,
-    max_words: int = MAX_EXTRACTION_WORDS, text: str = None,
+    max_words: int = None, text: str = None,
     algorithm: int = None,
 ) -> list:
     """Group consecutive chapters into extraction units of at least min_words
@@ -288,6 +302,17 @@ def merge_short_chapters(
     def algorithm_for(chapter):
         return _chapter_algorithm(chapter) if algorithm is None else algorithm
 
+    def max_words_for(algo):
+        """The unit-size cap is itself versioned. It bounds where chapters are
+        split, so changing it globally would re-label every book that has
+        already been chunked and rendered -- measured: raising it to 10000
+        orphaned 28 of book 2's units. An explicit argument still wins, for
+        tooling that wants to preview a different cap."""
+        if max_words is not None:
+            return max_words
+        return (MAX_EXTRACTION_WORDS_V2 if algo >= UNITS_V2_DETECTED_SEP
+                else MAX_EXTRACTION_WORDS)
+
     if text is not None:
         # Detecting the separator means splitting the whole book text, and
         # this function runs at request time in a dozen places (status polls
@@ -304,10 +329,12 @@ def merge_short_chapters(
 
         expanded = []
         for chapter in chapters:
-            if chapter["word_count"] > max_words:
-                sep = (detected_separator() if algorithm_for(chapter) >= UNITS_V2_DETECTED_SEP
+            algo = algorithm_for(chapter)
+            cap = max_words_for(algo)
+            if chapter["word_count"] > cap:
+                sep = (detected_separator() if algo >= UNITS_V2_DETECTED_SEP
                        else paragraphs.BLANK_LINE)
-                expanded.extend(_split_oversized_chapter(chapter, text, max_words, paragraph_sep=sep))
+                expanded.extend(_split_oversized_chapter(chapter, text, cap, paragraph_sep=sep))
             else:
                 expanded.append(chapter)
         chapters = expanded
@@ -332,6 +359,7 @@ def merge_short_chapters(
         # Resolved once per volume from its own chapters, not per unit: the
         # in-progress `current` below is a unit dict and carries no stamp.
         run_algorithm = algorithm if algorithm is not None else _chapter_algorithm(run[0])
+        run_max_words = max_words_for(run_algorithm)
         current = None
         run_units = []
         for chapter in run:
@@ -343,7 +371,7 @@ def merge_short_chapters(
             # exceeding max_words cost unrecoverable Phase A failures, so the
             # cap wins when the two conflict.
             if (run_algorithm >= UNITS_V2_DETECTED_SEP and current is not None
-                    and current["word_count"] + chapter["word_count"] > max_words):
+                    and current["word_count"] + chapter["word_count"] > run_max_words):
                 run_units.append(current)
                 current = None
             if current is None:
@@ -366,7 +394,7 @@ def merge_short_chapters(
 
         if current is not None:
             over_cap = (run_units and run_algorithm >= UNITS_V2_DETECTED_SEP
-                        and run_units[-1]["word_count"] + current["word_count"] > max_words)
+                        and run_units[-1]["word_count"] + current["word_count"] > run_max_words)
             if run_units and not over_cap:
                 prev = run_units[-1]
                 prev["end"] = current["end"]
