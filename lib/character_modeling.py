@@ -1651,6 +1651,23 @@ def run_phase_b(
                 break
             future_to_cluster[executor.submit(process, c)] = c
         for future in as_completed(future_to_cluster):
+            # Checked HERE as well as in the submission loop above, which is
+            # the only place it used to be checked. Submission queues every
+            # cluster in milliseconds, so by the time a human can press Cancel
+            # that loop has long since finished and the flag is never read
+            # again -- leaving the stage uncancellable until all of its work
+            # completes. Found live on a 501-cluster run: Cancel did nothing
+            # and the only ways out were killing the container or the server.
+            # Cancelling the queued futures leaves at most `workers` calls
+            # in flight, which is the bounded wait the UI already promises.
+            if cancel_event is not None and cancel_event.is_set():
+                dropped = sum(1 for f in future_to_cluster if f.cancel())
+                progress_callback({
+                    "message": f"Phase B2 cancelled -- dropped {dropped} queued cluster(s); "
+                               f"{completed} already consolidated are kept. "
+                               f"Waiting only for the {workers} call(s) still in flight.",
+                })
+                break
             completed += 1
             try:
                 profile, was_reused = future.result()
