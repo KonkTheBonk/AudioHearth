@@ -348,13 +348,31 @@ def chat(
     return response.choices[0].message.content or ""
 
 
+def _embedded_json(cleaned: str, opener: str, closer: str):
+    """Parse the outermost opener..closer span inside `cleaned`.
+
+    Strict parsing requires the WHOLE response to be JSON, so a single line
+    of preamble ("Here is the JSON:") throws away an otherwise perfect
+    answer -- the retry usually produces the same shape, and the stage then
+    splits or falls back. Only tried after strict parsing fails, so a clean
+    response is unaffected.
+    """
+    start, end = cleaned.find(opener), cleaned.rfind(closer)
+    if start == -1 or end == -1 or end <= start:
+        return None
+    try:
+        return json.loads(cleaned[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+
 def parse_json_array(response: str):
     """Strip common ```json fences and parse; None if not a JSON array."""
     cleaned = response.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
-        return None
+        parsed = _embedded_json(cleaned, "[", "]")
     return parsed if isinstance(parsed, list) else None
 
 
@@ -364,7 +382,7 @@ def parse_json_object(response: str):
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
-        return None
+        parsed = _embedded_json(cleaned, "{", "}")
     return parsed if isinstance(parsed, dict) else None
 
 
@@ -507,4 +525,20 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
         parsed = parse_fn(response)
         if parsed is not None:
             return parsed
+        # A parse failure used to be completely silent: the response was
+        # discarded, the attempt retried, and the only visible consequence
+        # was a stage giving up much later (scene chunking splitting a chunk
+        # in half, B1 falling back to one cluster per note). With
+        # finish_reason now distinguishing truncation, everything reaching
+        # here is a CONTENT problem -- a preamble, prose instead of JSON, a
+        # refusal -- and the response is the only evidence of which. Log a
+        # bounded snippet so the next occurrence is diagnosable instead of
+        # being reconstructed from downstream symptoms.
+        snippet = " ".join((response or "").split())[:200] or "(empty response)"
+        note = (f"  {label}: response did not parse on attempt "
+                f"{attempt + 1}/{max_retries} -- {snippet}")
+        if chat_kwargs.get("progress_callback"):
+            chat_kwargs["progress_callback"]({"message": note, "parse_failure": True})
+        else:
+            print(note)
     return None
