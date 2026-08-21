@@ -1687,7 +1687,8 @@ def extract_characters(req: ExtractRequest = ExtractRequest()):
 
     def run(progress_callback, cancel_event):
         if req.model:
-            progress_callback({"message": f"Phase A on preset {req.model!r} ({workers} worker(s))."})
+            progress_callback({"message": f"Phase A on preset {req.model!r} ({workers} worker(s)), "
+                                        f"thinking={req.reasoning_effort!r}."})
         character_modeling.run_phase_a(
             text, detected, name, vault, progress_callback=progress_callback,
             skip_existing=not req.force, cancel_event=cancel_event, reasoning_effort=req.reasoning_effort,
@@ -2764,7 +2765,8 @@ def enrich_characters(reasoning_effort: str = "low", model: str | None = None):
 
     def run(progress_callback, cancel_event):
         if model:
-            progress_callback({"message": f"Enrichment on preset {model!r} ({workers} worker(s))."})
+            progress_callback({"message": f"Enrichment on preset {model!r} ({workers} worker(s)), "
+                                          f"thinking={reasoning_effort!r}."})
         return voice_enrichment.enrich_cast(
             vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
             reasoning_effort=reasoning_effort, model=model, workers=workers,
@@ -3383,7 +3385,8 @@ def run_chunking(reasoning_effort: str = "none", model: str | None = None):
 
     def run(progress_callback, cancel_event):
         if model:
-            progress_callback({"message": f"Scene chunking on preset {model!r} ({workers} worker(s))."})
+            progress_callback({"message": f"Scene chunking on preset {model!r} ({workers} worker(s)), "
+                                          f"thinking={reasoning_effort!r}."})
         return scene_chunking.run_phase_4(
             text, detected, cast, vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
             reasoning_effort=reasoning_effort, model=model, workers=workers,
