@@ -62,7 +62,14 @@ import llm
 # model keeps every line's full text in view; large enough that a 400-line
 # chapter is ~10 calls rather than 400.
 BATCH_LINES = 40
-ENHANCE_MAX_TOKENS = 4000
+# A ceiling, clamped to whatever the slot can serve (llm.resolve_max_tokens).
+# Was 4000, the smallest budget of any stage doing substantial generation:
+# BATCH_LINES=40 lines of rewritten text, with thinking on, against a
+# 100,096-token slot. Scene chunking hit exactly this failure at 10,000 --
+# reasoning consumed the budget, output was cut mid-JSON, and the parse
+# failure was indistinguishable from malformed output until finish_reason
+# started being read.
+ENHANCE_MAX_TOKENS = 24000
 ENHANCE_MAX_RETRIES = 2
 
 PROMPT_TEMPLATE = """You are editing the dialogue and narration lines of an audiobook script.

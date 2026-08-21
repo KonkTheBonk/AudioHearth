@@ -368,6 +368,72 @@ def parse_json_object(response: str):
     return parsed if isinstance(parsed, dict) else None
 
 
+# How many tokens a single call may generate before it is treated as a
+# runaway. This is a LATENCY bound, not an estimate of how big an answer
+# should be -- at the ~85 tok/s observed on this hardware it is about six
+# minutes for one stalled call, against the ~19 a full 100k slot would allow.
+#
+# Output length is not a function of the input: reasoning length in
+# particular is long-tailed, so a cap sized to "how big should this answer
+# be" does not bound a cost, it selects which fraction of that distribution
+# fails. Measured live on scene chunking: a 10,000-token cap against a
+# 100,096-token slot, prompt under 1,000 tokens, and every failure landing on
+# exactly 10,000 -- ~96k of the slot unused while calls died at the ceiling.
+DEFAULT_RUNAWAY_CEILING = 32000
+
+# Held back from the slot for the prompt's own growth (a rolling tail, a
+# character list that grows with a series) and for tokenizer estimate error.
+OUTPUT_MARGIN_TOKENS = 4000
+
+# Rough bytes-per-token for English prose with this vocab. Only used to keep
+# max_tokens inside the slot, so an estimate is fine -- OUTPUT_MARGIN_TOKENS
+# absorbs the error, and being wrong low simply leaves more headroom.
+CHARS_PER_TOKEN = 3.5
+
+
+def slot_size(model: str = None, base_url: str = None) -> int | None:
+    """The per-request context of `model`'s preset, or None if unknown.
+
+    This is ctx_per_slot, not ctx-size: llama.cpp divides the total KV
+    allocation by `parallel`, so the headline number in the config is not
+    what a single request gets. See list_presets.
+    """
+    try:
+        for preset in list_presets(base_url):
+            if preset["id"] == (model or DEFAULT_MODEL):
+                return preset.get("ctx_per_slot")
+    except Exception:
+        return None
+    return None
+
+
+def resolve_max_tokens(prompt: str, model: str = None, ceiling: int = None,
+                       base_url: str = None) -> int:
+    """How many tokens this call may generate.
+
+    `ceiling` is the stage's own latency tolerance -- one call of B1 per book
+    can afford minutes, one of hundreds of chunking calls cannot. The slot is
+    the hard limit: a max_tokens larger than the slot can serve after the
+    prompt is not generous, it is a guaranteed context-exceeded error. That is
+    not hypothetical -- CLUSTER_MAX_TOKENS is 124,000, which fits its 256k
+    slot but is impossible on a 60,160 one, so B1 run on a many-worker preset
+    would fail every call before generating a token.
+
+    Returns the smaller of the two, never below MIN_OUTPUT_TOKENS: a budget
+    too small to hold any useful answer should fail loudly on the response,
+    not be quietly clamped to something unusable.
+    """
+    ceiling = DEFAULT_RUNAWAY_CEILING if ceiling is None else ceiling
+    slot = slot_size(model, base_url)
+    if not slot:
+        return ceiling
+    room = slot - int(len(prompt) / CHARS_PER_TOKEN) - OUTPUT_MARGIN_TOKENS
+    return max(MIN_OUTPUT_TOKENS, min(ceiling, room))
+
+
+MIN_OUTPUT_TOKENS = 512
+
+
 class ModelNotServedError(RuntimeError):
     """A configured preset name does not exist on the router."""
 
@@ -419,6 +485,15 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
     # succeed, and the resulting silent fallback is far more expensive to
     # diagnose than a loud failure here.
     assert_model_available(chat_kwargs.get("model"), chat_kwargs.get("base_url"))
+
+    # The caller's max_tokens is a CEILING (its own latency tolerance), not
+    # the budget. The budget is whatever the slot can actually serve after
+    # this prompt -- see resolve_max_tokens for why a ceiling larger than the
+    # slot is a guaranteed failure rather than generosity.
+    max_tokens = resolve_max_tokens(
+        prompt, chat_kwargs.get("model"), ceiling=max_tokens,
+        base_url=chat_kwargs.get("base_url"),
+    )
 
     for attempt in range(max_retries):
         try:
