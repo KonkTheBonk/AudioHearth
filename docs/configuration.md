@@ -45,10 +45,31 @@ It **passes any request with no `Origin` header at all**, because a same-origin 
 
 If you tunnel without setting `AUDIOBOOK_PUBLIC_HOST`, every mutating request is rejected — the browser's `Origin` is then the public hostname, which none of the other rules accept.
 
+The guard also accepts private-network origins **only on port 8000**, which is why `run.sh` defaults there and warns when told otherwise: served on another port, GETs keep working while every save returns 403, which presents as a broken UI rather than a misconfigured port. A deliberately read-only instance on a second port (see `deploy/cloudflared/config.yml.example`) is unaffected — it rejects mutating requests anyway.
+
 ## Chunking and cast tuning
 
 - `AUDIOBOOK_MIN_CHUNK_CHARS` — floor for merging script lines into synthesis chunks.
 - Cast tiering thresholds (spoken characters and chapter spread) are set in the UI, per book. They are a judgement about your book, not a constant: tune them by looking at which characters change tier, which the panel previews before you apply it.
+
+## Pacing
+
+**Step 6 → Advanced → pacing rules** sets how clips are trimmed and how long the pause is at each kind of transition — same speaker, speaker change, character↔narrator, paragraph break, interruption, trailing off — plus the fade ramp length and the silence threshold used to find where speech actually starts.
+
+Settings are stored **per book** in `<vault>/<book>/pacing.json`, because they are a judgement about a book's prose style rather than a global preference. The shipped defaults were tuned by ear against one series; a book of clipped, interruption-heavy dialogue wants smaller numbers than one written in long paragraphs.
+
+Changing them requires no TTS work — re-assembly reads existing clips from disk, so iterating costs ffmpeg time only.
+
+## Export
+
+**Step 6** exports one `.m4b` per volume. Bitrate defaults to 64 kbps mono, the audiobook convention and comfortably above what a 24 kHz mono source carries. The destination defaults to an `export/` folder beside the narration and accepts a custom path, validated against the same root allowlist as the vault.
+
+Cover art is imported from the ebook when it has one; upload is an override, not the normal path.
+
+Two things are fixed rather than configurable, deliberately:
+
+- **Movie timescale is pinned to 1000.** Left to default it inherits the audio sample rate, and a 24 kHz book gets a `mvhd` timescale of 24000 that some players divide chapter positions by. Nothing is gained by exposing it.
+- **Marker positions are measured from the rendered audio**, not from stored values, and a drift check fails the export rather than shipping a file whose navigation disagrees with its audio.
 
 ## Prompts
 

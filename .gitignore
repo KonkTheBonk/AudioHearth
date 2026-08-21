@@ -35,3 +35,4 @@ deploy/cloudflared/*.json
 # OS
 .DS_Store
 Thumbs.db
+temp_feedback/                  # audits and review notes stay local, like local/feedback/

@@ -4,7 +4,7 @@ Turns an ebook into a fully-voiced, multi-character audiobook using local models
 
 The problem it solves is casting: a novel has dozens of speaking characters, and giving each one a distinct, consistent voice across a whole book is the part that doesn't scale. This pipeline reads the book, works out who is in it, designs a voice per character, and then narrates every line in the right voice.
 
-It has been run end to end on a two-book series — 61 chapters, ~33 hours of audio, 136 characters.
+It has been run end to end on a two-book series — 61 chapters, ~33 hours of audio, 136 characters, finishing as tagged .m4b files with working chapter navigation.
 
 ## How it works
 
@@ -17,9 +17,12 @@ Six stages, each resumable and each inspectable in a web UI:
 | **3. Voice** | Turn each character profile into TTS voice-design parameters, generate a neutral identity clip per character, and check no two characters sound alike. |
 | **4. Emotion packs** | Give every character a full set of emotional registers by converting a shared performance pool onto their own voice with seed-vc, so one actor's delivery becomes every character's delivery in their own timbre. |
 | **5. Recording booth** | Synthesize every script line in its speaker's voice at its tagged emotion, normalize, and assemble per-chapter audio. |
-| **6. Mastering & export** | Loudness normalization is in; assembly and export format are still open. |
+| **6. Mastering & export** | Loudness-normalize, trim clip edges and insert pauses sized by context, then package one **.m4b per book** with chapter markers, cover art and metadata. |
 
-Between stages 2 and 5 there is also a **rewrite pass** system: plain-English instructions ("normalize the dialect spellings for narration") applied to the script as a reviewable diff, so the text can be fixed for the ear without touching the source.
+Two cross-stage systems sit alongside the six:
+
+- **Rewrite passes** — plain-English instructions ("normalize the dialect spellings for narration") applied to the script as a reviewable diff, so the text can be fixed for the ear without touching the source.
+- **QC pass** — one button that re-checks every chapter for the failure modes that are easy to miss by ear: chapters never rendered, chapters rendered from a script that has since changed, failed chunks, skipped lines, edits invalidated by re-chunking. It reports; it never changes anything.
 
 ## Requirements
 

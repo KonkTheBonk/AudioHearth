@@ -13,6 +13,9 @@ Everything lands in one directory tree under the configured vault:
   script/Chapter <label>.json      the script: speaker + text + emotion per line
   narration/Chapter <label>.wav    finished chapter audio
   narration/Chapter <label>.manifest.json
+  pacing.json                      per-book trim/gap settings (stage 6)
+  export/<Title>.m4b               the deliverable
+  export/cover-v1.jpeg             cover art imported from the ebook
 ```
 
 `<label>` identifies an extraction unit — one chapter, several merged short ones (`1.02-2.01`), or a slice of an oversized one (`13.01`). In a multi-book project it carries a volume prefix: `B1 1.01`, `B2 3.02-4.01`.
@@ -21,7 +24,7 @@ Everything lands in one directory tree under the configured vault:
 
 The file is converted to plain text. Epub uses its native table of contents when it has one; everything else goes through a regex heading detector, falling back to fixed-size sections when a book has no chapter headings at all.
 
-Then a **text check** scans for things a TTS model would read out loud: web addresses, email addresses, leftover HTML tags and entities, non-breaking spaces, invisible characters, words hyphenated across a line break, page numbers stranded on their own line, and repeating page headers/footers from a watermarked PDF. It reports; it never edits without an explicit tick, because "remove every URL" is right for a scanned footer and wrong for a book that quotes one in dialogue.
+Then a **text check** scans for things a TTS model would read out loud: web addresses, email addresses, leftover HTML tags and entities, non-breaking spaces, invisible characters, words hyphenated across a line break, page numbers stranded on their own line, repeating page headers/footers from a watermarked PDF, and front matter — a table of contents read aloud as a list of chapter names is one of the more jarring things an audiobook can open with. It reports; it never edits without an explicit tick, because "remove every URL" is right for a scanned footer and wrong for a book that quotes one in dialogue.
 
 Cleanup is only offered **before** anything has been derived from the text — once characters or audio exist, editing would shift every offset they were built against.
 
@@ -63,7 +66,44 @@ Chapter audio is loudness-normalized (RMS with a peak ceiling, ACX-style targets
 
 ## 6. Mastering & export
 
-Normalization is done. Silence trimming, pause calibration, cross-chapter assembly and the export format are open.
+Three things happen here, in order: pacing, assembly, packaging.
+
+### Pacing
+
+TTS clips arrive with whatever silence the model left at their edges, and butt-splicing them produces speech that runs together and paragraphs that don't land. So each clip is trimmed to its actual speech, then a gap is inserted whose length depends on **what the transition is**:
+
+| transition | why it differs |
+|---|---|
+| same speaker, mid-paragraph | the shortest gap — continuous narration |
+| speaker change | a beat, so a reply reads as a reply |
+| character ↔ narrator | longer still; this is the boundary listeners lose most easily |
+| paragraph or scene break | the longest — this is what makes prose structure audible |
+| one character interrupting another | deliberately tiny, because the whole point is that it cuts in |
+| a line trailing off | long, to let it hang |
+
+Every value is a setting, exposed under **Step 6 → Advanced → pacing rules** and stored per book in `pacing.json`. They are defaults tuned by ear against one series, not constants — a book written in clipped, interruption-heavy dialogue wants different numbers than one written in long paragraphs.
+
+Trimming is not free: cutting at a zero crossing still leaves an audible edge, so each clip gets a short fade ramp in and out. Crossfades between clips were considered and rejected — overlapping two different voices smears the speaker boundary, which is the one thing this stage exists to make clearer.
+
+Measured on book 2: ~46 minutes of dead air removed, ~70 minutes of deliberate pause inserted.
+
+Re-assembly reads clips from disk and never calls the TTS, so iterating on pacing costs ffmpeg time only.
+
+### Chapter marks
+
+The book's own chapter boundaries and the pipeline's extraction units are **not the same thing** — the LLM stages merge short chapters and split long ones, so a unit can be `1-3` or `13.02-14.01`. Markers follow the *book*, not the units: during chunking, a zero-length control line is recorded at each real chapter start, carrying the heading. It is never narrated. At export those control lines become the marker positions.
+
+This is why the table of contents can be correct even when the unit boundaries around it are wrong.
+
+### Packaging
+
+One **.m4b per volume** — AAC in an MP4 container via the `ipod` muxer, 64 kbps mono, with chapter markers, cover art and metadata. Cover art is imported from the ebook automatically (EPUB 3 `cover-image`, then EPUB 2 `<meta name="cover">`, then the largest cover-named image), with upload as an override.
+
+Marker positions are measured from the **actual wav durations**, not from anything recorded earlier, so a marker cannot point at a place the audio doesn't have. A drift check compares the summed marker positions against the finished file and fails the export rather than shipping a file whose navigation silently disagrees with its audio.
+
+Export reads finished chapter wavs and nothing else, so it can never be the reason audio changes, and it does not re-normalize — chapters were normalized when assembled, and doing it again would work from already-adjusted material.
+
+**One interop detail worth knowing**, because it cost real time: the MP4 movie timescale defaults to the audio sample rate. At 24 kHz that gives a `mvhd` timescale of 24000, which VLC handles and some players do not — one showed every chapter position divided by 24, compressing a 17-hour book into 43 minutes. The muxer is pinned to `-movie_timescale 1000`. The file is not corrupt either way; players simply disagree about it, so "it works in VLC" is not sufficient verification.
 
 ---
 
@@ -77,3 +117,28 @@ Between chunking and narration, plain-English instructions can be applied to the
 - Only the chunks whose text actually changed are re-narrated.
 
 The original `script/Chapter <label>.json` is never modified.
+
+---
+
+## Quality control
+
+Thirty-three hours of audio cannot be checked by listening to it. The failure modes that matter are the quiet ones — a chapter that silently never rendered, a chapter whose script changed after it was narrated, a line that was skipped rather than spoken — and none of them announce themselves.
+
+**The QC pass** re-checks every chapter on demand and reports without changing anything:
+
+| check | what it catches |
+|---|---|
+| not rendered | a chapter with no audio at all |
+| incomplete | fewer clips than the script has chunks |
+| failed chunks | chunks the TTS never produced |
+| skipped lines | script lines that never reached synthesis |
+| stale patch | a rewrite-pass edit whose line indices no longer match the script |
+| stale accept | a chapter marked finished, then changed |
+| stale clips | audio older than the script it came from |
+| doubled clips | the same clip appearing twice in one assembly |
+
+Checks are a registry, so adding one is a function plus an entry, not a change to the runner.
+
+Two related signals live in the chapter list itself: a **dirty marker** on any chapter whose script has changed since its audio was rendered, and a per-chapter **finished** toggle so a chapter you have actually listened to and accepted is visually separate from one that merely completed. The finished flag is invalidated automatically if the chapter changes afterwards — an accepted flag that survives an edit is worse than no flag.
+
+Clip identity throughout is a **content hash**, never a position. An early version of the doubled-clip check compared clips by index and reported 90 false positives, all of them chapters where a line had been inserted; resolving by content dropped it to zero.

@@ -35,9 +35,17 @@ CONSOLIDATE_PROMPT_TEMPLATE = llm.load_prompt("prompt_to_consolidate_character")
 # 20000 per slot), a long unit's prompt reached ~18.4k of prefill -- unit
 # text plus the known_characters index, which grows with every book added to
 # a series -- leaving under 2k for a 9000-token completion. 5 units failed
-# at any retry count. merge_short_chapters only enforces a *minimum* unit
-# size, and its trailing-merge can push a unit well past MAX_EXTRACTION_WORDS
-# (measured: 50 of 61 units exceeded it, up to 12,922 words).
+# at any retry count. The oversized units were originally
+# blamed on merge_short_chapters' trailing-merge, which only enforces a
+# *minimum* unit size. Re-measured since, that is not the main cause:
+# _split_oversized_chapter below splits on "\n\n", and in a book whose
+# paragraphs are single "\n" that yields a median of 2 candidate cut points
+# per chapter, both sitting at the chapter's own edges -- so an oversized
+# chapter comes back as one enormous piece plus a scrap (measured: 117
+# pieces, 50 still over the cap, largest 12,922 words, 43 of them zero-word).
+# The trailing merge can nudge a unit past the cap; it cannot produce a 3.2x
+# one. See issue #10 -- unfixed because changing unit boundaries orphans
+# every existing script and rendered clip.
 #
 # DEFAULT_MODEL now points at a 3-worker preset with n_ctx_slot=50176, which
 # clears the worst observed unit (~30k needed) with real margin. Raising the
