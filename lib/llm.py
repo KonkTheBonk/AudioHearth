@@ -323,16 +323,35 @@ def chat(
     # as "the budget was too small". Cost real time to diagnose on scene
     # chunking, where every failing call was landing on exactly 10000 tokens.
     finish_reason = None
+    reasoning_chars = 0
     try:
-        finish_reason = response.choices[0].finish_reason
+        choice = response.choices[0]
+        finish_reason = choice.finish_reason
+        # The server puts thinking in its own field before `content`. It was
+        # read and thrown away, so the cost of thinking was invisible per
+        # call and had to be reconstructed by subtracting the answer's size
+        # from the generated total -- which is how a measured 90% reasoning
+        # share on scene chunking was found, well after the fact.
+        #
+        # Worth surfacing rather than inferring, because reasoning_effort is
+        # not a reliable bound on this server (see above: thousands of tokens
+        # even at "low", quite variable run to run). A per-call number makes
+        # choosing an effort level an empirical question instead of a guess.
+        reasoning = getattr(choice.message, "reasoning_content", None)
+        if reasoning is None and getattr(choice.message, "model_extra", None):
+            reasoning = choice.message.model_extra.get("reasoning_content")
+        reasoning_chars = len(reasoning or "")
     except (AttributeError, IndexError):
         pass
     hit_cap = finish_reason == "length"
+    reasoning_tokens = int(reasoning_chars / CHARS_PER_TOKEN) if reasoning_chars else 0
 
     if n_tokens is not None and tok_s is not None:
         message = f"[{label}] {n_tokens} tokens in {elapsed:.1f}s ({tok_s:.1f} tok/s)"
         if prompt_n is not None and prompt_ms is not None:
             message += f" -- prefill {prompt_n}tok ({cache_n or 0} cached) in {prompt_ms:.0f}ms"
+        if reasoning_tokens and n_tokens:
+            message += f" -- reasoning ~{reasoning_tokens} ({reasoning_tokens / n_tokens * 100:.0f}%)"
         if hit_cap:
             message += f" -- TRUNCATED: hit the {max_tokens}-token output cap"
     else:
@@ -342,6 +361,7 @@ def chat(
             "message": message, "tok_s": tok_s, "n_tokens": n_tokens,
             "prompt_n": prompt_n, "prompt_ms": prompt_ms, "prompt_tok_s": prompt_tok_s, "cache_n": cache_n,
             "finish_reason": finish_reason, "hit_token_cap": hit_cap,
+            "reasoning_tokens": reasoning_tokens,
         })
     else:
         print(f"    {message}")
