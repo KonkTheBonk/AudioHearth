@@ -884,13 +884,37 @@ def read_character_notes(vault_path: Path, book_name: str) -> list:
     return notes
 
 
-def default_clusters(notes: list) -> list:
-    """Fallback when clustering fails entirely: one cluster per note.
+def group_notes_by_name(notes: list) -> dict:
+    """{exact character name: [note indices]}, in first-seen order.
 
-    Loses no data (every note still ends up in the final DB), it just won't
-    merge any duplicates -- better than losing characters outright.
+    Exact-name identity is the one merge that needs no LLM to justify (the
+    same argument repair_cluster_coverage makes), so it is done in code and
+    never asked of the model.
     """
-    return [{"canonical_name": n.get("character", "unknown"), "members": [i]} for i, n in enumerate(notes)]
+    groups = {}
+    for i, note in enumerate(notes):
+        name = (note.get("character") or "unknown").strip()
+        groups.setdefault(name, []).append(i)
+    return groups
+
+
+def default_clusters(notes: list) -> list:
+    """Fallback when clustering fails entirely: one cluster per NAME.
+
+    Was one cluster per note, which is how a failed B1 produced a cast of
+    501 entries from 122 distinct people -- 'Jax Sanguis' alone came back as
+    47 separate clusters, each consolidating into the same
+    Characters/Jax Sanguis.md and each writing its own characters.json row.
+    Grouping by exact name costs nothing, cannot be wrong, and turns a
+    failed clustering pass into "nothing was merged across names" instead of
+    "nothing was merged at all".
+
+    Still loses no data: every note ends up in exactly one cluster.
+    """
+    return [
+        {"canonical_name": name, "members": members}
+        for name, members in group_notes_by_name(notes).items()
+    ]
 
 
 def repair_cluster_coverage(clusters: list, notes: list, progress_callback=None) -> int:
@@ -1013,16 +1037,69 @@ def cluster_aliases(notes: list, progress_callback=None, reasoning_effort: str =
     (the model finished in ~12.5k tokens, well under both the ceiling and
     the server's actual context size) and produced correct clusters.
 
+    Notes sharing an exact name are grouped BEFORE the call, and the model
+    clusters those groups rather than individual notes. Two reasons:
+
+    * It is the only merge that needs no model to justify, so asking for it
+      spends budget on a decision already known.
+    * It is what keeps the call's size tied to the size of the *cast* rather
+      than the length of the book. Measured on this project: 501 notes
+      collapse to 122 groups, a 4x reduction in both the input list and the
+      indices the model has to echo back. At 501 the call failed all its
+      retries and the caller fell back to one cluster per note, producing a
+      cast of 539 entries for 122 people -- 'Jax Sanguis' as 47 separate
+      characters. The model's real job is merging ACROSS names ("the
+      captain" -> "Torin"); this leaves it only that.
+
     Returns [{"canonical_name", "members": [indices into notes]}, ...], or
     [] if every attempt fails (caller falls back to default_clusters).
     """
     if not notes:
         return []
-    lines = [
-        _format_cluster_line(i, n.get("character", "unknown"), n.get("aliases") or [], n.get("chapter"))
-        for i, n in enumerate(notes)
-    ]
-    return _cluster_call(lines, progress_callback=progress_callback, reasoning_effort=reasoning_effort) or []
+
+    groups = group_notes_by_name(notes)
+    names = list(groups)
+    lines = []
+    for g, name in enumerate(names):
+        members = groups[name]
+        aliases = []
+        for i in members:
+            for a in notes[i].get("aliases") or []:
+                if a not in aliases:
+                    aliases.append(a)
+        chapters = [str(notes[i].get("chapter")) for i in members if notes[i].get("chapter")]
+        summary = ", ".join(chapters[:3]) + (f" +{len(chapters) - 3} more" if len(chapters) > 3 else "")
+        lines.append(_format_cluster_line(g, name, aliases, summary or "?"))
+
+    if progress_callback and len(names) < len(notes):
+        progress_callback({"message": f"Phase B1: {len(notes)} note(s) grouped by exact name into "
+                                      f"{len(names)} candidate(s) before clustering."})
+
+    raw = _cluster_call(lines, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
+    if not raw:
+        return []
+
+    # Member indices come back as GROUP indices; expand them to note indices.
+    # An index outside the list is dropped rather than guessed at -- a bad
+    # index is a model error, and repair_cluster_coverage rescues any note
+    # that ends up in no cluster.
+    by_name = {}
+    for cluster in raw:
+        members = []
+        for g in cluster.get("members", []):
+            if isinstance(g, int) and 0 <= g < len(names):
+                members.extend(groups[names[g]])
+        if not members:
+            continue
+        canonical = cluster.get("canonical_name") or notes[members[0]].get("character", "unknown")
+        # Two clusters answering to the same canonical name are the same
+        # person by the exact-name rule above, whatever the model intended.
+        existing = by_name.get(canonical)
+        if existing is None:
+            by_name[canonical] = {"canonical_name": canonical, "members": sorted(set(members))}
+        else:
+            existing["members"] = sorted(set(existing["members"]) | set(members))
+    return list(by_name.values())
 
 
 def _naive_merge(member_notes: list) -> dict:
@@ -1428,7 +1505,20 @@ def run_phase_b(
             "phase": "phase_b1_running",
             "message": f"Phase B1: clustering {len(notes)} character note(s) (single LLM call, no incremental progress)...",
         })
-        clusters = cluster_aliases(notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort) or default_clusters(notes)
+        clusters = cluster_aliases(notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
+        if not clusters:
+            # Was a silent `or default_clusters(notes)`. B1 failing every
+            # retry is invisible otherwise: the run continues, B2 finishes
+            # unusually fast because every cluster holds one note, and the
+            # only symptom is a cast several times too large -- which reads
+            # as a bad book, not a failed call. Say so.
+            clusters = default_clusters(notes)
+            progress_callback({
+                "message": f"Phase B1: clustering FAILED after {CLUSTER_MAX_RETRIES} attempt(s). "
+                           f"Falling back to exact-name grouping only: {len(clusters)} cluster(s) "
+                           f"from {len(notes)} note(s). Characters known under two different names "
+                           f"will NOT be merged -- worth re-running Phase B before narrating.",
+            })
 
     # Runs on REUSED checkpoints too, for the same reason stabilize_canonical_names
     # does below -- and here it is the *only* way the damage gets undone, since a
