@@ -305,10 +305,13 @@ def run_chapter_chunks(
     chunk_texts = split_into_chunks(text[unit["start"]:unit["end"]])
     resolved = []
     rolling_tail = []
+    complete = True
     for i, chunk_text in enumerate(chunk_texts, 1):
         if cancel_event is not None and cancel_event.is_set():
             if progress_callback:
-                progress_callback({"message": f"Chapter {label}: cancelled at chunk {i}/{len(chunk_texts)}"})
+                progress_callback({"message": f"Chapter {label}: cancelled at chunk {i}/{len(chunk_texts)} "
+                                              f"-- discarding this unit, it will be redone on resume"})
+            complete = False
             break
         message = f"Chapter {label}: chunk {i}/{len(chunk_texts)}"
         print(f"  {message}")
@@ -318,7 +321,7 @@ def run_chapter_chunks(
         resolved.extend(lines)
         if lines:
             rolling_tail = lines[-ROLLING_TAIL_LINES:]
-    return resolved
+    return resolved, complete
 
 
 def _script_path(script_dir: Path, label: str) -> Path:
@@ -480,10 +483,20 @@ def run_phase_4(
     def process(unit):
         label = unit["label"]
         unit_text = text[unit["start"]:unit["end"]]
-        lines = run_chapter_chunks(
+        lines, complete = run_chapter_chunks(
             text, unit, characters, model=model, progress_callback=progress_callback, cancel_event=cancel_event,
             reasoning_effort=reasoning_effort,
         )
+        # A cancelled unit is DISCARDED, never written. The write below stores
+        # the script together with a hash of the source span, and _unit_done
+        # accepts any script whose hash matches and whose lines carry an
+        # `emotion` -- all of which a half-finished unit satisfies. So writing
+        # a partial unit marks a truncated chapter as permanently done and
+        # resume skips it: most of a chapter silently missing from the book,
+        # with a green tick against it. Losing the in-flight work is the cheap
+        # outcome; the unit is simply redone on resume.
+        if not complete:
+            return label, None
         # Record which lines open a paragraph in the source, while the source
         # span is still in hand. Assembly needs it to decide pause length, and
         # recovering it later means locating each line's text back in the book
@@ -519,6 +532,8 @@ def run_phase_4(
                     "current": completed, "total": len(units),
                 })
                 results[fallback_label] = []
+                continue
+            if lines is None:      # cancelled mid-unit: discarded, not written
                 continue
             completed += 1
             results[label] = lines
