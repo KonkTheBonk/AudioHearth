@@ -1,5 +1,4 @@
 import hashlib
-from collections import Counter
 import json
 import shutil
 import time
@@ -162,40 +161,18 @@ def _character_context(characters: list, chapter_label: str) -> str:
     cost of carrying the whole roster low, and it holds the ordering the
     prompt asks for -- match within the scene first, widen only on a miss.
     """
-    # A word two or more characters answer to is a DESCRIPTOR, not a name.
-    # This book calls both Oracle and Seneschal "the wisp" and "the tiny
-    # form"; neither owns those words, and printing them as "aka" asserts an
-    # identity the text does not support.
-    #
-    # But they are not noise either -- they are true of that character, the
-    # way "tall" or "blue-skinned" is. Dropping them loses real signal. Each
-    # one alone may fit dozens of characters; the conjunction fits few, and
-    # scene context usually settles the rest. So they are kept and shown
-    # separately, on every character they are true of, and the prompt asks
-    # the model to intersect them rather than treat any one as an identity.
-    shared = {a for a, n in Counter(
-        (al or "").strip().lower()
-        for c in characters for al in (c.get("aliases") or [])
-    ).items() if n > 1 and a}
-
-    def split_aliases(c):
-        names, descriptors = [], []
-        for a in (c.get("aliases") or []):
-            if a == c.get("name"):
-                continue
-            key = (a or "").strip().lower()
-            if key in speaker_matching.GENERIC_ALIASES:
-                continue          # "sir", "he" -- true of everyone, worth nothing
-            (descriptors if key in shared else names).append(a)
-        return names, descriptors
+    # One shared classifier, so the chunker and speaker matching cannot drift
+    # on what counts as a name -- see speaker_matching.classify_aliases and
+    # issue #20 for why the distinction matters.
+    split = speaker_matching.classify_aliases(characters)
 
     def entry(c, full):
-        names, descriptors = split_aliases(c)
+        buckets = split.get(c.get("name")) or {"names": [], "descriptors": []}
         parts = f"- {c.get('name')}"
-        if names:
-            parts += f" (also called: {', '.join(names)})"
-        if descriptors:
-            parts += f" [described as: {', '.join(descriptors)}]"
+        if buckets["names"]:
+            parts += f" (also called: {', '.join(buckets['names'])})"
+        if buckets["descriptors"]:
+            parts += f" [described as: {', '.join(buckets['descriptors'])}]"
         if full:
             parts += f": {c.get('voice_description', 'unknown')}"
         return parts

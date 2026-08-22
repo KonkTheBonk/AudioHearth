@@ -168,6 +168,90 @@ class AliasIndex(dict):
         self.ambiguous_tokens = {key: _tokens(sources.get(key, key)) for key in self.ambiguous}
 
 
+def classify_aliases(characters: list) -> dict:
+    """{character name: {"names": [...], "descriptors": [...]}} for the cast.
+
+    `characters.json` records both kinds of thing in one `aliases` list, and
+    they behave completely differently (issue #20). A NAME is exclusive --
+    exactly one character answers to "Jax", so matching on it is safe. A
+    DESCRIPTOR is not: "the tiny form" is true of both Oracle and Seneschal,
+    and in a book with a race of small blue people it would be true of dozens.
+    Matching on one identifies nobody.
+
+    Descriptors are still worth keeping. Identity in prose is conjunctive:
+    one property fits many, several together fit few, and the scene settles
+    the rest. "The tiny blue one afraid of the water" is a name spelled out in
+    properties when no other character holds all four. So they are separated,
+    not discarded.
+
+    Two signals, both derived from the data rather than from word shape:
+
+      * an entry claimed by more than one character is a descriptor by
+        demonstration -- the cast itself proves it is not exclusive;
+      * anything in GENERIC_ALIASES ("sir", "he", "my lord") is true of
+        nearly everyone and narrows nothing, so it is neither.
+
+    This is a floor, not a complete answer: a descriptor only one character
+    happens to claim ("little wisp" here) still reads as a name. B2 sees each
+    character's full note set and can judge those; this needs no model and
+    works on a cast that has already been written.
+    """
+    # Ownership is compared on the bare noun phrase: "wisp", "the wisp" and
+    # "a wisp" are one word wearing different hats, and comparing them
+    # literally split them across the two buckets -- "the wisp" was shared
+    # (descriptor) while "wisp" looked exclusive (name), for the same
+    # character. Articles carry no identity.
+    def bare(a):
+        return re.sub(r"^(?:the|a|an)\s+", "", (a or "").strip().lower())
+
+    owners = {}
+    for c in characters:
+        for a in (c.get("aliases") or []):
+            key = bare(a)
+            if key:
+                owners.setdefault(key, set()).add(c.get("name"))
+
+    out = {}
+    for c in characters:
+        names, descriptors = [], []
+        for a in (c.get("aliases") or []):
+            key = bare(a)
+            if not key or a == c.get("name") or (a or "").strip().lower() in GENERIC_ALIASES:
+                continue
+            (descriptors if len(owners.get(key, ())) > 1 else names).append(a)
+        # An explicit `descriptors` field, once B2 writes one, is authoritative
+        # -- the model judged it with the notes in hand, which this cannot.
+        for d in (c.get("descriptors") or []):
+            if d not in descriptors:
+                descriptors.append(d)
+                if d in names:
+                    names.remove(d)
+        out[c.get("name")] = {"names": names, "descriptors": descriptors}
+    return out
+
+
+def characters_matching_all(characters: list, descriptors: list) -> list:
+    """Every character to whom ALL of `descriptors` apply.
+
+    The conjunctive half of identification: each descriptor alone may fit
+    dozens, the intersection fits few. Returns [] when nothing matches every
+    one, and callers must treat several survivors as "not identified" rather
+    than picking among them -- a descriptor fitting two characters plus a
+    guess puts one character's words in the other's voice.
+    """
+    wanted = {(d or "").strip().lower() for d in descriptors if (d or "").strip()}
+    if not wanted:
+        return []
+    hits = []
+    for c in characters:
+        held = {(a or "").strip().lower() for a in (c.get("aliases") or [])}
+        held |= {(d or "").strip().lower() for d in (c.get("descriptors") or [])}
+        held.add((c.get("name") or "").strip().lower())
+        if wanted <= held:
+            hits.append(c.get("name"))
+    return hits
+
+
 def build_alias_index(characters: list) -> dict:
     """normalized(name or alias) -> canonical character name.
 

@@ -1279,6 +1279,13 @@ def consolidate_character(member_notes: list, progress_callback=None, reasoning_
     )
     if profile:
         profile["aliases"] = _clean_aliases(profile.get("aliases") or [], profile.get("name"))
+        # Kept separate from aliases on purpose: a name identifies one
+        # character and is safe to match on, a descriptor describes a kind and
+        # identifies nobody by itself. speaker_matching.classify_aliases
+        # derives a floor for casts written before this field existed; an
+        # explicit list from B2 wins, because the model judged it with the
+        # character's whole note set in view. See #20.
+        profile["descriptors"] = _clean_aliases(profile.get("descriptors") or [], profile.get("name"))
     return profile
 
 
