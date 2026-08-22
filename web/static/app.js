@@ -3400,6 +3400,14 @@ document.getElementById("apply-cast-tier-btn").addEventListener("click", async (
       `(main cast needs ${min_chars}+ spoken characters and ${min_chapters}+ chapters).` +
       (walkOns.length ? `<div style="margin-top:6px">Demoted as walk-ons: ${walkOns.join(", ")}.</div>` : "");
     await loadCharacters();
+    // Cast tiering rewrites voice_mode across the cast, which is precisely
+    // what the identity panel reports on -- it creates the auto-assigned
+    // entries and changes which speakers count as unmatched. The panel
+    // caches into state.identityData and only refetches when that is empty,
+    // so without this it kept rendering the pre-tiering answer and showed
+    // "all speakers resolve" while 27 speakers across 73 lines did not.
+    // Found live; the stale badge survived until a hard reload.
+    await refreshIdentityList();
   } catch (e) {
     alert(`Apply split failed: ${e.message}`);
   } finally {
@@ -3916,6 +3924,15 @@ document.getElementById("emotion-pack-generate-all-btn").addEventListener("click
 
 
 // -- Characters without a clear identity ------------------------------------
+
+async function refreshIdentityList() {
+  // Invalidate the cache, then reload only if the panel is actually open --
+  // a collapsed panel picks it up on expand via the check in its toggle.
+  state.identityData = null;
+  const body = document.getElementById("identity-body");
+  if (body && !body.classList.contains("collapsed")) await loadIdentityList();
+}
+
 
 async function loadIdentityList() {
   const list = document.getElementById("identity-list");
