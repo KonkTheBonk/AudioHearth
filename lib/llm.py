@@ -109,10 +109,23 @@ def _resolve(base_url: str = None) -> str:
 # The binding risk is NOT the model, it is the desktop: browser video and
 # Electron apps have crashed before with a big model resident (see
 # PROJECT_PLAN), and the desktop moved ~470MiB during this very measurement.
-# That is the reason for 300000 rather than 380000, and the reason to prefer
-# 3 workers over 5 when something else is using the card.
-DEFAULT_MODEL = "Gemma 4 12B (QAT) - MTP - 3 Workers Max Context"
-DEFAULT_MODEL_PARALLEL_SLOTS = 3
+# That is the reason for 300000 rather than 380000.
+#
+# It used to also be the reason to prefer 3 workers over 5. That no longer
+# follows: all three 12B presets were resized to the same 300000 TOTAL, so
+# their KV allocation is identical and only the per-slot compute buffer
+# differs -- about 214MiB each by the measured fit, so five slots cost roughly
+# 430MiB more than three, not the multiple the old wording implied.
+#
+# 5 workers is therefore the default: same VRAM to within half a gigabyte,
+# and every stage that runs on this preset is a batch of independent calls
+# where slot count is the throughput lever. 60000 per slot remains ample --
+# the largest measured prompts are Phase A at ~13,500 tokens and speaker
+# resolution at ~20,800, both far inside it once resolve_max_tokens has taken
+# its cut. Stages needing one enormous slot use BIG_CONTEXT_MODEL instead,
+# which is unaffected by this.
+DEFAULT_MODEL = "Gemma 4 12B (QAT) - MTP - 5 Workers"
+DEFAULT_MODEL_PARALLEL_SLOTS = 5
 # NOTE: this string must match a preset the router actually serves. It did
 # not for six days: the preset was renamed to "... - MTP - Big Context MTP"
 # on 2026-08-15 when the MTP build replaced the non-MTP one, and this constant
