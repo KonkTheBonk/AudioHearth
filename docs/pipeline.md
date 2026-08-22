@@ -38,6 +38,10 @@ Cleanup is only offered **before** anything has been derived from the text — o
 
 **Scene chunking** then converts prose into a script — a JSON array of lines, each with a speaker, the text as the author wrote it, an overall emotion, and per-sentence emotion tags. Chunks are processed in order with a rolling tail of context so dialogue attribution survives across boundaries.
 
+**Speaker resolution** is an optional second pass over the labels the chunker could not place. Chunking sees a narrow window — one chunk, three lines of rolling tail, and the chapter's cast — which is enough for almost every line and structurally insufficient for the rest. This pass re-asks about only the failures, giving the model the whole cast and ten script lines on *both* sides of the line in question, because prose names a speaker after they speak at least as often as before. It asks once per label rather than once per line, so a label appearing eleven times is one question.
+
+It proposes rather than writes. A wrong speaker is a silent error — the audio renders cleanly and is only wrong to the ear, hours later — so the pass defaults to a dry run and applying is a separate, deliberate step over the mapping you approved. It also declines: several candidates fitting a descriptor is not a licence to pick one, and a label left unresolved narrates through the generic-voice path, which is visible, rather than in the wrong character's voice, which is not.
+
 **Cast tiering** splits the result: characters with enough spoken lines *and* enough chapter spread get their own generated voice; everyone else is routed to a shared pool of archetype voices matched on age and sex. A one-line walk-on doesn't need its own actor, and giving it one costs a voice slot that a real character needs.
 
 ## 3. Voice
@@ -138,6 +142,12 @@ Thirty-three hours of audio cannot be checked by listening to it. The failure mo
 | doubled clips | the same clip appearing twice in one assembly |
 
 Checks are a registry, so adding one is a function plus an entry, not a change to the runner.
+
+**Two checks run outside the QC pass**, because they concern state rather than audio and are cheap enough to run continuously:
+
+*Cast reconciliation* compares `characters.json` against the `Characters/*.md` notes. Phase B2 writes both from the same consolidated profile, so any divergence is leftover state rather than a model failure. A cast entry with no note is an identity carried forward that the current run never re-derived; a note with no cast entry is worse, because Phase B2 looks notes up by filename and will resurrect a stale one the moment a cluster takes its name again. Names differing only by punctuation — a curly versus a straight apostrophe — are reported as one identity split in two.
+
+*Stale-code detection* reports when the running server is older than the source on disk. Python loads a module once, so an edit that lands afterwards is invisible to the process executing it, and a long job started before the edit keeps running the old version with nothing saying so. It is content-addressed, so touching a file or checking out identical bytes stays quiet, and it warns rather than blocking or auto-reloading — restarting on every save would kill the multi-hour jobs it exists to protect.
 
 Two related signals live in the chapter list itself: a **dirty marker** on any chapter whose script has changed since its audio was rendered, and a per-chapter **finished** toggle so a chapter you have actually listened to and accepted is visually separate from one that merely completed. The finished flag is invalidated automatically if the chapter changes afterwards — an accepted flag that survives an edit is worse than no flag.
 

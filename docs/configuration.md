@@ -50,7 +50,9 @@ The guard also accepts private-network origins **only on port 8000**, which is w
 ## Chunking and cast tuning
 
 - `AUDIOBOOK_MIN_CHUNK_CHARS` — floor for merging script lines into synthesis chunks.
-- Cast tiering thresholds (spoken characters and chapter spread) are set in the UI, per book. They are a judgement about your book, not a constant: tune them by looking at which characters change tier, which the panel previews before you apply it.
+- Cast tiering thresholds (spoken characters and chapter spread) are set in the UI, per book. They are a judgement about your book, not a constant: tune them by looking at which characters change tier, which the panel previews before you apply it. Note they are not persisted between projects — a new book starts from the form defaults.
+- Both cast tiering and the identity panel read the chunked scripts, so neither can run before scene chunking finishes. They say so rather than offering a control that would refuse.
+- The speaker-resolution second pass is worth running *before* cast tiering: it reassigns lines to real characters, and tiering counts exactly those lines.
 
 ## Pacing
 

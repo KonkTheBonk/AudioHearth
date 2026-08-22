@@ -58,15 +58,36 @@ There is also a CLI (`main.py`) covering stages 1–2, and thin per-stage wrappe
 No test dependency — each file runs directly:
 
 ```bash
-.venv/bin/python tests/test_speaker_matching.py    # speaker-label resolution
-.venv/bin/python tests/test_origin_gate.py         # cross-origin gating
-.venv/bin/python tests/test_series_migration.py    # chapter-label renaming
-.venv/bin/python tests/test_voice_fingerprint.py   # narration reuse vs. voice changes
-.venv/bin/python tests/test_text_hygiene.py        # import-time text checks
-.venv/bin/python tests/test_stale_patches.py       # edits invalidated by re-chunking
-.venv/bin/python tests/test_accepted_flag.py       # per-chapter finished state
-.venv/bin/python tests/test_export.py              # m4b packaging and chapter markers
-.venv/bin/python tests/test_entrypoints.py         # every script runs from a fresh clone
+# model output -- what came back, and whether it can be trusted
+.venv/bin/python tests/test_validation.py              # semantic gates for every LLM stage
+.venv/bin/python tests/test_response_parsing.py        # preambles, truncation, malformed JSON
+.venv/bin/python tests/test_output_budget.py           # token budgets derived from the served slot
+.venv/bin/python tests/test_model_names.py             # a named preset is actually served
+.venv/bin/python tests/test_checkpoint_provenance.py   # never reuse a fallback-produced checkpoint
+
+# identity -- who is speaking, and are they one person or two
+.venv/bin/python tests/test_speaker_matching.py        # speaker-label resolution
+.venv/bin/python tests/test_alias_clustering.py        # grouping aliases into one character
+.venv/bin/python tests/test_alias_classification.py    # names vs. descriptors
+.venv/bin/python tests/test_speaker_resolution.py      # second pass over unresolved labels
+.venv/bin/python tests/test_speaker_resolution_apply.py # its write path: a dry run writes nothing
+.venv/bin/python tests/test_cast_reconciliation.py     # cast vs. the notes it was built from
+
+# stale state -- leftovers that look live
+.venv/bin/python tests/test_stale_notes.py             # notes from a dead labelling scheme
+.venv/bin/python tests/test_stale_scripts.py           # scripts from a dead labelling scheme
+.venv/bin/python tests/test_stale_patches.py           # edits invalidated by re-chunking
+.venv/bin/python tests/test_code_version.py            # process older than the source on disk
+.venv/bin/python tests/test_accepted_flag.py           # per-chapter finished state
+.venv/bin/python tests/test_series_migration.py        # chapter-label renaming
+
+# the rest
+.venv/bin/python tests/test_unit_boundaries.py         # extraction-unit splitting
+.venv/bin/python tests/test_text_hygiene.py            # import-time text checks
+.venv/bin/python tests/test_voice_fingerprint.py       # narration reuse vs. voice changes
+.venv/bin/python tests/test_export.py                  # m4b packaging and chapter markers
+.venv/bin/python tests/test_origin_gate.py             # cross-origin gating
+.venv/bin/python tests/test_entrypoints.py             # every script runs from a fresh clone
 ```
 
 Or all of them:
