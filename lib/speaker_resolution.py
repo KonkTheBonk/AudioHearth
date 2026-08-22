@@ -130,17 +130,24 @@ def build_question(entry: dict) -> str:
 
 
 def apply_resolutions(vault_path: Path, book_name: str, resolutions: dict,
-                      progress_callback=None) -> dict:
+                      progress_callback=None, labels=None) -> dict:
     """Rewrite resolved speaker labels in the scripts on disk.
 
     `resolutions` is {raw label: canonical name}. A label absent from it, or
     mapped to None, is left exactly as it was -- an unresolved label narrates
     through the generic-voice path, which is a known, visible compromise,
     whereas a wrong one is silent.
+
+    `labels` restricts the write to the units that currently exist -- see
+    collect_unresolved. Without it a stranded script from an earlier
+    labelling scheme gets rewritten too, which is pure waste at best and, if
+    that scheme is ever restored, resurrects edits nobody asked for.
     """
     changed = {"lines": 0, "units": []}
     script_dir = vault_path / book_name / "script"
     for path in sorted(script_dir.glob("Chapter *.json")):
+        if labels is not None and path.stem.replace("Chapter ", "", 1) not in labels:
+            continue
         try:
             lines = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
@@ -232,7 +239,7 @@ def resolve_batch(entries: list, characters: list, model: str = None,
 
 def run_pass(vault_path: Path, book_name: str, characters: list, model: str = None,
              reasoning_effort: str = "low", progress_callback=None, cancel_event=None,
-             dry_run: bool = False) -> dict:
+             dry_run: bool = False, labels=None) -> dict:
     """Resolve what the first chunking pass could not, then rewrite the scripts.
 
     `dry_run` returns the proposed mapping without touching anything, which is
@@ -242,7 +249,7 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
         if progress_callback:
             progress_callback({"message": message, **extra})
 
-    entries = collect_unresolved(vault_path, book_name, characters)
+    entries = collect_unresolved(vault_path, book_name, characters, labels=labels)
     if not entries:
         report("No unresolved speakers -- nothing to do.")
         return {"resolved": {}, "unresolved": [], "changed": {"lines": 0, "units": []}}
@@ -270,5 +277,6 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
            f"{len(still)} left for the generic-voice path.")
 
     changed = ({"lines": 0, "units": []} if dry_run else
-               apply_resolutions(vault_path, book_name, resolved, progress_callback))
+               apply_resolutions(vault_path, book_name, resolved, progress_callback,
+                                 labels=labels))
     return {"resolved": resolved, "unresolved": still, "changed": changed}

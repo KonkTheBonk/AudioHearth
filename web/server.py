@@ -2501,7 +2501,13 @@ def unresolved_speakers():
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
     characters = json.loads(path.read_text(encoding="utf-8"))
-    samples = speaker_matching.collect_unmatched_speaker_samples(vault, name, characters)
+    # Only the units that currently exist. Unit labels are recomputed from the
+    # chapter list on every request, so a change to the labelling scheme
+    # strands every script written under the old one -- and a bare glob counts
+    # the stranded copy alongside its replacement, doubling every tally here.
+    live = set(_chunked_labels(name))
+    samples = speaker_matching.collect_unmatched_speaker_samples(vault, name, characters,
+                                                                labels=live)
 
     known = [c["name"] for c in characters if c.get("name")]
     rows = []
@@ -2545,6 +2551,8 @@ def unresolved_speakers():
         wanted = {lbl: a for a in auto for lbl in a["labels"]}
         found = {}
         for script_path in sorted((vault / name / "script").glob("Chapter *.json")):
+            if script_path.stem.removeprefix("Chapter ").strip() not in live:
+                continue  # stranded script from an earlier labelling scheme
             try:
                 lines = json.loads(script_path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
@@ -2634,8 +2642,14 @@ def resolve_orphan_speakers_endpoint():
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
     vault = config.vault_path()
 
+    # Resolved here, not inside the job: _chunked_labels raises HTTPException
+    # when no chapters have been detected, which is a 400 the caller should see
+    # rather than a job that starts and then fails in the console.
+    live = set(_chunked_labels(name))
+
     def run(progress_callback, cancel_event):
-        return character_modeling.resolve_orphan_speakers(vault, name, progress_callback=progress_callback, cancel_event=cancel_event)
+        return character_modeling.resolve_orphan_speakers(vault, name, progress_callback=progress_callback,
+                                                          cancel_event=cancel_event, labels=live)
 
     job_id = _start_job(run, name, kind="orphan_speakers")
     return {"job_id": job_id}
@@ -2818,7 +2832,8 @@ def character_line_counts():
     characters = json.loads(path.read_text(encoding="utf-8"))
     # Returned alongside the tally so the UI can disable "Apply split" for
     # the same reason classify-cast would refuse it (see _chunking_completeness).
-    return {**speaker_matching.tally_speaking_lines(vault, name, characters),
+    return {**speaker_matching.tally_speaking_lines(vault, name, characters,
+                                                   labels=set(_chunked_labels(name))),
             "chunking": _chunking_completeness(name)}
 
 
@@ -2851,7 +2866,12 @@ def characters_new_in_volume(volume: int = None):
     label_volume = {u["label"]: u.get("volume", 1) for u in units}
     volume_labels = {lbl for lbl, v in label_volume.items() if v == volume}
 
-    totals = speaker_matching.tally_speaking_lines(vault, name, characters)["counts"]
+    # Same live-label restriction as in_volume below: a stranded script from an
+    # earlier labelling scheme would inflate the totals but not the per-volume
+    # counts, making a character look like it speaks outside this volume.
+    all_labels = {u["label"] for u in units}
+    totals = speaker_matching.tally_speaking_lines(vault, name, characters,
+                                                  labels=all_labels)["counts"]
     in_volume = speaker_matching.tally_speaking_lines(vault, name, characters, labels=volume_labels)["counts"]
 
     rows, stale = [], set()
@@ -3163,7 +3183,8 @@ def classify_cast(req: ClassifyCastRequest):
         )
 
     characters = json.loads(path.read_text(encoding="utf-8"))
-    tally = speaker_matching.tally_speaking_lines(vault, name, characters)
+    tally = speaker_matching.tally_speaking_lines(vault, name, characters,
+                                                 labels=set(_chunked_labels(name)))
     counts = tally["counts"]
     char_counts = tally["chars"]
     chapter_counts = tally["chapters"]

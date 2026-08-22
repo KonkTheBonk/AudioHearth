@@ -2055,6 +2055,7 @@ def infer_orphan_speaker_demographics(speaker_label: str, sample_lines: list, pr
 
 def resolve_orphan_speakers(
     vault_path: Path, book_name: str, progress_callback=_print_event, cancel_event=None, reasoning_effort: str = "low",
+    labels=None,
 ) -> dict:
     """Give every script speaker that resolve_chapter_units currently drops
     silently (no characters.json entry, no alias match -- see
@@ -2083,7 +2084,13 @@ def resolve_orphan_speakers(
     """
     characters_path = vault_path / book_name / "characters.json"
     characters = json.loads(characters_path.read_text(encoding="utf-8"))
-    orphans = speaker_matching.collect_unmatched_speaker_samples(vault_path, book_name, characters)
+    # `labels` must be the units that currently exist. This function WRITES to
+    # characters.json, so reading a script stranded by an earlier labelling
+    # scheme does not just miscount -- it mints stub cast members for speakers
+    # that no live chapter contains, and they persist after the stale file is
+    # gone. The caller knows the live labels; this module must not guess.
+    orphans = speaker_matching.collect_unmatched_speaker_samples(vault_path, book_name, characters,
+                                                                labels=labels)
 
     if not orphans:
         progress_callback({"message": "No unmatched speakers found -- nothing to do."})

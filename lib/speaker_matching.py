@@ -448,7 +448,8 @@ def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, lab
 MAX_SAMPLE_LINES = 5
 
 
-def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characters: list) -> dict:
+def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characters: list,
+                                      labels=None) -> dict:
     """Like tally_speaking_lines, but for building a stub profile for each
     unmatched speaker instead of just counting: a few real dialogue lines
     (for demographic inference) and which chapters they appear in (for
@@ -458,17 +459,29 @@ def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characte
     would misattribute every real character's first-person line it's
     standing in for, which is strictly worse than the current silent drop.
 
+    `labels` restricts the scan to the units that currently exist, exactly as
+    in tally_speaking_lines. Unit labels are recomputed from the chapter list
+    on every request, never stored, so a change to the labelling scheme
+    renames every unit while the scripts on disk keep their old filenames --
+    and a bare glob cannot tell a stranded script from a live one. Found
+    live: renaming the volume prefix "B1 " -> "Book 1 " left 28 orphaned
+    scripts beside the run that replaced them, and this function counted
+    both, reporting roughly double the real speaker tallies. Same failure as
+    read_character_notes' stale Chapter folders; same fix.
+
     Returns {raw_speaker: {"lines": [str, ...], "chapters": [str, ...], "line_count": int}}.
     """
     index = build_alias_index(characters)
     orphans = {}
     script_dir = vault_path / book_name / "script"
     for script_path in sorted(script_dir.glob("Chapter *.json")):
+        label = script_path.stem.removeprefix("Chapter ").strip()
+        if labels is not None and label not in labels:
+            continue
         try:
             lines = json.loads(script_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             continue
-        label = script_path.stem.removeprefix("Chapter ").strip()
         for line in lines:
             raw = line.get("speaker")
             if not raw or raw == "NARRATOR" or raw.lower().strip() in GENERIC_ALIASES:
