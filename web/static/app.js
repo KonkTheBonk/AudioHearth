@@ -4164,7 +4164,9 @@ function renderQcReport(result) {
   for (const ch of flagged) {
     for (const p of ch.problems) {
       if (!byCheck.has(p.check)) byCheck.set(p.check, { label: p.label, rows: [] });
-      byCheck.get(p.check).rows.push({ label: ch.label, detail: p.detail, severity: p.severity });
+      byCheck.get(p.check).rows.push({
+        label: ch.label, detail: p.detail, severity: p.severity, action: p.action,
+      });
     }
   }
 
@@ -4175,7 +4177,14 @@ function renderQcReport(result) {
         ${rows[0].severity === "info" ? '<span style="font-size:12px;color:var(--color-neutral-700);font-weight:400">&nbsp;note, not a fault</span>' : ""}
       </div>
       <div style="margin-top:6px;font-size:13px;color:var(--color-neutral-700);display:flex;flex-direction:column;gap:3px">
-        ${rows.map(r => `<div><strong>${r.label}</strong> &mdash; ${r.detail}</div>`).join("")}
+        ${rows.map(r => `<div><strong>${r.label}</strong> &mdash; ${r.detail}` +
+          // A finding the reader cannot act on is just noise. Where the check
+          // knows the remedy, offer it here rather than describing it and
+          // leaving them to find the right control somewhere else.
+          (r.action === "rechunk"
+            ? ` <button class="btn btn-secondary qc-rechunk" data-label="${r.label}"
+                 style="padding:2px 8px;font-size:12px;margin-left:6px">Re-chunk</button>`
+            : "") + `</div>`).join("")}
       </div>
     </div>`).join("");
 
@@ -4194,6 +4203,32 @@ function renderQcReport(result) {
       <span style="font-size:12px;color:var(--color-neutral-700)">Runs them in one batch. Chapters marked finished are excluded.</span>
     </div>` : ""}
     <div id="qc-report-body" style="display:none">${sections}</div>`;
+
+  // Delegated: the rows are rebuilt on every report, so per-button listeners
+  // would leak and go stale.
+  el.querySelectorAll(".qc-rechunk").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const label = btn.dataset.label;
+      if (!confirm(`Re-chunk Chapter ${label}?\n\nIts current script is deleted and regenerated on `
+                 + `the next scene-chunking run. That is what recovers the missing text -- `
+                 + `re-rendering cannot, because the words are not in the script.`)) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/chunking/reset-chapter", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "reset failed");
+        btn.textContent = "queued for re-chunk";
+        consoleLog(`Chapter ${label}: chunking reset -- run scene chunking to regenerate it`);
+      } catch (e) {
+        btn.disabled = false;
+        alert(`Re-chunk failed: ${e.message}`);
+      }
+    });
+  });
 
   const header = el.querySelector("#qc-report-header");
   header.addEventListener("click", () => {

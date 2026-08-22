@@ -26,6 +26,8 @@ confirmed positives, so acting on it automatically would pay for false
 positives invisibly.
 """
 import audio_qc
+import validation
+import character_modeling
 import narration
 
 
@@ -113,6 +115,37 @@ def _check_stale_patch(status: dict) -> dict | None:
             "count": len(stale), "indices": stale[:20]}
 
 
+def _check_script_coverage(status: dict) -> dict | None:
+    """Source text the script never accounted for.
+
+    Scene chunking can return a response that parses perfectly, carries
+    plausible speakers and sensible emotions, and has silently dropped a
+    speech. Measured on a real two-book run before the chunker validated its
+    own output: 13 of 58 units were missing runs of 10 to 29 consecutive
+    prose words -- whole lines of dialogue absent from a book about to be
+    narrated.
+
+    Recomputed from the script and the source rather than read from a log,
+    so it is accurate for scripts produced before any of this existed and
+    cannot be defeated by the run that caused it failing to record anything.
+
+    Reported, never blocking, and deliberately actionable: the fix is to
+    re-chunk the named chapter, which the chapter list already offers per
+    chapter. Re-rendering will not help -- the words are not in the script
+    to render.
+    """
+    gaps = status.get("missing_text") or []
+    if not gaps:
+        return None
+    longest = gaps[0]
+    n = len(longest.split())
+    return {"detail": f"{n} consecutive words of the book are missing from this chapter's script "
+                      f"(\u201c{longest[:80]}\u2026\u201d)"
+                      + (f", plus {len(gaps) - 1} shorter gap(s)" if len(gaps) > 1 else "")
+                      + " -- re-chunk this chapter to recover them",
+            "action": "rechunk", "labels": [status.get("label")]}
+
+
 GATE_CHECKS = [
     {"id": "not_rendered", "label": "Not rendered", "severity": "warn", "blocks_audio_checks": True, "run": _check_not_rendered},
     {"id": "incomplete", "label": "Incomplete render", "severity": "warn", "blocks_audio_checks": True, "run": _check_incomplete},
@@ -124,6 +157,10 @@ GATE_CHECKS = [
      "blocks_audio_checks": False, "run": _check_stale_patch},
     {"id": "stale_accept", "label": "Finished flag out of date", "severity": "warn",
      "blocks_audio_checks": False, "run": _check_stale_accept},
+    # Does not block: the audio that exists is fine, it is simply incomplete,
+    # and no amount of re-rendering adds words the script never had.
+    {"id": "script_coverage", "label": "Text missing from the script", "severity": "warn",
+     "blocks_audio_checks": False, "run": _check_script_coverage},
 ]
 
 
@@ -190,6 +227,28 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
 
     # read from chapter_status below, which already resolves staleness
     statuses = narration.book_narration_status(text, chapters, characters, vault_path, book_name)
+
+    # Measured here rather than inside the check, which only receives a
+    # status dict: coverage needs the source span, and this is the one place
+    # holding both the text and the units.
+    spans = {u["label"]: (u["start"], u["end"])
+             for u in character_modeling.merge_short_chapters(chapters, text=text)}
+    for status in statuses:
+        span = spans.get(status.get("label"))
+        if not span:
+            continue
+        try:
+            # The flattened script -- accepted rewrites included -- because
+            # that is the text that gets narrated. Comparing against the
+            # pristine file would report edits as missing text.
+            lines = narration._read_script(vault_path, book_name, status["label"])
+        except Exception:
+            continue          # not chunked yet, or an older schema
+        produced = " ".join(str(l.get("text") or "") for l in lines)
+        gaps = validation.missing_runs(text[span[0]:span[1]], produced)
+        status["missing_text"] = [g for g in gaps
+                                  if len(g.split()) > validation.MAX_MISSING_RUN]
+
     report(f"Checking {len(statuses)} chapter(s)...", current=0, total=len(statuses))
 
     results, inspectable = [], []
