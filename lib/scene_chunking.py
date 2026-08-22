@@ -161,32 +161,43 @@ def _character_context(characters: list, chapter_label: str) -> str:
     cost of carrying the whole roster low, and it holds the ordering the
     prompt asks for -- match within the scene first, widen only on a miss.
     """
-    # An alias two or more characters claim is not an alias -- it is a
-    # descriptor for a kind of character, exactly like "sir" or "he". This
-    # book calls both Oracle and Seneschal "the wisp" and "the tiny form";
-    # neither owns those words. speaker_matching already refuses to MATCH on
-    # them, but they still sit in each character's alias list, and printing
-    # them here as "aka" would assert an identity the text does not support
-    # and invite the model to bind the descriptor to whoever is listed first.
-    # Dropped for the same reason GENERIC_ALIASES exists, just detected from
-    # the data rather than from a fixed stoplist.
+    # A word two or more characters answer to is a DESCRIPTOR, not a name.
+    # This book calls both Oracle and Seneschal "the wisp" and "the tiny
+    # form"; neither owns those words, and printing them as "aka" asserts an
+    # identity the text does not support.
+    #
+    # But they are not noise either -- they are true of that character, the
+    # way "tall" or "blue-skinned" is. Dropping them loses real signal. Each
+    # one alone may fit dozens of characters; the conjunction fits few, and
+    # scene context usually settles the rest. So they are kept and shown
+    # separately, on every character they are true of, and the prompt asks
+    # the model to intersect them rather than treat any one as an identity.
     shared = {a for a, n in Counter(
         (al or "").strip().lower()
         for c in characters for al in (c.get("aliases") or [])
     ).items() if n > 1 and a}
 
-    def usable(c):
-        return [a for a in (c.get("aliases") or [])
-                if a != c.get("name")
-                and (a or "").strip().lower() not in shared
-                and (a or "").strip().lower() not in speaker_matching.GENERIC_ALIASES]
+    def split_aliases(c):
+        names, descriptors = [], []
+        for a in (c.get("aliases") or []):
+            if a == c.get("name"):
+                continue
+            key = (a or "").strip().lower()
+            if key in speaker_matching.GENERIC_ALIASES:
+                continue          # "sir", "he" -- true of everyone, worth nothing
+            (descriptors if key in shared else names).append(a)
+        return names, descriptors
 
     def entry(c, full):
-        aliases = ", ".join(usable(c))
-        alias_part = f" (aka: {aliases})" if aliases else ""
-        if not full:
-            return f"- {c.get('name')}{alias_part}"
-        return f"- {c.get('name')}{alias_part}: {c.get('voice_description', 'unknown')}"
+        names, descriptors = split_aliases(c)
+        parts = f"- {c.get('name')}"
+        if names:
+            parts += f" (also called: {', '.join(names)})"
+        if descriptors:
+            parts += f" [described as: {', '.join(descriptors)}]"
+        if full:
+            parts += f": {c.get('voice_description', 'unknown')}"
+        return parts
 
     present, elsewhere = [], []
     for c in characters:
