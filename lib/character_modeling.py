@@ -587,6 +587,34 @@ def phase_a_status(text: str, chapters: list, vault_path: Path, book_name: str) 
     return result
 
 
+def cast_note_issues(vault_path: Path, book_name: str) -> list:
+    """Reconcile characters.json against Characters/*.md. [] means consistent.
+
+    Phase B2 writes both from the same consolidated profile, so they are 1:1
+    by construction -- see validation.cast_notes for what each direction of
+    divergence means and why an orphan note is the more dangerous of the two.
+
+    Cheap (two directory reads, no LLM) and worth running after any pass that
+    touches the cast: the rot it detects accumulated silently across three
+    labelling generations because nothing ever compared the two.
+    """
+    book_dir = vault_path / book_name
+    characters_path = book_dir / "characters.json"
+    if not characters_path.is_file():
+        return []
+    try:
+        characters = json.loads(characters_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        return [f"characters.json is unreadable: {e}"]
+    if not isinstance(characters, list):
+        return [f"characters.json holds {type(characters).__name__}, not a list"]
+    notes_dir = book_dir / "Characters"
+    stems = [p.stem for p in notes_dir.glob("*.md")] if notes_dir.is_dir() else []
+    return validation.cast_notes(
+        [c.get("name") for c in characters if isinstance(c, dict)],
+        stems, _safe_filename, exempt=(NARRATOR_NAME,))
+
+
 def phase_b_status(vault_path: Path, book_name: str) -> dict:
     """Resumability status (read-only) for Phase B -- B1 checkpoint validity
     plus per-character B2 status. Returns
@@ -1926,6 +1954,21 @@ def run_phase_b(
         "elapsed_s": round(elapsed_total, 1), "canonical_characters": len(profiles), "reused": reused,
     })
     progress_callback({"message": f"Wrote {len(profiles)} character(s) to {db_path}"})
+
+    # Reconcile what was just written against the notes written alongside it.
+    # Free, and it closes the gap that let three labelling generations of dead
+    # identities accumulate: nothing had ever compared the two, so an orphan
+    # note stayed dormant until skip_existing resurrected it by name.
+    issues = cast_note_issues(vault_path, book_name)
+    if issues:
+        progress_callback({
+            "phase": "cast_reconciliation",
+            "message": f"WARNING: the cast and its notes disagree in {len(issues)} way(s) -- "
+                       f"this is stale state, not a model failure:",
+            "issues": issues,
+        })
+        for issue in issues:
+            progress_callback({"message": f"  - {issue}"})
 
     return profiles
 

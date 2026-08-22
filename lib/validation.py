@@ -214,3 +214,96 @@ def verification_issues(payload, chapter_count: int) -> list:
             problems.append(f"issue {i} points at chapter {idx!r}, which does not exist "
                             f"(1-{chapter_count})")
     return problems
+
+
+# Names differing only in punctuation, case or spacing are the same person.
+# Curly vs straight apostrophes are the live case: a cast carried both
+# "T'lek" and "T’lek", and "Cai'Amanth a-Ull" beside "Cai’Amanth a-Ull", as
+# four separate identities with separate notes and separate voices.
+_APOSTROPHES = str.maketrans({"’": "'", "ʼ": "'", "‘": "'", "`": "'"})
+
+
+def normalized_name(name: str) -> str:
+    return " ".join(str(name or "").translate(_APOSTROPHES).lower().split())
+
+
+def name_variants(names) -> list:
+    """Report names that normalize to the same string. [] means fine.
+
+    Not a fuzzy-match check: "Jax" and "Jax Sanguis" are different granularity
+    and may both be legitimate. This only reports pairs that are identical
+    once punctuation and case are set aside, where being separate entries is
+    never correct.
+    """
+    groups = {}
+    for name in names:
+        if str(name or "").strip():
+            groups.setdefault(normalized_name(name), []).append(name)
+    return [f"{sorted(variants)} are the same name written differently"
+            for variants in groups.values() if len(set(variants)) > 1]
+
+
+def cast_notes(cast_names, note_stems, to_stem, exempt=()) -> list:
+    """Reconcile the cast against the consolidated notes. [] means fine.
+
+    Phase B2 writes one Characters/<name>.md per consolidated cluster and puts
+    that same profile into characters.json, so the two are 1:1 by
+    construction and any divergence is a defect.
+
+    Both directions matter, and each has been observed:
+
+      - a cast entry with no note is an identity carried forward from an
+        older run that this pass never re-derived and never validated. Five
+        were found on a live book, including a duplicate of a real character
+        whose aliases then collided with the original's and got excluded as
+        ambiguous, silently breaking matching for the character that WAS
+        correct.
+
+      - a note with no cast entry is worse, because it is not inert: B2's
+        skip_existing path looks the note up by filename and returns the
+        STORED profile when its member hash matches. An orphan note is a
+        dormant identity that resurrects the moment a cluster takes its name
+        again. Fifty-two were found beside a 66-entry cast, spanning three
+        labelling generations.
+
+    `to_stem` is the caller's filename-safe transform (character_modeling's
+    _safe_filename) -- passed in rather than imported so this module stays
+    free of pipeline dependencies. `exempt` skips names legitimately without
+    a note; ensure_narrator pins a default Narrator that Phase A/B never
+    extract, so it has no note by design.
+    """
+    problems = []
+    skip = {normalized_name(n) for n in exempt}
+    stems = set(note_stems)
+    wanted = {}
+    for name in cast_names:
+        if normalized_name(name) in skip:
+            continue
+        wanted[to_stem(name)] = name
+
+    # A cast entry and a note that differ only in punctuation are one person
+    # split in two, which otherwise surfaces as an unrelated missing note AND
+    # an unrelated orphan note -- two reports pointing away from the cause.
+    # Live: cast "Cai'Amanth a-Ull" beside note "Cai’Amanth a-Ull".
+    by_norm = {}
+    for stem in stems:
+        by_norm.setdefault(normalized_name(stem), []).append(stem)
+    paired = set()
+    for stem, name in sorted(wanted.items()):
+        if stem in stems:
+            continue
+        twins = [s for s in by_norm.get(normalized_name(stem), []) if s != stem]
+        if twins:
+            paired.update(twins)
+            problems.append(f"cast entry {name!r} and note {twins[0]!r} are the same name "
+                            f"written differently -- one identity split in two")
+        else:
+            problems.append(f"cast entry {name!r} has no Characters/{stem}.md -- "
+                            f"carried forward from an earlier run, not derived by this one")
+    orphans = sorted(stems - set(wanted) - paired)
+    if orphans:
+        shown = ", ".join(orphans[:10]) + (" ..." if len(orphans) > 10 else "")
+        problems.append(f"{len(orphans)} note(s) with no cast entry, which B2's "
+                        f"skip_existing will resurrect by name: {shown}")
+    problems.extend(name_variants(cast_names))
+    return problems

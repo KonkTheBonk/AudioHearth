@@ -1373,6 +1373,7 @@ def book_status(name: str = None):
         vault = config.vault_path()
         result["phase_a"] = character_modeling.phase_a_status(text, detected, vault, name)
         result["phase_b"] = character_modeling.phase_b_status(vault, name)
+        result["cast_issues"] = character_modeling.cast_note_issues(vault, name)
         result["phase_4"] = scene_chunking.phase_4_status(text, detected, vault, name)
 
     characters_path = _characters_path(name)
