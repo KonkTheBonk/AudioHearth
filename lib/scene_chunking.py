@@ -142,19 +142,41 @@ def split_into_chunks(text: str, target_words: int = CHUNK_TARGET_WORDS) -> list
 
 
 def _character_context(characters: list, chapter_label: str) -> str:
-    """Compact profiles for just the characters present in this chapter --
-    not the whole book's roster, to keep prompt size and model attention
-    scoped to who's actually relevant to the current scene.
+    """Two lists: full profiles for this chapter's cast, then names only for
+    everyone else in the book.
+
+    Scoping strictly to `chapters_present` keeps the prompt small and the
+    model's attention on the current scene, and that remains the primary
+    list. But it made a character Phase A failed to record in a scene
+    *unnameable* -- the model was not ignoring them, it had never been told
+    they exist. Measured on a real run: the label THE TINY FORM is Seneschal,
+    who was absent from that chapter's list, so there was no correct answer
+    available and the line went unresolved to a generic voice.
+
+    The second list is deliberately name-and-aliases only. It exists so a
+    character can be *recognised*, which needs their names; it is not there
+    to describe them, which is what the first list is for. That keeps the
+    cost of carrying the whole roster low, and it holds the ordering the
+    prompt asks for -- match within the scene first, widen only on a miss.
     """
-    relevant = [c for c in characters if chapter_label in (c.get("chapters_present") or [])]
-    if not relevant:
-        return "(no known characters for this chapter)"
-    lines = []
-    for c in relevant:
+    def entry(c, full):
         aliases = ", ".join(a for a in (c.get("aliases") or []) if a != c.get("name"))
         alias_part = f" (aka: {aliases})" if aliases else ""
-        lines.append(f"- {c.get('name')}{alias_part}: {c.get('voice_description', 'unknown')}")
-    return "\n".join(lines)
+        if not full:
+            return f"- {c.get('name')}{alias_part}"
+        return f"- {c.get('name')}{alias_part}: {c.get('voice_description', 'unknown')}"
+
+    present, elsewhere = [], []
+    for c in characters:
+        (present if chapter_label in (c.get("chapters_present") or []) else elsewhere).append(c)
+
+    blocks = []
+    blocks.append("IN THIS CHAPTER:\n" + ("\n".join(entry(c, True) for c in present)
+                                          if present else "(none recorded)"))
+    if elsewhere:
+        blocks.append("ELSEWHERE IN THIS BOOK (names only -- use if and only if none of the "
+                      "above fits):\n" + "\n".join(entry(c, False) for c in elsewhere))
+    return "\n\n".join(blocks)
 
 
 def _tail_context(rolling_tail: list) -> str:
