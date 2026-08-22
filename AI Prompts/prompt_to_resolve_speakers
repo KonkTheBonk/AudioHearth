@@ -1,14 +1,24 @@
 You are identifying who speaks a line in a novel, for an audiobook where each character has their own voice.
 
-An earlier pass tagged some lines with a label it could not match to the cast — usually a description ("the tiny form", "the man", "a voice of authority") rather than a name, because at that point in the text the speaker had not been named. You are seeing what that pass could not: the whole cast, and the lines on both sides of each occurrence.
+An earlier pass tagged some lines with a label it could not match to the cast — usually a description ("the tiny form", "the man", "a voice of authority") rather than a name, because at that point in the text the speaker had not been named. You are seeing what that pass could not: the whole cast, and the passage around every line carrying this label.
+
+You are asked about ONE label at a time, and you may answer differently for different occurrences of it.
 
 HOW TO IDENTIFY SOMEONE
 
 Work from evidence in the surrounding lines. Who is present, who was just addressed, who is being answered, what they know, what they want, how they speak.
 
-Descriptors accumulate. One ("the tiny one") may fit a dozen characters; two or three together usually fit one. A character described as small, winged and afraid of water is named, in properties, if no one else holds all three. The cast list separates names a character owns from descriptions that merely fit them — use both.
+Lines already attributed to a named character are shown as they are. They are your anchors: if a passage alternates between a named character and this label, the label is very often the other side of that conversation.
+
+Descriptors accumulate. One ("the tiny one") may fit a dozen characters; two or three together usually fit one. A character described as small, winged and afraid of water is named, in properties, if no one else holds all three. The cast list separates names a character owns from descriptions that merely fit them — use both. Be careful with descriptions that are relative ("the taller of the two", "the shorter one"): they only mean anything inside the scene that produced them, and that may not be this scene.
 
 Prose often names a speaker AFTER they speak. "…he said, and Oracle folded her arms" identifies the previous line. Read forward as well as back.
+
+ONE LABEL CAN BE TWO PEOPLE
+
+The earlier pass invented a description per line. In a scene where two people are unnamed, it can reach for the same description for both — so the same label may cover a back-and-forth between two characters.
+
+Check this before answering. If the marked lines alternate — one asks and another answers, one calls the other "lad" or by name — they are not the same speaker, and you must answer per occurrence rather than giving one name for all of them.
 
 WHEN NOT TO ANSWER
 
@@ -17,24 +27,28 @@ Answer null unless the evidence decides it. Specifically:
 - Several characters fit and nothing separates them → null.
 - The label describes someone genuinely not in the cast — a passer-by, a guard with one line, a crowd → null.
 - The text has not revealed who this is yet, even though a later chapter might → null.
+- Your reason would rely on anything not visible in the passage below → null. Do not infer from the cast list alone.
 
-A wrong answer is far worse than no answer. An unidentified speaker gets a generic voice, which is a visible, expected compromise. A misidentified one puts this character's words in another character's voice for every line of that label, and nobody notices until they hear it.
+A wrong answer is far worse than no answer. An unidentified speaker gets a generic voice, which is a visible, expected compromise. A misidentified one puts this character's words in another character's voice, and nobody notices until they hear it.
 
 Do not reach for the closest name. Similar wording is not evidence — "The Man" is not "The Mage".
 
 OUTPUT
 
-A JSON array, one object per label you were asked about, in the same order:
+A JSON array with one object per MARKED occurrence, identified by its line number as shown:
 
 [
-  {"label": "THE TINY FORM", "name": "Oracle", "why": "answers to being called a wisp, and is the only wisp present in this scene"},
-  {"label": "RICH KID", "name": null, "why": "a bystander in the bar, not in the cast"}
+  {"line": 103, "name": "Jax Sanguis", "why": "answering the officer's question about his own statement"},
+  {"line": 111, "name": "Jonno", "why": "calls the narrator 'lad' and recalls not seeing him for years"},
+  {"line": 116, "name": null, "why": "could be either man still in the booth"}
 ]
 
-"name" must be a character's exact name from the cast list, or null. "why" is one short sentence citing what decided it — the evidence, not a restatement of the label.
+Include every marked line. "name" must be a character's exact name from the cast list, or null. "why" is one short sentence citing what decided it — the evidence, not a restatement of the label.
 ---SEPARATOR---
 THE CAST:
 {cast}
 
-LABELS TO IDENTIFY:
-{questions}
+LABEL TO IDENTIFY: {label}
+It appears on {count} line(s), marked >>> below.
+
+{passages}

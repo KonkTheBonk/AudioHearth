@@ -23,6 +23,7 @@ import speaker_resolution  # noqa: E402
 
 CHARACTERS = [{"name": "Oracle", "aliases": []}, {"name": "Seneschal", "aliases": []}]
 LINES = [("Oracle", "Hello."), ("THE WISP", "Who calls?"), ("Narrator", "The room was still.")]
+UNIT = "Book 1 1"
 
 
 def book():
@@ -50,14 +51,14 @@ def test_dry_run_writes_nothing_even_when_the_model_is_confident():
     disk untouched -- otherwise the review surface has nothing to review."""
     v = book()
     before = read(v)
-    original = stub([{"label": "THE WISP", "name": "Oracle", "why": "the only wisp present"}])
+    original = stub([{"line": 1, "name": "Oracle", "why": "the only wisp present"}])
     try:
         out = speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=True,
                                           labels={"Book 1 1"},
                                           progress_callback=lambda e: None)
     finally:
         speaker_resolution.llm.chat_with_retry = original
-    assert out["resolved"] == {"THE WISP": "Oracle"}, out["resolved"]
+    assert out["resolved"] == {"Book 1 1#1": "Oracle"}, out["resolved"]
     assert read(v) == before, "a dry run modified the script"
     assert out["changed"] == {"lines": 0, "units": []}, out["changed"]
 
@@ -65,7 +66,7 @@ def test_dry_run_writes_nothing_even_when_the_model_is_confident():
 def test_non_dry_run_does_write():
     """The counterpart -- proves the dry-run assertion above is meaningful."""
     v = book()
-    original = stub([{"label": "THE WISP", "name": "Oracle", "why": "the only wisp present"}])
+    original = stub([{"line": 1, "name": "Oracle", "why": "the only wisp present"}])
     try:
         out = speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=False,
                                           labels={"Book 1 1"},
@@ -78,7 +79,7 @@ def test_non_dry_run_does_write():
 
 def test_apply_rewrites_only_the_named_label():
     v = book()
-    changed = speaker_resolution.apply_resolutions(v, "book", {"THE WISP": "Oracle"},
+    changed = speaker_resolution.apply_resolutions(v, "book", {(UNIT, 1): "Oracle"},
                                                    labels={"Book 1 1"})
     lines = read(v)
     assert lines[1]["speaker"] == "Oracle", lines
@@ -90,7 +91,7 @@ def test_a_label_mapped_to_none_is_left_alone():
     """An unresolved label narrates through the generic-voice path, which is a
     known and visible compromise. A wrong one is silent."""
     v = book()
-    changed = speaker_resolution.apply_resolutions(v, "book", {"THE WISP": None},
+    changed = speaker_resolution.apply_resolutions(v, "book", {(UNIT, 1): None},
                                                    labels={"Book 1 1"})
     assert read(v)[1]["speaker"] == "THE WISP"
     assert changed["lines"] == 0, changed
@@ -102,7 +103,7 @@ def test_hash_sidecar_is_not_touched():
     v = book()
     sidecar = v / "book" / "script" / "Chapter Book 1 1.json.hash"
     sidecar.write_text("sourcehash", encoding="utf-8")
-    speaker_resolution.apply_resolutions(v, "book", {"THE WISP": "Oracle"}, labels={"Book 1 1"})
+    speaker_resolution.apply_resolutions(v, "book", {(UNIT, 1): "Oracle"}, labels={"Book 1 1"})
     assert sidecar.read_text(encoding="utf-8") == "sourcehash"
 
 
@@ -113,53 +114,52 @@ def test_empty_mapping_is_a_no_op():
     assert read(v) == before and changed["lines"] == 0
 
 
-def test_batches_run_in_parallel_and_all_answers_survive():
-    """Batches are independent -- disjoint labels, same cast, no rolling
-    context -- so they run concurrently. What matters is that concurrency
-    loses nothing: every batch's answers must reach the merged result.
+def _entry(speaker, unit, index):
+    """An entry in the shape collect_unresolved produces."""
+    return {"speaker": speaker, "count": 1, "units": [unit],
+            "passages": [{"unit": unit, "start": index,
+                          "lines": [{"index": index, "speaker": speaker,
+                                     "text": "x", "marked": True}]}]}
+
+
+def test_every_label_gets_its_own_call_and_no_answer_is_lost():
+    """One call per label, run concurrently. What matters is that concurrency
+    loses nothing -- a merge that dropped a call's answers would look exactly
+    like the model declining, which is unfalsifiable from the outside.
     """
     import threading
     v = book()
-    # Derived, not hardcoded: this test is about concurrency losing nothing,
-    # so it must not fail when BATCH_SIZE is retuned.
-    many = [{"speaker": f"LABEL {i}", "count": 1, "units": ["Book 1 1"],
-             "samples": [{"unit": "Book 1 1", "before": [], "line": "x", "after": []}]}
-            for i in range(30)]
-    seen, lock = [], threading.Lock()
+    many = [_entry(f"LABEL {i}", "Book 1 1", i) for i in range(30)]
+    calls, lock = [], threading.Lock()
 
     def fake(*a, **k):
-        # a[0] is the prompt; answer for whichever labels it mentions
         prompt = a[0]
-        out = []
-        for e in many:
-            if e["speaker"] in prompt:
-                out.append({"label": e["speaker"], "name": "Oracle", "why": "test"})
+        mine = [e for e in many if e["speaker"] in prompt]
         with lock:
-            seen.append(len(out))
-        return out
+            calls.append(len(mine))
+        # answer for whichever single label this call is about
+        return [{"line": e["passages"][0]["start"], "name": "Oracle", "why": "t"} for e in mine]
 
     original = speaker_resolution.llm.chat_with_retry
-    speaker_resolution.llm.chat_with_retry = fake
     orig_collect = speaker_resolution.collect_unresolved
+    speaker_resolution.llm.chat_with_retry = fake
     speaker_resolution.collect_unresolved = lambda *a, **k: many
     try:
         out = speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=True,
-                                          progress_callback=lambda e: None, workers=3)
+                                          progress_callback=lambda e: None, workers=5)
     finally:
         speaker_resolution.llm.chat_with_retry = original
         speaker_resolution.collect_unresolved = orig_collect
 
-    expected = -(-len(many) // speaker_resolution.BATCH_SIZE)
-    assert len(seen) == expected, f"expected {expected} batches, saw {len(seen)}"
+    assert len(calls) == 30, f"expected one call per label, saw {len(calls)}"
     assert len(out["resolved"]) == 30, f"lost answers: {len(out['resolved'])}/30"
     assert out["unresolved"] == [], out["unresolved"]
 
 
-def test_worker_count_never_exceeds_the_batch_count():
-    """One batch must not spin up five threads."""
+def test_worker_count_never_exceeds_the_label_count():
+    """One label must not spin up five threads."""
     v = book()
-    one = [{"speaker": "SOLO", "count": 1, "units": ["Book 1 1"],
-            "samples": [{"unit": "Book 1 1", "before": [], "line": "x", "after": []}]}]
+    one = [_entry("SOLO", "Book 1 1", 0)]
     original = speaker_resolution.llm.chat_with_retry
     orig_collect = speaker_resolution.collect_unresolved
     speaker_resolution.llm.chat_with_retry = lambda *a, **k: []
@@ -171,6 +171,29 @@ def test_worker_count_never_exceeds_the_batch_count():
         speaker_resolution.llm.chat_with_retry = original
         speaker_resolution.collect_unresolved = orig_collect
     assert out["unresolved"] == ["SOLO"], out
+
+
+def test_a_label_split_between_two_speakers_is_not_reported_as_unresolved():
+    """Partly resolved is not unresolved -- reporting it as untouched would
+    hide exactly the case worth seeing."""
+    v = book()
+    entry = {"speaker": "THE STAFF MEMBER", "count": 2, "units": ["Book 1 1"],
+             "passages": [{"unit": "Book 1 1", "start": 0,
+                           "lines": [{"index": 0, "speaker": "THE STAFF MEMBER", "text": "a", "marked": True},
+                                     {"index": 1, "speaker": "THE STAFF MEMBER", "text": "b", "marked": True}]}]}
+    original = speaker_resolution.llm.chat_with_retry
+    orig_collect = speaker_resolution.collect_unresolved
+    speaker_resolution.llm.chat_with_retry = lambda *a, **k: [
+        {"line": 0, "name": "Oracle", "why": "a"}, {"line": 1, "name": None, "why": "b"}]
+    speaker_resolution.collect_unresolved = lambda *a, **k: [entry]
+    try:
+        out = speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=True,
+                                          progress_callback=lambda e: None)
+    finally:
+        speaker_resolution.llm.chat_with_retry = original
+        speaker_resolution.collect_unresolved = orig_collect
+    assert out["unresolved"] == [], out["unresolved"]
+    assert len(out["resolved"]) == 1, out["resolved"]
 
 
 if __name__ == "__main__":

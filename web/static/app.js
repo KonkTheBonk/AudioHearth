@@ -524,7 +524,8 @@ async function refreshResolveSummary() {
     }
     const pct = d.total_lines ? ((d.line_count / d.total_lines) * 100).toFixed(1) : "?";
     el.innerHTML = `<strong>${d.label_count} label(s)</strong> covering ${d.line_count} line(s) ` +
-      `of ${d.total_lines} (${pct}%) across ${d.chunked_units} unit(s). ` +
+      `of ${d.total_lines} (${pct}%) across ${d.chunked_units} unit(s), in ` +
+      `${d.passage_count} passage(s) &mdash; one call each. ` +
       `Commonest: ${d.labels.slice(0, 5).map(l => `${escapeHtml(l.speaker)} (${l.count})`).join(", ")}.`;
   } catch (e) {
     el.textContent = `Could not read unresolved speakers: ${e.message}`;
@@ -533,31 +534,45 @@ async function refreshResolveSummary() {
 
 function renderResolveProposal(result) {
   const box = document.getElementById("resolve-proposal");
-  const resolved = (result && result.resolved) || {};
-  const names = Object.keys(resolved);
+  // Keyed by LINE, not by label: one label can cover two speakers in a
+  // conversation, so the proposal lists lines and each is accepted separately.
+  const rows = (result && result.resolved_keys) || [];
   const stillOpen = (result && result.unresolved) || [];
-  if (!names.length) {
+  if (!rows.length) {
     box.innerHTML = `<div style="font-size:13px">Nothing could be identified with confidence. ` +
       `${stillOpen.length} label(s) stay on the generic-voice path, which is the intended outcome ` +
-      `when the context does not actually say who is speaking.</div>`;
+      `when the passage does not actually say who is speaking.</div>`;
     return;
   }
+  // Group by label for reading, while keeping each line individually checkable.
+  const byLabel = new Map();
+  for (const [unit, line, name] of rows) {
+    const key = `${unit}`;
+    if (!byLabel.has(key)) byLabel.set(key, []);
+    byLabel.get(key).push({ unit, line, name });
+  }
+  const targets = new Set(rows.map(r => r[2]));
   box.innerHTML =
-    `<div style="font-size:13px;margin-bottom:8px"><strong>${names.length} proposed</strong>, ` +
-    `${stillOpen.length} left unidentified. Uncheck anything you disagree with &mdash; nothing has been written yet.</div>` +
-    names.map(label => `
-      <label style="display:flex;gap:8px;align-items:center;padding:4px 0;font-size:13px">
-        <input type="checkbox" class="resolve-pick" data-label="${escapeHtml(label)}"
-               data-target="${escapeHtml(resolved[label])}" checked>
-        <code>${escapeHtml(label)}</code> &rarr; <strong>${escapeHtml(resolved[label])}</strong>
-      </label>`).join("") +
+    `<div style="font-size:13px;margin-bottom:8px"><strong>${rows.length} line(s) identified</strong>` +
+    (targets.size > 1 ? ` across ${targets.size} characters` : "") +
+    `, ${stillOpen.length} label(s) left unidentified. Uncheck anything you disagree with &mdash; ` +
+    `nothing has been written yet.</div>` +
+    [...byLabel.entries()].map(([unit, items]) => `
+      <div style="margin-bottom:8px">
+        <div style="font-size:12px;opacity:.7">${escapeHtml(unit)}</div>
+        ${items.map(({ unit, line, name }) => `
+          <label style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px">
+            <input type="checkbox" class="resolve-pick" data-unit="${escapeHtml(unit)}"
+                   data-line="${line}" data-name="${escapeHtml(name)}" checked>
+            <code>line ${line}</code> &rarr; <strong>${escapeHtml(name)}</strong>
+          </label>`).join("")}
+      </div>`).join("") +
     `<button class="btn btn-primary" id="resolve-apply-btn" style="margin-top:10px">Apply selected</button>`;
 
   document.getElementById("resolve-apply-btn").addEventListener("click", async (ev) => {
-    const picks = {};
-    document.querySelectorAll(".resolve-pick:checked")
-      .forEach(cb => { picks[cb.dataset.label] = cb.dataset.target; });
-    if (!Object.keys(picks).length) return alert("Nothing selected.");
+    const picks = [...document.querySelectorAll(".resolve-pick:checked")]
+      .map(cb => [cb.dataset.unit, Number(cb.dataset.line), cb.dataset.name]);
+    if (!picks.length) return alert("Nothing selected.");
     ev.target.disabled = true;
     try {
       const r = await api("/api/speakers/apply", {

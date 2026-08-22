@@ -76,12 +76,13 @@ def test_unresolved_collection_respects_labels():
     assert [e["speaker"] for e in entries] == ["THE WISP"], entries
     assert entries[0]["count"] == 1, entries[0]
     assert entries[0]["units"] == ["Book 1 1"], entries[0]
+    assert all(p["unit"] == "Book 1 1" for p in entries[0]["passages"]), entries[0]["passages"]
 
 
 def test_apply_skips_stranded_scripts():
     v = book_with(["B1 1", "Book 1 1"])
     changed = speaker_resolution.apply_resolutions(
-        v, "book", {"THE WISP": "Oracle"}, labels=LIVE)
+        v, "book", {("Book 1 1", 1): "Oracle"}, labels=LIVE)
     assert changed["units"] == ["Book 1 1"], changed
     stranded = json.loads((v / "book" / "script" / "Chapter B1 1.json").read_text())
     assert stranded[1]["speaker"] == "THE WISP", "the stranded script was rewritten"

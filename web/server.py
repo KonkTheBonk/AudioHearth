@@ -2613,9 +2613,11 @@ def unresolved_speakers():
 
 
 class ApplyResolutionsRequest(BaseModel):
-    # {raw script label: canonical character name}. Only the entries a human
-    # kept -- a dry run's proposal minus whatever they rejected.
-    resolutions: dict
+    # [[unit label, line index, character name], ...] -- keyed by LINE, not by
+    # script label, because one label can cover two speakers in a conversation
+    # and rewriting every line carrying it would misattribute half of them.
+    # Only the entries a human kept from the dry run's proposal.
+    resolutions: list
 
 
 class AssignSpeakerRequest(BaseModel):
@@ -3488,8 +3490,10 @@ def unresolved_speakers():
         except (json.JSONDecodeError, OSError):
             pass
     return {
-        "labels": [{"speaker": e["speaker"], "count": e["count"], "units": e["units"]} for e in entries],
+        "labels": [{"speaker": e["speaker"], "count": e["count"], "units": e["units"],
+                    "passages": len(e["passages"])} for e in entries],
         "label_count": len(entries),
+        "passage_count": sum(len(e["passages"]) for e in entries),
         "line_count": sum(e["count"] for e in entries),
         "total_lines": total,
         "chunked_units": len(live),
@@ -3565,12 +3569,19 @@ def apply_speaker_resolutions(req: ApplyResolutionsRequest):
         raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
     characters = json.loads(path.read_text(encoding="utf-8"))
     known = {c.get("name") for c in characters if c.get("name")}
-    unknown = sorted({v for v in req.resolutions.values() if v not in known})
-    if unknown:
-        raise HTTPException(400, f"Not in the cast: {', '.join(unknown[:8])}")
+    mapping = {}
+    for row in req.resolutions:
+        if not (isinstance(row, (list, tuple)) and len(row) == 3):
+            raise HTTPException(400, f"Malformed resolution {row!r}; expected [unit, line, name].")
+        unit, idx, target = row
+        if not isinstance(idx, int):
+            raise HTTPException(400, f"Line index must be an integer, got {idx!r}.")
+        if target not in known:
+            raise HTTPException(400, f"Not in the cast: {target!r}")
+        mapping[(str(unit), idx)] = target
     live = set(_chunked_labels(name))
-    changed = speaker_resolution.apply_resolutions(vault, name, req.resolutions, labels=live)
-    return {"changed": changed, "applied": len(req.resolutions)}
+    changed = speaker_resolution.apply_resolutions(vault, name, mapping, labels=live)
+    return {"changed": changed, "applied": len(mapping)}
 
 
 @app.post("/api/chunking/reset")

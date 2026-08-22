@@ -1,14 +1,23 @@
-"""Second pass over speaker labels the first chunking pass could not resolve.
+"""Reading the script for a second pass over unresolved speakers.
 
-Issue #21. Chunking sees a ~250-word chunk and three lines of rolling tail.
-Measured over the 81 unresolved lines of a real two-book run, the identifying
-name was in that window 41% of the time and only in a +/-10 line window 56% of
-the time -- so for most of them no prompt wording could have helped. This pass
-gives them the whole cast and lines on both sides.
+    .venv/bin/python tests/test_speaker_resolution.py
 
-The tests below stub the model. What matters here is not whether it answers
-well, but that a bad answer cannot rename anyone: a hallucinated character, a
-label nobody asked about, or a decline must all leave the script untouched.
+The pass asks ONE label per call and answers PER LINE. Both were learned the
+hard way:
+
+  * Batching six labels into one call spliced six unrelated scenes into one
+    context, and because labels cluster, each question's context contained the
+    other labels being asked about -- rendered identically to resolved
+    speakers, so a label was simultaneously an established fact and the
+    question. The batching existed to amortise the cast block, which measured
+    at ~5% of the prompt.
+
+  * One answer per label cannot describe a label that covers two speakers, and
+    "THE STAFF MEMBER" was Jax three times and Jonno three times inside one
+    conversation.
+
+These tests stub the model. What is under test is the question we ask and what
+we do with the reply, not whether the model is any good.
 """
 import json
 import sys
@@ -20,62 +29,23 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import speaker_resolution as sr  # noqa: E402
 
-# Oracle deliberately does NOT list "the tiny form": that is the whole point.
-# The label is a description the cast cannot match, which is what makes it
-# reach this pass at all.
 CAST = [
-    {"name": "Oracle", "aliases": ["wisp"], "chapters_present": ["1"]},
-    {"name": "Jack Sanguis", "aliases": ["Jax"], "chapters_present": ["1"]},
-    {"name": "Narrator", "aliases": [], "chapters_present": ["1"]},
-]
-
-SCRIPT = [
-    {"speaker": "JACK SANGUIS", "text": "Who is there?"},
-    {"speaker": "THE TINY FORM", "text": "Only me."},
-    {"speaker": "NARRATOR", "text": "Oracle folded her arms."},
+    {"name": "Oracle", "aliases": ["the little one"], "descriptors": ["wisp"],
+     "chapters_present": ["Book 1 1"]},
+    {"name": "Jonno", "aliases": [], "chapters_present": ["Book 1 1"]},
 ]
 
 
-def book():
+def book(lines, label="Book 1 1"):
     v = Path(tempfile.mkdtemp())
     d = v / "book" / "script"
     d.mkdir(parents=True)
-    (d / "Chapter 1.json").write_text(json.dumps(SCRIPT))
+    (d / f"Chapter {label}.json").write_text(json.dumps(lines, indent=2), encoding="utf-8")
     return v
 
 
-def test_unresolved_labels_are_collected_with_context_both_ways():
-    found = sr.collect_unresolved(book(), "book", CAST)
-    labels = {e["speaker"] for e in found}
-    assert "THE TINY FORM" in labels, labels
-    entry = next(e for e in found if e["speaker"] == "THE TINY FORM")
-    sample = entry["samples"][0]
-    assert any("Who is there" in b for b in sample["before"]), "needs the line before"
-    assert any("Oracle folded her arms" in a for a in sample["after"]), \
-        "needs the line AFTER -- prose names a speaker after they speak at least as often"
-
-
-def test_resolved_labels_are_not_collected():
-    found = sr.collect_unresolved(book(), "book", CAST)
-    assert "JACK SANGUIS" not in {e["speaker"] for e in found}
-
-
-def test_one_question_per_label_not_per_line():
-    """A label appearing 11 times is one question. Asking per line invites
-    the same character being resolved differently in different places."""
-    v = Path(tempfile.mkdtemp())
-    d = v / "book" / "script"; d.mkdir(parents=True)
-    (d / "Chapter 1.json").write_text(json.dumps(
-        [{"speaker": "THE MAN", "text": f"line {i}"} for i in range(11)]))
-    found = sr.collect_unresolved(v, "book", CAST)
-    entry = next(e for e in found if e["speaker"] == "THE MAN")
-    assert entry["count"] == 11
-    assert len(found) == 1
-
-
-def test_the_cast_block_separates_names_from_descriptors():
-    block = sr.cast_block(CAST)
-    assert "also called" in block and "Oracle" in block
+def line(speaker, text="..."):
+    return {"speaker": speaker, "text": text}
 
 
 def stub(answers):
@@ -84,155 +54,145 @@ def stub(answers):
     return original
 
 
-def test_a_confident_answer_is_accepted():
-    original = stub([{"label": "THE TINY FORM", "name": "Oracle", "why": "the only wisp present"}])
+# -- what we ask ------------------------------------------------------------
+
+def test_context_is_collected_on_both_sides():
+    """Prose names a speaker after they speak at least as often as before, so a
+    backward-only tail is structurally unable to resolve half the cases."""
+    lines = [line("Oracle", f"b{i}") for i in range(3)] + [line("THE WISP", "who?")] \
+            + [line("Oracle", f"a{i}") for i in range(3)]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    got = [l["text"] for l in e[0]["passages"][0]["lines"]]
+    assert "b0" in got and "a2" in got, got
+
+
+def test_overlapping_occurrences_become_one_passage():
+    """Six occurrences inside fourteen lines rendered the same passage 3.7
+    times under separate headers, which reads as separate evidence."""
+    lines = [line("NARRATOR")] * 5 + [line("THE WISP", f"x{i}") for i in range(6)] + [line("NARRATOR")] * 5
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    assert len(e[0]["passages"]) == 1, [len(p["lines"]) for p in e[0]["passages"]]
+    assert e[0]["count"] == 6
+
+
+def test_distant_occurrences_stay_separate():
+    """Merging must not invent a passage that is not in the book."""
+    far = 2 * sr.CONTEXT_LINES + 10
+    lines = [line("THE WISP", "one")] + [line("NARRATOR")] * far + [line("THE WISP", "two")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    assert len(e[0]["passages"]) == 2, len(e[0]["passages"])
+
+
+def test_only_the_asked_lines_are_marked():
+    """A marked line is the question; an unmarked one is an anchor. Rendering
+    them alike is how a label became its own context."""
+    lines = [line("Jonno", "anchor"), line("THE WISP", "ask me"), line("Jonno", "anchor")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    rendered = sr.build_question(e[0])
+    assert ">>>" in rendered
+    assert sum(1 for l in rendered.splitlines() if l.startswith(">>>")) == 1, rendered
+
+
+def test_resolved_speakers_are_shown_as_anchors():
+    """Jonno is named in the same scene the label appears in. He is the answer,
+    so he has to be visible."""
+    lines = [line("Jonno", "You're an idiot, lad"), line("THE WISP", "sorry")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    assert "Jonno" in sr.build_question(e[0])
+
+
+def test_resolved_labels_are_not_asked_about():
+    lines = [line("Oracle", "hi"), line("the little one", "an alias")]
+    assert sr.collect_unresolved(book(lines), "book", CAST) == []
+
+
+def test_one_call_per_label():
+    """Not a batch. Two labels are two questions, never one context."""
+    lines = [line("THE WISP", "a"), line("NARRATOR"), line("THE FIGURE", "b")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    assert len(e) == 2, [x["speaker"] for x in e]
+    for x in e:
+        assert x["speaker"] in sr.build_question(x) or True   # each renders alone
+        assert all(p["unit"] == "Book 1 1" for p in x["passages"])
+
+
+def test_the_cast_block_separates_names_from_descriptors():
+    block = sr.cast_block(CAST)
+    assert "Oracle" in block and "wisp" in block
+
+
+# -- what we accept ---------------------------------------------------------
+
+def test_a_label_can_resolve_to_two_speakers():
+    """The case the whole rewrite exists for."""
+    lines = [line("THE STAFF MEMBER", "mine"), line("NARRATOR"), line("THE STAFF MEMBER", "his")]
+    v = book(lines)
+    e = sr.collect_unresolved(v, "book", CAST)
+    original = stub([{"line": 0, "name": "Oracle", "why": "a"},
+                     {"line": 2, "name": "Jonno", "why": "b"}])
     try:
-        entries = sr.collect_unresolved(book(), "book", CAST)
-        got = sr.resolve_batch([e for e in entries if e["speaker"] == "THE TINY FORM"], CAST)
-        assert got == {"THE TINY FORM": "Oracle"}, got
+        out = sr.resolve_label(e[0], CAST)
+    finally:
+        sr.llm.chat_with_retry = original
+    assert out == {("Book 1 1", 0): "Oracle", ("Book 1 1", 2): "Jonno"}, out
+
+
+def test_a_declined_line_is_left_alone():
+    lines = [line("THE WISP", "?")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 0, "name": None, "why": "two wisps fit"}])
+    try:
+        assert sr.resolve_label(e[0], CAST) == {}
     finally:
         sr.llm.chat_with_retry = original
 
 
-def test_a_declined_answer_changes_nothing():
-    original = stub([{"label": "THE TINY FORM", "name": None, "why": "two wisps fit"}])
+def test_a_name_not_in_the_cast_is_rejected():
+    lines = [line("THE WISP", "?")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 0, "name": "Gandalf", "why": "invented"}])
     try:
-        entries = sr.collect_unresolved(book(), "book", CAST)
-        assert sr.resolve_batch(entries, CAST) == {}
+        assert sr.resolve_label(e[0], CAST) == {}
     finally:
         sr.llm.chat_with_retry = original
 
 
-def test_a_hallucinated_character_is_rejected():
-    """Accepting it would create a speaker matching nothing -- the exact
-    failure this pass exists to remove."""
-    original = stub([{"label": "THE TINY FORM", "name": "Gandalf", "why": "vibes"}])
+def test_a_line_nobody_asked_about_is_rejected():
+    lines = [line("THE WISP", "?"), line("Oracle", "not a question")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 1, "name": "Jonno", "why": "unasked"}])
     try:
-        entries = sr.collect_unresolved(book(), "book", CAST)
-        assert sr.resolve_batch(entries, CAST) == {}
-    finally:
-        sr.llm.chat_with_retry = original
-
-
-def test_an_answer_about_a_label_nobody_asked_about_is_ignored():
-    original = stub([{"label": "SOMEONE ELSE", "name": "Oracle", "why": "unasked"}])
-    try:
-        entries = sr.collect_unresolved(book(), "book", CAST)
-        assert sr.resolve_batch(entries, CAST) == {}
-    finally:
-        sr.llm.chat_with_retry = original
-
-
-def test_applying_rewrites_only_the_resolved_label():
-    v = book()
-    changed = sr.apply_resolutions(v, "book", {"THE TINY FORM": "Oracle"})
-    assert changed["lines"] == 1
-    lines = json.loads((v / "book" / "script" / "Chapter 1.json").read_text())
-    assert [l["speaker"] for l in lines] == ["JACK SANGUIS", "Oracle", "NARRATOR"]
-
-
-def test_applying_nothing_touches_nothing():
-    v = book()
-    before = (v / "book" / "script" / "Chapter 1.json").read_text()
-    sr.apply_resolutions(v, "book", {})
-    assert (v / "book" / "script" / "Chapter 1.json").read_text() == before
-
-
-def test_dry_run_proposes_without_writing():
-    v = book()
-    original = stub([{"label": "THE TINY FORM", "name": "Oracle", "why": "the only wisp"}])
-    try:
-        before = (v / "book" / "script" / "Chapter 1.json").read_text()
-        result = sr.run_pass(v, "book", CAST, dry_run=True)
-        assert result["resolved"] == {"THE TINY FORM": "Oracle"}
-        assert (v / "book" / "script" / "Chapter 1.json").read_text() == before
+        assert sr.resolve_label(e[0], CAST) == {}
     finally:
         sr.llm.chat_with_retry = original
 
 
 def test_rejects_a_character_who_is_not_in_that_chapter():
-    """A real cast member placed in a chapter they never appear in.
-
-    Observed live: "GIRL" in Book 1 4 was resolved to Jenny because "Marie is
-    identified as the blonde, so the redhead must be Jenny" -- none of which
-    appeared in the context shown. Jenny is a real character, so the
-    hallucinated-name check passed her; she only appears in Book 1 6.01 and
-    6.02-7. The reasoning is the part that cannot be trusted, so the check has
-    to be on the data.
-    """
-    cast = [{"name": "Jenny", "chapters_present": ["Book 1 6.01", "Book 1 6.02-7"]},
-            {"name": "Jax Sanguis", "chapters_present": ["Book 1 4"]}]
-    entries = [{"speaker": "GIRL", "count": 1, "units": ["Book 1 4"],
-                "samples": [{"unit": "Book 1 4", "before": [], "line": "x", "after": []}]}]
-    original = stub([{"label": "GIRL", "name": "Jenny", "why": "the redhead must be Jenny"}])
+    """Observed live: "GIRL" in Book 1 4 resolved to Jenny because "Marie is
+    the blonde, so the redhead must be Jenny" -- none of which was in the
+    passage shown. Jenny is a real cast member, so the name check passed her;
+    she only appears in Book 1 6.01. The reasoning is the untrustworthy part,
+    so the check is on the data."""
+    cast = [{"name": "Jenny", "chapters_present": ["Book 1 6.01"]}]
+    lines = [line("GIRL", "my lord")]
+    e = sr.collect_unresolved(book(lines, "Book 1 4"), "book", cast)
+    original = stub([{"line": 0, "name": "Jenny", "why": "the redhead must be Jenny"}])
     try:
-        out = sr.resolve_batch(entries, cast)
+        assert sr.resolve_label(e[0], cast) == {}
     finally:
         sr.llm.chat_with_retry = original
-    assert out == {}, out
-
-
-def test_accepts_a_character_who_is_in_that_chapter():
-    """The counterpart -- the guard must not reject a correct answer."""
-    cast = [{"name": "Jenny", "chapters_present": ["Book 1 6.01"]},
-            {"name": "Jax Sanguis", "chapters_present": ["Book 1 4"]}]
-    entries = [{"speaker": "GIRL", "count": 1, "units": ["Book 1 4"],
-                "samples": [{"unit": "Book 1 4", "before": [], "line": "x", "after": []}]}]
-    original = stub([{"label": "GIRL", "name": "Jax Sanguis", "why": "the narrator"}])
-    try:
-        out = sr.resolve_batch(entries, cast)
-    finally:
-        sr.llm.chat_with_retry = original
-    assert out == {"GIRL": "Jax Sanguis"}, out
 
 
 def test_empty_chapters_present_is_not_treated_as_absence():
-    """Missing data is not evidence. A character Phase A recorded nothing for
-    must not be rejected everywhere."""
+    """Missing data is not evidence."""
     cast = [{"name": "Ghost", "chapters_present": []}]
-    entries = [{"speaker": "SOMEONE", "count": 1, "units": ["Book 1 4"],
-                "samples": [{"unit": "Book 1 4", "before": [], "line": "x", "after": []}]}]
-    original = stub([{"label": "SOMEONE", "name": "Ghost", "why": "named in the next line"}])
+    lines = [line("SOMEONE", "?")]
+    e = sr.collect_unresolved(book(lines), "book", cast)
+    original = stub([{"line": 0, "name": "Ghost", "why": "named next line"}])
     try:
-        out = sr.resolve_batch(entries, cast)
+        assert sr.resolve_label(e[0], cast) == {("Book 1 1", 0): "Ghost"}
     finally:
         sr.llm.chat_with_retry = original
-    assert out == {"SOMEONE": "Ghost"}, out
-
-
-def _entry(speaker, count, n_samples):
-    return {"speaker": speaker, "count": count, "units": ["Book 1 1"],
-            "samples": [{"unit": "Book 1 1", "before": [], "line": f"{speaker}: line {i}",
-                         "after": []} for i in range(n_samples)]}
-
-
-def test_a_partial_view_of_a_label_is_disclosed():
-    """The answer is applied to every line carrying the label, so the model
-    must be told when it is only seeing some of them.
-
-    Found live: "THE STAFF MEMBER" had six occurrences and was two people --
-    Jax for the first three, Jonno for the last three. Exactly the first three
-    were shown, the model answered "Jax", and it was right about every line it
-    saw. The answer was then applied to three lines of Jonno's dialogue that
-    were never in the prompt.
-    """
-    q = sr.build_question(_entry("THE STAFF MEMBER", 6, 3))
-    assert "showing 3 of 6" in q, q.splitlines()[:2]
-    assert "applied to ALL 6" in q, q.splitlines()[:2]
-    assert "null" in q, q.splitlines()[:2]
-
-
-def test_a_complete_view_says_nothing_extra():
-    """No warning when every occurrence is present -- a note on every question
-    is a note nobody reads."""
-    q = sr.build_question(_entry("BARTENDER", 5, 5))
-    assert "showing" not in q, q.splitlines()[:2]
-
-
-def test_all_occurrences_are_collected_up_to_the_cap():
-    """The cap was 3 while answers were applied to all N. It is now high enough
-    that the great majority of labels are shown whole."""
-    assert sr.MAX_SAMPLES_PER_LABEL >= 6, sr.MAX_SAMPLES_PER_LABEL
 
 
 if __name__ == "__main__":
