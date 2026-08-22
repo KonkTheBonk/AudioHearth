@@ -38,7 +38,7 @@ NARRATION_OUTPUT_ROOT = Path("/mnt/SteamSSD/ai-tts/output/narration")
 
 def _bare_label(label: str) -> str:
     """'B2 3.01' -> '3.01'; an unprefixed label is returned unchanged."""
-    return re.sub(r"^B\d+ ", "", label)
+    return character_modeling.strip_volume_prefix(label)
 
 
 def _label_map(text: str, chapters: list) -> dict:
@@ -46,7 +46,7 @@ def _label_map(text: str, chapters: list) -> dict:
     become volume 1. Derived from the same merge_short_chapters units the
     rest of the pipeline uses, so it can never disagree with them."""
     units = character_modeling.merge_short_chapters(chapters, text=text)
-    return {u["label"]: f"B1 {u['label']}" for u in units}
+    return {u["label"]: character_modeling.volume_prefix(1) + u["label"] for u in units}
 
 
 def volume_labels(text: str, chapters: list, volume: int) -> list:
@@ -58,8 +58,8 @@ def volume_labels(text: str, chapters: list, volume: int) -> list:
 def renumber_label_map(labels: list, new_volume: int) -> dict:
     """{old_label: new_label} moving a set of labels to another book number,
     e.g. removing Book 2 of 3 renumbers Book 3's 'B3 1.01' to 'B2 1.01'."""
-    return {lbl: f"B{new_volume} {_bare_label(lbl)}" for lbl in labels
-            if lbl != f"B{new_volume} {_bare_label(lbl)}"}
+    return {lbl: character_modeling.volume_prefix(new_volume) + _bare_label(lbl) for lbl in labels
+            if lbl != character_modeling.volume_prefix(new_volume) + _bare_label(lbl)}
 
 
 def _stage_renames(book_dir: Path, book_name: str, label_map: dict) -> tuple:

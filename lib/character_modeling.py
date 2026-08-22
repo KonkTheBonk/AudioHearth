@@ -228,6 +228,24 @@ def _split_oversized_chapter(chapter: dict, text: str, max_words: int,
     return pieces
 
 
+def volume_prefix(volume: int) -> str:
+    """The label prefix for one book of a series: "Book 2 ".
+
+    Spelled out rather than "B2 " because it is user-facing -- it names
+    chapter folders, script files and every row in the chapter list.
+    """
+    return f"Book {volume} "
+
+
+def strip_volume_prefix(label: str) -> str:
+    """'Book 2 3.01' -> '3.01'. Unprefixed labels come back unchanged.
+
+    Accepts the legacy "B2 " form too, so a project labelled before the
+    prefix was spelled out can still be read and migrated.
+    """
+    return re.sub(r"^(?:Book |B)\d+ ", "", label or "")
+
+
 def _chapter_volume(chapter: dict) -> int:
     """Which book a chapter belongs to. Absent means 1: a project ingested
     before series support existed is volume 1 by definition, and never needs
@@ -290,7 +308,16 @@ def merge_short_chapters(
     #
     # With no "volume" key anywhere this is a single group and the logic below
     # is byte-for-byte the original -- single-book projects are unaffected.
-    multi_volume = len({_chapter_volume(c) for c in chapters}) > 1
+    # Presence of a volume tag, NOT how many volumes there are. Keying off the
+    # count meant removing a book silently re-labelled the survivor: with one
+    # volume left the project stopped being "multi-volume", every label lost
+    # its prefix, and all 28 of the remaining book's scripts, notes and
+    # manifests were orphaned in place. Found live.
+    #
+    # A project that never had volumes has no `volume` key at all and still
+    # gets bare labels, so pre-series books are byte-for-byte unchanged --
+    # which was the original intent of the count check.
+    multi_volume = any("volume" in c for c in chapters)
 
     units = []
     for volume, run in groupby(chapters, key=_chapter_volume):
@@ -350,7 +377,8 @@ def merge_short_chapters(
         # needs the disambiguating prefix.
         for unit in run_units:
             unit["volume"] = volume
-            unit["label"] = f"B{volume} {unit_label(unit['chapter_indices'])}" if multi_volume else unit_label(unit["chapter_indices"])
+            bare = unit_label(unit["chapter_indices"])
+            unit["label"] = (volume_prefix(volume) + bare) if multi_volume else bare
         units.extend(run_units)
 
     return units
