@@ -52,6 +52,7 @@ import seed_registry
 import series_migration
 import seed_vc
 import speaker_matching
+import speaker_resolution
 import text_hygiene
 import tts
 import voice_enrichment
@@ -2611,6 +2612,12 @@ def unresolved_speakers():
             "archetypes": sorted(generic_cast.ARCHETYPES), "characters": sorted(known)}
 
 
+class ApplyResolutionsRequest(BaseModel):
+    # {raw script label: canonical character name}. Only the entries a human
+    # kept -- a dry run's proposal minus whatever they rejected.
+    resolutions: dict
+
+
 class AssignSpeakerRequest(BaseModel):
     speaker: str                 # the raw script label, e.g. "MAN IN COVERALLS"
     target: str                  # existing character name, an archetype name, or "__narrator__"
@@ -3456,6 +3463,107 @@ def run_chunking(reasoning_effort: str = "none", model: str | None = None):
 
     job_id = _start_job(run, name, kind="chunk")
     return {"job_id": job_id}
+
+
+@app.get("/api/speakers/unresolved")
+def unresolved_speakers():
+    """What a second pass would be asked about, without asking anything.
+
+    Read-only and free -- no LLM call -- so the panel can show the size of the
+    problem before anyone spends a run on it. Grouped by label rather than by
+    line: a label appearing 11 times is one question, not 11.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    live = set(_chunked_labels(name))
+    entries = speaker_resolution.collect_unresolved(vault, name, characters, labels=live)
+    total = 0
+    for label in live:
+        try:
+            total += len(json.loads((vault / name / "script" / f"Chapter {label}.json").read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {
+        "labels": [{"speaker": e["speaker"], "count": e["count"], "units": e["units"]} for e in entries],
+        "label_count": len(entries),
+        "line_count": sum(e["count"] for e in entries),
+        "total_lines": total,
+        "chunked_units": len(live),
+    }
+
+
+@app.post("/api/speakers/resolve")
+def resolve_speakers(reasoning_effort: str = "low", model: str | None = None, dry_run: bool = True):
+    """Second pass over the speaker labels the first chunking pass could not
+    resolve -- see lib/speaker_resolution.py for why a wider window is the
+    fix rather than a better prompt.
+
+    `dry_run` defaults to TRUE. This pass rewrites speaker attribution in
+    finished scripts, and a wrong answer is silent: the audio renders fine and
+    is only wrong to the ear, hours later. The default therefore proposes
+    rather than writes, and applying is a second, deliberate call.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+
+    # Restricted to units that currently exist, like every other script reader
+    # -- a stranded script from an earlier labelling scheme must not be asked
+    # about, and must certainly not be written to.
+    live = set(_chunked_labels(name))
+    if not live:
+        raise HTTPException(400, "Nothing is chunked yet -- this pass reads finished scripts.")
+
+    if model and not any(p["id"] == model for p in llm.list_presets()):
+        raise HTTPException(400, f"Unknown model preset {model!r}.")
+
+    def run(progress_callback, cancel_event):
+        progress_callback({"message": f"Speaker resolution over {len(live)} chunked unit(s), "
+                                      f"thinking={reasoning_effort!r}"
+                                      + (f", preset {model!r}" if model else "")
+                                      + (" -- DRY RUN, nothing will be written." if dry_run else ".")})
+        return speaker_resolution.run_pass(
+            vault, name, characters, model=model, reasoning_effort=reasoning_effort,
+            progress_callback=progress_callback, cancel_event=cancel_event,
+            dry_run=dry_run, labels=live,
+        )
+
+    job_id = _start_job(run, name, kind="resolve_speakers")
+    return {"job_id": job_id, "dry_run": dry_run}
+
+
+@app.post("/api/speakers/apply")
+def apply_speaker_resolutions(req: ApplyResolutionsRequest):
+    """Write an approved subset of a dry run's proposal into the scripts.
+
+    Takes the mapping back from the client rather than re-running, so what
+    gets written is exactly what a human looked at and approved -- re-running
+    could return different answers, which would make the review meaningless.
+    Every target is re-checked against the cast here regardless: the mapping
+    made a round trip through the browser, and this is the call that writes.
+    """
+    name = config.book_name()
+    vault = config.vault_path()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    known = {c.get("name") for c in characters if c.get("name")}
+    unknown = sorted({v for v in req.resolutions.values() if v not in known})
+    if unknown:
+        raise HTTPException(400, f"Not in the cast: {', '.join(unknown[:8])}")
+    live = set(_chunked_labels(name))
+    changed = speaker_resolution.apply_resolutions(vault, name, req.resolutions, labels=live)
+    return {"changed": changed, "applied": len(req.resolutions)}
 
 
 @app.post("/api/chunking/reset")

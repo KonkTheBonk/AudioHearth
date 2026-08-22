@@ -282,6 +282,26 @@
               </div>
               <div id="identity-list"></div>
               <button class="btn btn-secondary" id="identity-refresh-btn" style="margin-top:10px">Refresh list</button>
+
+              <div style="margin-top:var(--space-5);border-top:1px solid var(--color-divider);padding-top:var(--space-4)">
+                <div class="card-kicker">Second pass &mdash; ask the model who these are</div>
+                <div style="font-size:13px;color:var(--color-neutral-700);margin:6px 0 10px">
+                  The first chunking pass sees a narrow window: one chunk, three lines of rolling tail, and the chapter's cast.
+                  This pass re-asks about only the labels that failed, giving the model the whole cast with descriptors and
+                  &plusmn;10 script lines <em>on both sides</em> &mdash; prose names a speaker after they speak at least as often as before.
+                  It asks once per label, not once per line.
+                </div>
+                <div id="resolve-summary" style="font-size:13px;margin-bottom:10px">&mdash;</div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <button class="btn btn-primary" id="resolve-propose-btn">Propose identities (dry run)</button>
+                  <select class="input" id="resolve-model" style="max-width:420px;padding:6px 8px"></select>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Thinking costs roughly 10x the tokens. These are the cases the cheap pass already failed, so it is the right place to spend it.">
+                    <button class="ab-toggle on" id="toggle-thinking-resolve"><span class="ab-toggle-knob"></span></button>
+                    thinking
+                  </label>
+                </div>
+                <div id="resolve-proposal" style="margin-top:12px"></div>
+              </div>
             </div>
           </div>
         </div>

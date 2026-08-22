@@ -502,6 +502,107 @@ function setHygieneExpanded(open) {
 
 document.getElementById("hygiene-header").addEventListener("click", () => setHygieneExpanded(!hygieneExpanded));
 
+// -- Second pass over unresolved speaker labels (#21) -------------------------
+//
+// Two calls on purpose. The dry run proposes and writes nothing; applying is a
+// separate, explicit call carrying back only what a human kept. Re-running to
+// apply would be worse than useless -- the model can answer differently the
+// second time, which would make the review meaningless.
+
+async function refreshResolveSummary() {
+  const el = document.getElementById("resolve-summary");
+  if (!el) return;
+  try {
+    const d = await api("/api/speakers/unresolved");
+    if (!d.chunked_units) {
+      el.textContent = "Nothing is chunked yet -- this pass reads finished scripts.";
+      return;
+    }
+    if (!d.label_count) {
+      el.textContent = `Every speaker in ${d.chunked_units} chunked unit(s) resolves to a cast member. Nothing to ask about.`;
+      return;
+    }
+    const pct = d.total_lines ? ((d.line_count / d.total_lines) * 100).toFixed(1) : "?";
+    el.innerHTML = `<strong>${d.label_count} label(s)</strong> covering ${d.line_count} line(s) ` +
+      `of ${d.total_lines} (${pct}%) across ${d.chunked_units} unit(s). ` +
+      `Commonest: ${d.labels.slice(0, 5).map(l => `${escapeHtml(l.speaker)} (${l.count})`).join(", ")}.`;
+  } catch (e) {
+    el.textContent = `Could not read unresolved speakers: ${e.message}`;
+  }
+}
+
+function renderResolveProposal(result) {
+  const box = document.getElementById("resolve-proposal");
+  const resolved = (result && result.resolved) || {};
+  const names = Object.keys(resolved);
+  const stillOpen = (result && result.unresolved) || [];
+  if (!names.length) {
+    box.innerHTML = `<div style="font-size:13px">Nothing could be identified with confidence. ` +
+      `${stillOpen.length} label(s) stay on the generic-voice path, which is the intended outcome ` +
+      `when the context does not actually say who is speaking.</div>`;
+    return;
+  }
+  box.innerHTML =
+    `<div style="font-size:13px;margin-bottom:8px"><strong>${names.length} proposed</strong>, ` +
+    `${stillOpen.length} left unidentified. Uncheck anything you disagree with &mdash; nothing has been written yet.</div>` +
+    names.map(label => `
+      <label style="display:flex;gap:8px;align-items:center;padding:4px 0;font-size:13px">
+        <input type="checkbox" class="resolve-pick" data-label="${escapeHtml(label)}"
+               data-target="${escapeHtml(resolved[label])}" checked>
+        <code>${escapeHtml(label)}</code> &rarr; <strong>${escapeHtml(resolved[label])}</strong>
+      </label>`).join("") +
+    `<button class="btn btn-primary" id="resolve-apply-btn" style="margin-top:10px">Apply selected</button>`;
+
+  document.getElementById("resolve-apply-btn").addEventListener("click", async (ev) => {
+    const picks = {};
+    document.querySelectorAll(".resolve-pick:checked")
+      .forEach(cb => { picks[cb.dataset.label] = cb.dataset.target; });
+    if (!Object.keys(picks).length) return alert("Nothing selected.");
+    ev.target.disabled = true;
+    try {
+      const r = await api("/api/speakers/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resolutions: picks }),
+      });
+      consoleLog(`Applied ${r.applied} resolution(s): ${r.changed.lines} line(s) reassigned across ${r.changed.units.length} unit(s).`);
+      box.innerHTML = `<div style="font-size:13px">Applied. ${r.changed.lines} line(s) reassigned. ` +
+        `Any chapter already rendered now shows as dirty for exactly those lines, which is correct -- ` +
+        `they must be re-rendered in the new voice.</div>`;
+      await refreshResolveSummary();
+      await refreshIdentityList();
+    } catch (e) {
+      alert(`Apply failed: ${e.message}`);
+      ev.target.disabled = false;
+    }
+  });
+}
+
+async function proposeSpeakerIdentities() {
+  const btn = document.getElementById("resolve-propose-btn");
+  const box = document.getElementById("resolve-proposal");
+  btn.disabled = true;
+  box.innerHTML = "";
+  try {
+    const params = new URLSearchParams({
+      reasoning_effort: state.thinkingResolve ? "low" : "none",
+      dry_run: "true",
+    });
+    const model = document.getElementById("resolve-model").value;
+    if (model) params.set("model", model);
+    const { job_id } = await api(`/api/speakers/resolve?${params}`, { method: "POST" });
+    const payload = await attachNeutralVoiceJob(job_id);   // same job/SSE plumbing
+    if (payload.status === "failed") return;
+    renderResolveProposal(payload.result);
+  } catch (e) {
+    alert(`Could not start the pass: ${e.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("resolve-propose-btn")?.addEventListener("click", proposeSpeakerIdentities);
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 }
@@ -883,6 +984,7 @@ wireThinkingToggle("toggle-thinking-verify", "thinkingVerify", true);
 wireThinkingToggle("toggle-thinking-cook", "thinkingCook", true);
 wireThinkingToggle("toggle-thinking-enrich", "thinkingEnrich", true);
 wireThinkingToggle("toggle-thinking-chunk", "thinkingChunk", false);
+wireThinkingToggle("toggle-thinking-resolve", "thinkingResolve", true);
 
 // -- Step 1: ingest + chapters ------------------------------------------------------------
 
@@ -2168,7 +2270,7 @@ async function loadModelPresets() {
   // scene chunking accept a preset too, and until they had a selector the
   // backend simply never received one and fell back to the default preset's
   // slot count -- three workers regardless of what was loaded.
-  const sels = ["cook-model", "enrich-model", "chunk-model"]
+  const sels = ["cook-model", "enrich-model", "chunk-model", "resolve-model"]
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   if (!sels.length) return;
@@ -3977,6 +4079,9 @@ async function refreshIdentityList() {
   state.identityData = null;
   const body = document.getElementById("identity-body");
   if (body && !body.classList.contains("collapsed")) await loadIdentityList();
+  // The second-pass summary reads the same scripts, so it goes stale for the
+  // same reasons -- a chunking run finishing, or labels being applied.
+  await refreshResolveSummary();
 }
 
 
