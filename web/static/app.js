@@ -546,10 +546,9 @@ function renderResolveProposal(result) {
   }
   // Group by label for reading, while keeping each line individually checkable.
   const byLabel = new Map();
-  for (const [unit, line, name] of rows) {
-    const key = `${unit}`;
-    if (!byLabel.has(key)) byLabel.set(key, []);
-    byLabel.get(key).push({ unit, line, name });
+  for (const [unit, line, name, label] of rows) {
+    if (!byLabel.has(label)) byLabel.set(label, []);
+    byLabel.get(label).push({ unit, line, name, label });
   }
   const targets = new Set(rows.map(r => r[2]));
   box.innerHTML =
@@ -557,14 +556,14 @@ function renderResolveProposal(result) {
     (targets.size > 1 ? ` across ${targets.size} characters` : "") +
     `, ${stillOpen.length} label(s) left unidentified. Uncheck anything you disagree with &mdash; ` +
     `nothing has been written yet.</div>` +
-    [...byLabel.entries()].map(([unit, items]) => `
-      <div style="margin-bottom:8px">
-        <div style="font-size:12px;opacity:.7">${escapeHtml(unit)}</div>
+    [...byLabel.entries()].map(([label, items]) => `
+      <div style="margin-bottom:10px">
         ${items.map(({ unit, line, name }) => `
           <label style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px">
             <input type="checkbox" class="resolve-pick" data-unit="${escapeHtml(unit)}"
                    data-line="${line}" data-name="${escapeHtml(name)}" checked>
-            <code>line ${line}</code> &rarr; <strong>${escapeHtml(name)}</strong>
+            <code>${escapeHtml(label)}</code> &rarr; <strong>${escapeHtml(name)}</strong>
+            <span style="opacity:.6">on line #${line} of ${escapeHtml(unit)}</span>
           </label>`).join("")}
       </div>`).join("") +
     `<button class="btn btn-primary" id="resolve-apply-btn" style="margin-top:10px">Apply selected</button>`;

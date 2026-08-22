@@ -134,7 +134,8 @@ def test_a_label_can_resolve_to_two_speakers():
         out = sr.resolve_label(e[0], CAST)
     finally:
         sr.llm.chat_with_retry = original
-    assert out == {("Book 1 1", 0): "Oracle", ("Book 1 1", 2): "Jonno"}, out
+    assert out == {("Book 1 1", 0): ("Oracle", "THE STAFF MEMBER"),
+                   ("Book 1 1", 2): ("Jonno", "THE STAFF MEMBER")}, out
 
 
 def test_a_declined_line_is_left_alone():
@@ -190,7 +191,7 @@ def test_empty_chapters_present_is_not_treated_as_absence():
     e = sr.collect_unresolved(book(lines), "book", cast)
     original = stub([{"line": 0, "name": "Ghost", "why": "named next line"}])
     try:
-        assert sr.resolve_label(e[0], cast) == {("Book 1 1", 0): "Ghost"}
+        assert sr.resolve_label(e[0], cast) == {("Book 1 1", 0): ("Ghost", "SOMEONE")}
     finally:
         sr.llm.chat_with_retry = original
 

@@ -298,21 +298,21 @@ def resolve_label(entry: dict, characters: list, model: str = None,
         unit = unit_of[line]
         if not name:
             if progress_callback:
-                progress_callback({"message": f"  {entry['speaker']} [{line}]: unresolved -- {why or 'no decision'}"})
+                progress_callback({"message": f"  {entry['speaker']} -> (unresolved) on line #{line}  -- {why or 'no decision'}"})
             continue
         if name not in known:
             if progress_callback:
-                progress_callback({"message": f"  {entry['speaker']} [{line}]: ignoring {name!r}, not in the cast"})
+                progress_callback({"message": f"  {entry['speaker']} -> REJECTED {name!r} on line #{line}  -- not in the cast"})
             continue
         # See run_pass: a character placed in a chapter they never appear in is
         # wrong however well it argues, and the argument is the untrustworthy part.
         seen_in = where.get(name) or set()
         if seen_in and unit not in seen_in:
             if progress_callback:
-                progress_callback({"message": f"  {entry['speaker']} [{line}]: ignoring {name!r} -- "
+                progress_callback({"message": f"  {entry['speaker']} -> REJECTED {name!r} on line #{line}  -- "
                                               f"they do not appear in {unit}"})
             continue
-        out[(unit, line)] = name
+        out[(unit, line)] = (name, entry["speaker"])
         if progress_callback:
             progress_callback({"message": f"  {entry['speaker']} [{line}] -> {name}  ({why})"})
     return out
@@ -388,8 +388,9 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
            f"{len(still)} label(s) left for the generic-voice path.")
 
     changed = ({"lines": 0, "units": []} if dry_run else
-               apply_resolutions(vault_path, book_name, resolved, progress_callback,
-                                 labels=labels))
-    return {"resolved": {f"{u}#{i}": n for (u, i), n in resolved.items()},
-            "resolved_keys": [[u, i, n] for (u, i), n in resolved.items()],
+               apply_resolutions(vault_path, book_name,
+                                 {k: n for k, (n, _lbl) in resolved.items()},
+                                 progress_callback, labels=labels))
+    return {"resolved": {f"{u}#{i}": n for (u, i), (n, _lbl) in resolved.items()},
+            "resolved_keys": [[u, i, n, lbl] for (u, i), (n, lbl) in resolved.items()],
             "unresolved": still, "changed": changed}
