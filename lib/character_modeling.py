@@ -746,6 +746,29 @@ def run_phase_a(
     """
     resource_monitor.ensure_tts_not_loaded()
     units = merge_short_chapters(chapters, text=text)
+
+    # Quarantine notes belonging to labels that no longer exist, before
+    # anything reads them. Phase A only ever writes, and read_character_notes
+    # globs "Chapter *", so a folder from an older labelling scheme is
+    # indistinguishable from a live one and its characters get counted twice.
+    #
+    # Not a hypothetical: after the volume prefix was spelled out, 28 old
+    # folders sat beside 28 new ones, Phase B read 354 notes that were really
+    # 177, and B1 dropped a main character with 98 spoken lines out of the
+    # cast. Moved rather than deleted, so a mistake here costs nothing.
+    stale = stale_note_folders(vault_path, book_name, {u["label"] for u in units})
+    if stale:
+        quarantine = vault_path / f".stale-label-notes-{_now_iso().replace(':', '')[:15]}"
+        quarantine.mkdir(parents=True, exist_ok=True)
+        for folder in stale:
+            shutil.move(str(folder), str(quarantine / folder.name))
+        progress_callback({
+            "message": f"Moved {len(stale)} note folder(s) aside: their chapter labels are no "
+                       f"longer produced by this book, so reading them would double-count every "
+                       f"character in them. Kept in {quarantine.name}/ if you need them back.",
+            "quarantined": len(stale),
+        })
+
     # Sized to the CHOSEN preset's real slot count, not a module constant:
     # picking a preset with fewer, larger slots is exactly how an oversized
     # unit becomes extractable, and submitting more requests than the server
@@ -924,12 +947,41 @@ def _parse_note(path: Path) -> dict:
     return data
 
 
-def read_character_notes(vault_path: Path, book_name: str) -> list:
-    """Load every Phase A per-chapter character note for a book (not Characters.md)."""
+def stale_note_folders(vault_path: Path, book_name: str, labels) -> list:
+    """Note folders whose label is not a current extraction unit.
+
+    They accumulate whenever unit labels change -- a re-detect, a book added
+    or removed, a change to how labels are built. Nothing deleted them,
+    because Phase A only ever writes, and read_character_notes globs
+    "Chapter *" rather than reading by label.
+
+    That is not merely untidy. Observed live after the volume prefix was
+    spelled out ("B1 3.01" -> "Book 1 3.01"): Phase A correctly re-extracted
+    into new folders, the 28 old ones stayed, and Phase B read 354 notes that
+    were really 177 -- every character present twice under two identities.
+    B1 clustered that and dropped a main character with 98 spoken lines out of
+    the cast entirely.
+    """
+    labels = set(labels)
+    return [p for p in sorted((vault_path / book_name).glob("Chapter *"))
+            if p.is_dir() and p.name.replace("Chapter ", "", 1) not in labels]
+
+
+def read_character_notes(vault_path: Path, book_name: str, labels=None) -> list:
+    """Load every Phase A per-chapter character note for a book (not Characters.md).
+
+    `labels`, when given, restricts the read to those units. Callers that know
+    the current unit set should pass it: a folder left behind by an older
+    labelling scheme is indistinguishable from a live one on disk, and reading
+    it silently duplicates its characters.
+    """
     book_dir = vault_path / book_name
+    keep = set(labels) if labels is not None else None
     notes = []
     for chapter_dir in sorted(book_dir.glob("Chapter *")):
         if not chapter_dir.is_dir():
+            continue
+        if keep is not None and chapter_dir.name.replace("Chapter ", "", 1) not in keep:
             continue
         for note_path in sorted(chapter_dir.glob("*.md")):
             note = _parse_note(note_path)
