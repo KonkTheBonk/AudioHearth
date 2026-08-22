@@ -6,6 +6,7 @@ from ebooklib import epub
 
 import helper_context
 import llm
+import validation
 
 # Paragraph-start markers: "CHAPTER 1 -- TITLE", "Part Two", "BOOK III", etc.
 _KEYWORD_START = re.compile(
@@ -179,8 +180,18 @@ def verify_with_llm(chapters: list, reasoning_effort: str = "low") -> list:
     summary = "\n".join(
         f"{c['index']}. \"{c['heading']}\" ({c['word_count']} words)" for c in chapters
     )
+    def _parse(response):
+        payload = llm.parse_json_array(response)
+        if payload is None:
+            return None
+        problems = validation.verification_issues(payload, len(chapters))
+        if problems:
+            print(f"  verify: rejected a response -- {problems[0]}")
+            return None
+        return payload
+
     issues = llm.chat_with_retry(
-        f"CHAPTERS:\n{summary}", VERIFY_MAX_TOKENS, VERIFY_MAX_RETRIES, "verify", llm.parse_json_array,
+        f"CHAPTERS:\n{summary}", VERIFY_MAX_TOKENS, VERIFY_MAX_RETRIES, "verify", _parse,
         system=VERIFY_SYSTEM_PROMPT, reasoning_effort=reasoning_effort,
     )
     if issues is None:

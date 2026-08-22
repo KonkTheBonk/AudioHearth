@@ -129,3 +129,88 @@ def cluster_partition(clusters, notes) -> list:
         problems.append(f"{len(clusters)} clusters for {n} notes -- nothing was merged, "
                         f"which is a failed clustering rather than a book with no repeated characters")
     return problems
+
+
+def extracted_characters(payload) -> list:
+    """Validate one Phase A extraction response. Returns problems; [] is fine.
+
+    Deliberately shape-only. An empty list is a VALID result -- a passage of
+    pure description genuinely contains no characters -- and the caller must
+    keep that distinguishable from "every attempt failed", which it signals
+    with None. Conflating the two once cached five failed units as "done with
+    0 characters", skipping them on every later run including the one that
+    fixed the cause. So a thin response is reported by the caller, never
+    rejected here.
+    """
+    if not isinstance(payload, list):
+        return [f"expected a list of characters, got {type(payload).__name__}"]
+    problems = []
+    seen = set()
+    for i, c in enumerate(payload):
+        if not isinstance(c, dict):
+            problems.append(f"entry {i} is {type(c).__name__}, not an object")
+            continue
+        name = str(c.get("name") or c.get("character") or "").strip()
+        if not name:
+            problems.append(f"entry {i} has no name")
+            continue
+        key = name.lower()
+        if key in seen:
+            # One response listing the same person twice means the model is
+            # enumerating mentions rather than characters; the duplicates
+            # would become separate notes and separate B1 clusters.
+            problems.append(f"{name!r} appears more than once in a single response")
+        seen.add(key)
+    return problems
+
+
+def consolidated_profile(payload) -> list:
+    """Validate one Phase B2 consolidation. Returns problems; [] is fine.
+
+    A profile with no name cannot be written -- write_final_character_note
+    keys the page on it -- so an unnamed profile silently becomes a file
+    called "None.md" or collides with another. Cheap to catch here.
+    """
+    if not isinstance(payload, dict):
+        return [f"expected a profile object, got {type(payload).__name__}"]
+    problems = []
+    if not str(payload.get("name") or "").strip():
+        problems.append("profile has no name")
+    aliases = payload.get("aliases")
+    if aliases is not None and not isinstance(aliases, list):
+        problems.append(f"aliases is {type(aliases).__name__}, expected a list")
+    return problems
+
+
+# A unit this large with no characters at all is worth a human's attention,
+# but is NOT rejected -- see extracted_characters. Travel and description
+# passages legitimately have none, and failing them would burn retries and
+# then mark a good unit as failed.
+SUSPICIOUS_EMPTY_UNIT_WORDS = 2000
+
+
+def verification_issues(payload, chapter_count: int) -> list:
+    """Validate a chapter-verification response. Returns problems; [] is fine.
+
+    Advisory output -- the caller shows it to a human and changes nothing on
+    its own -- so this only checks that the shape can be displayed, and that
+    an index, where given, refers to a chapter that exists. A malformed index
+    is worse than useless here: it sends the reader to the wrong chapter to
+    look for a problem that was reported about a different one.
+
+    An empty list is the normal, healthy answer: no issues found.
+    """
+    if not isinstance(payload, list):
+        return [f"expected a list of issues, got {type(payload).__name__}"]
+    problems = []
+    for i, item in enumerate(payload):
+        if not isinstance(item, dict):
+            problems.append(f"issue {i} is {type(item).__name__}, not an object")
+            continue
+        if not str(item.get("issue") or "").strip():
+            problems.append(f"issue {i} has no description")
+        idx = item.get("index")
+        if idx is not None and not (isinstance(idx, int) and 1 <= idx <= chapter_count):
+            problems.append(f"issue {i} points at chapter {idx!r}, which does not exist "
+                            f"(1-{chapter_count})")
+    return problems

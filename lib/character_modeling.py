@@ -394,8 +394,21 @@ def extract_chapter_characters(
     prompt = EXTRACT_PROMPT_TEMPLATE.replace("{chapter_text}", chapter_text).replace(
         "{known_characters}", known_characters
     )
+    def _parse(response):
+        payload = llm.parse_json_array(response)
+        if payload is None:
+            return None
+        problems = validation.extracted_characters(payload)
+        if problems:
+            message = f"  extract: rejected a response -- {problems[0]}"
+            print(message)
+            if progress_callback:
+                progress_callback({"message": message, "validation_failure": True})
+            return None
+        return payload
+
     result = llm.chat_with_retry(
-        prompt, EXTRACT_MAX_TOKENS, EXTRACT_MAX_RETRIES, "extract", llm.parse_json_array,
+        prompt, EXTRACT_MAX_TOKENS, EXTRACT_MAX_RETRIES, "extract", _parse,
         reasoning_effort=reasoning_effort, progress_callback=progress_callback,
         model=model or llm.DEFAULT_MODEL,
     )
@@ -746,6 +759,18 @@ def run_phase_a(
             return label, None, []
         characters = [c for c in raw_characters if _is_real_character(c)]
         paths = [write_character_note(vault_path, book_name, label, c) for c in characters]
+        # Reported, never rejected. A long passage with nobody in it is
+        # possible -- travel, description, a battle seen from above -- so
+        # this cannot fail the unit without risking the "marked failed
+        # forever" trap above. But a 10,000-word unit finding no one is far
+        # more often a bad response than a crowd-free chapter, and until now
+        # it was indistinguishable from a good one in every log and marker.
+        if not paths and len(unit_text.split()) >= validation.SUSPICIOUS_EMPTY_UNIT_WORDS:
+            progress_callback({
+                "message": f"  {label}: no characters found in {len(unit_text.split()):,} words -- "
+                           f"possible, but worth a look before narrating",
+                "suspicious_empty_unit": label,
+            })
         _write_phase_a_marker(vault_path, book_name, label, unit_text, len(paths))
         return label, characters, paths
 
@@ -1207,8 +1232,21 @@ def consolidate_character(member_notes: list, progress_callback=None, reasoning_
             f"notes={note.get('evolving_traits')!r}"
         )
     prompt = CONSOLIDATE_PROMPT_TEMPLATE.replace("{observations}", "\n".join(observations))
+    def _parse(response):
+        payload = llm.parse_json_object(response)
+        if payload is None:
+            return None
+        problems = validation.consolidated_profile(payload)
+        if problems:
+            message = f"  consolidate: rejected a response -- {problems[0]}"
+            print(message)
+            if progress_callback:
+                progress_callback({"message": message, "validation_failure": True})
+            return None
+        return payload
+
     profile = llm.chat_with_retry(
-        prompt, CONSOLIDATE_MAX_TOKENS, CONSOLIDATE_MAX_RETRIES, "consolidate", llm.parse_json_object,
+        prompt, CONSOLIDATE_MAX_TOKENS, CONSOLIDATE_MAX_RETRIES, "consolidate", _parse,
         reasoning_effort=reasoning_effort, model=llm.BIG_CONTEXT_MODEL, progress_callback=progress_callback,
     )
     if profile:

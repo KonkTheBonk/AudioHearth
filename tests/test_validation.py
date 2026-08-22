@@ -122,6 +122,41 @@ def test_small_casts_are_not_penalised():
     assert v.cluster_partition(singles, n) == []
 
 
+# ------------------------------------------------- extraction and profiles
+
+def test_empty_extraction_is_valid_not_a_failure():
+    """Load-bearing. run_phase_a must be able to tell "no characters here"
+    from "every attempt failed" -- it writes a done-marker for the first and
+    deliberately none for the second. Conflating them once cached five failed
+    units as done, skipping them on every later run."""
+    assert v.extracted_characters([]) == []
+
+
+def test_extraction_shape_problems_are_caught():
+    assert v.extracted_characters({"name": "Jack"})
+    assert any("no name" in p for p in v.extracted_characters([{"age": 40}]))
+    assert v.extracted_characters(["Jack"])
+
+
+def test_the_same_character_twice_in_one_response_is_caught():
+    """Enumerating mentions rather than characters -- the duplicates become
+    separate notes and separate B1 clusters."""
+    problems = v.extracted_characters([{"name": "Jack"}, {"name": "jack"}])
+    assert problems and "more than once" in problems[0], problems
+
+
+def test_a_profile_needs_a_name():
+    """write_final_character_note keys the page on it, so an unnamed profile
+    becomes None.md or collides with another character's page."""
+    assert any("no name" in p for p in v.consolidated_profile({"age": "40"}))
+    assert v.consolidated_profile({"name": "Jack Sanguis"}) == []
+
+
+def test_a_profile_with_malformed_aliases_is_caught():
+    assert v.consolidated_profile({"name": "Jack", "aliases": "Jax"})
+    assert v.consolidated_profile({"name": "Jack", "aliases": ["Jax"]}) == []
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
