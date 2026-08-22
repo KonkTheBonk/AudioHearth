@@ -100,5 +100,62 @@ def main() -> int:
     return 1 if failures else 0
 
 
+# -- presence gate on inexact matches ---------------------------------------
+#
+# Every tier below the exact one infers from partial evidence, and its failure
+# is silent: the label resolves, nothing surfaces it for review, and the lines
+# render in the wrong voice.
+#
+# Found live. "GUARD" -- Jax working the door in Book 1 1 -- matched Adrian
+# West through his alias "the guard captain", because `guard` is a whole token
+# of it. Adrian West does not appear until Book 1 3. Four lines were set to
+# render in his voice with nothing reporting it.
+
+GATE_CAST = [
+    {"name": "Adrian West", "aliases": ["the guard captain", "West"],
+     "chapters_present": ["Book 1 3", "Book 1 4"]},
+    {"name": "Jax Sanguis", "aliases": ["Jack"], "chapters_present": ["Book 1 1", "Book 1 3"]},
+]
+
+
+def test_inexact_match_into_a_chapter_the_character_is_absent_from_is_refused():
+    idx = sm.build_alias_index(GATE_CAST)
+    pres = sm.build_presence(GATE_CAST)
+    assert sm.match_speaker("GUARD", idx) == "Adrian West"          # ungated, the bug
+    assert sm.match_speaker("GUARD", idx, "Book 1 1", pres) is None  # gated
+
+
+def test_the_same_inexact_match_is_kept_where_the_character_does_appear():
+    """The gate must not cost a correct match."""
+    idx = sm.build_alias_index(GATE_CAST)
+    pres = sm.build_presence(GATE_CAST)
+    assert sm.match_speaker("GUARD", idx, "Book 1 3", pres) == "Adrian West"
+
+
+def test_an_exact_match_is_never_gated():
+    """An exact name or alias stands on its own, and chapters_present may be
+    incomplete -- gating it would drop correct matches on missing data."""
+    idx = sm.build_alias_index(GATE_CAST)
+    pres = sm.build_presence(GATE_CAST)
+    assert sm.match_speaker("Adrian West", idx, "Book 1 99", pres) == "Adrian West"
+    assert sm.match_speaker("WEST", idx, "Book 1 99", pres) == "Adrian West"
+
+
+def test_a_character_with_no_recorded_chapters_is_not_gated():
+    """Missing data is not evidence of absence."""
+    cast = [{"name": "Ghost", "aliases": ["the ghostly figure"], "chapters_present": []}]
+    idx = sm.build_alias_index(cast)
+    pres = sm.build_presence(cast)
+    assert sm.match_speaker("GHOSTLY FIGURE", idx, "Book 1 1", pres) == "Ghost"
+
+
+def test_omitting_the_unit_keeps_the_old_behaviour():
+    """Callers that cannot say which unit they are in must be unaffected."""
+    idx = sm.build_alias_index(GATE_CAST)
+    pres = sm.build_presence(GATE_CAST)
+    assert sm.match_speaker("GUARD", idx, None, pres) == "Adrian West"
+    assert sm.match_speaker("GUARD", idx, "Book 1 1", None) == "Adrian West"
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

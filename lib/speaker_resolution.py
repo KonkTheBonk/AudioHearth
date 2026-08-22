@@ -78,6 +78,7 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
                             "text", "marked"}]}]}], commonest label first.
     """
     index = speaker_matching.build_alias_index(characters)
+    presence = speaker_matching.build_presence(characters)
     found = {}
     script_dir = vault_path / book_name / "script"
     for path in sorted(script_dir.glob("Chapter *.json")):
@@ -91,7 +92,7 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
         hits = {}
         for i, line in enumerate(lines):
             speaker = (line.get("speaker") or "").strip()
-            if not speaker or speaker_matching.match_speaker(speaker, index):
+            if not speaker or speaker_matching.match_speaker(speaker, index, label, presence):
                 continue
             # Same exclusions the other script readers apply. NARRATOR is
             # normally in the cast (ensure_narrator pins it), so this rarely

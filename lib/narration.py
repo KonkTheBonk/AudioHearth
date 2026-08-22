@@ -33,7 +33,8 @@ import seed_vc
 import text_chunking
 import tts
 import voice_paths
-from speaker_matching import FIRST_PERSON_ALIASES, build_alias_index, match_speaker
+from speaker_matching import (FIRST_PERSON_ALIASES, build_alias_index, build_presence,
+                              match_speaker)
 
 TEMPERATURE_DEFAULT = 0.9 * 0.8
 
@@ -1100,6 +1101,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
     """
     char_by_name = {c["name"]: c for c in characters}
     index = build_alias_index(characters)
+    presence = build_presence(characters)
     raw_speakers = {line["speaker"] for line in lines}
     speaker_map = {}
     unmatched = {}
@@ -1116,7 +1118,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
             # silently dropped like every other genuinely-ambiguous alias.
             speaker_map[raw] = character_modeling.NARRATOR_NAME
             continue
-        canonical = match_speaker(raw, index)
+        canonical = match_speaker(raw, index, label, presence)
         if canonical is None:
             unmatched[raw] = sum(1 for line in lines if line["speaker"] == raw)
         else:
@@ -1352,7 +1354,8 @@ def rendered_clip_paths(vault_path: Path, book_name: str, label: str, units: lis
     return paths
 
 
-def unmatched_speakers(lines: list, characters: list, alias_index: dict = None) -> dict:
+def unmatched_speakers(lines: list, characters: list, alias_index: dict = None,
+                       unit: str = None) -> dict:
     """{raw speaker label: line count} for every label that resolves to no
     character -- the lines narration will SKIP.
 
@@ -1370,13 +1373,14 @@ def unmatched_speakers(lines: list, characters: list, alias_index: dict = None) 
     if alias_index is None:
         alias_index = build_alias_index(characters)
     counts = {}
+    presence = build_presence(characters)
     for line in lines:
         raw = line.get("speaker")
         if not raw or raw == character_modeling.NARRATOR_NAME.upper() or raw == "NARRATOR":
             continue
         if raw.lower().strip() in FIRST_PERSON_ALIASES:
             continue  # routed to the Narrator, not skipped
-        if match_speaker(raw, alias_index) is None:
+        if match_speaker(raw, alias_index, unit, presence) is None:
             counts[raw] = counts.get(raw, 0) + 1
     return counts
 
@@ -1410,7 +1414,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     # path it skips -- a finished chapter is exactly the case where a
     # silently-dropped speaker is most dangerous, because nothing else on
     # screen suggests anything is missing.
-    base["unmatched"] = unmatched_speakers(lines, characters, alias_index)
+    base["unmatched"] = unmatched_speakers(lines, characters, alias_index, label)
     base["stale_patch"] = _STALE_PATCHES.get((str(vault_path), book_name, label), [])
     state = accepted_state(vault_path, book_name, label, lines)
     base["accepted"] = state == ACCEPTED_YES

@@ -305,7 +305,17 @@ def build_alias_index(characters: list) -> dict:
     return AliasIndex(index, sources, ambiguous, set(name_owners) & set(index))
 
 
-def match_speaker(speaker: str, index: dict) -> str:
+def build_presence(characters: list) -> dict:
+    """{character name: set of unit labels they were extracted in}.
+
+    Phase A records where it found each character, so this is evidence a match
+    can be checked against -- see match_speaker's `presence` argument.
+    """
+    return {c.get("name"): set(c.get("chapters_present") or [])
+            for c in characters if c.get("name")}
+
+
+def match_speaker(speaker: str, index: dict, unit: str = None, presence: dict = None) -> str:
     """Resolve a raw script speaker label to a canonical character name,
     tolerating the kind of spacing/typo drift scene-chunking produces
     (see module docstring). None if nothing matches closely enough.
@@ -338,6 +348,29 @@ def match_speaker(speaker: str, index: dict) -> str:
     if norm in index:
         return index[norm]
 
+    def plausible(name):
+        """Reject an INEXACT match into a chapter the character never appears in.
+
+        Exact matches above skip this: an exact name or alias is trustworthy on
+        its own, and chapters_present can be incomplete.
+
+        Every tier below infers from partial evidence, and the failure it
+        produces is silent -- the label resolves, so nothing surfaces it for
+        review, and the lines simply render in the wrong voice. Found live:
+        "GUARD" (Jax working the door in Book 1 1) matched Adrian West through
+        his alias "the guard captain", because `guard` is a whole token of it.
+        Adrian West does not appear until Book 1 3. Four lines were set to
+        render in his voice with nothing reporting it.
+
+        Missing data is not evidence: a character with no chapters_present at
+        all, or a call that does not say which unit it is in, is allowed
+        through unchanged.
+        """
+        if unit is None or not presence:
+            return True
+        seen = presence.get(name)
+        return not seen or unit in seen
+
     tokens = getattr(index, "tokens", None)
     if tokens:
         speaker_tokens = _tokens(speaker)
@@ -356,7 +389,8 @@ def match_speaker(speaker: str, index: dict) -> str:
         # character -- so the collision is in the alias data, while the name
         # match is sound. Vetoing on the collision lost all 35 lines.
         if {n for _, _, n in named} and len({n for _, _, n in named}) == 1:
-            return max(named)[2]
+            winner = max(named)[2]
+            return winner if plausible(winner) else None
         if named:
             return None
 
@@ -377,13 +411,17 @@ def match_speaker(speaker: str, index: dict) -> str:
         if len({n for _, _, n in aliased}) > 1:
             return None
         if aliased:
-            return max(aliased)[2]
+            winner = max(aliased)[2]
+            return winner if plausible(winner) else None
 
     if len(norm) < FUZZY_MIN_LENGTH:
         return None
     long_keys = [k for k in index.keys() if len(k) >= FUZZY_MIN_LENGTH]
     close = get_close_matches(norm, long_keys, n=1, cutoff=FUZZY_MATCH_CUTOFF)
-    return index[close[0]] if close else None
+    if not close:
+        return None
+    winner = index[close[0]]
+    return winner if plausible(winner) else None
 
 
 def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, labels: set = None) -> dict:
@@ -419,6 +457,7 @@ def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, lab
              "unmatched": {raw_speaker: line_count}}.
     """
     index = build_alias_index(characters)
+    presence = build_presence(characters)
     counts, chars, chapters, unmatched = {}, {}, {}, {}
     script_dir = vault_path / book_name / "script"
     for script_path in sorted(script_dir.glob("Chapter *.json")):
@@ -433,7 +472,7 @@ def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, lab
             raw = line.get("speaker")
             if not raw or raw == "NARRATOR":
                 continue
-            canonical = match_speaker(raw, index)
+            canonical = match_speaker(raw, index, label, presence)
             if canonical is None:
                 unmatched[raw] = unmatched.get(raw, 0) + 1
             else:
@@ -472,6 +511,7 @@ def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characte
     Returns {raw_speaker: {"lines": [str, ...], "chapters": [str, ...], "line_count": int}}.
     """
     index = build_alias_index(characters)
+    presence = build_presence(characters)
     orphans = {}
     script_dir = vault_path / book_name / "script"
     for script_path in sorted(script_dir.glob("Chapter *.json")):
@@ -486,7 +526,7 @@ def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characte
             raw = line.get("speaker")
             if not raw or raw == "NARRATOR" or raw.lower().strip() in GENERIC_ALIASES:
                 continue
-            if match_speaker(raw, index) is not None:
+            if match_speaker(raw, index, label, presence) is not None:
                 continue
             entry = orphans.setdefault(raw, {"lines": [], "chapters": [], "line_count": 0})
             entry["line_count"] += 1
