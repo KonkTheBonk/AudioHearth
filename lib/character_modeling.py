@@ -15,6 +15,7 @@ import llm
 import paragraphs
 import resource_monitor
 import speaker_matching
+import validation
 import voice_paths
 from speaker_matching import GENERIC_ALIASES
 
@@ -1506,6 +1507,16 @@ def run_phase_b(
             "message": f"Phase B1: clustering {len(notes)} character note(s) (single LLM call, no incremental progress)...",
         })
         clusters = cluster_aliases(notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
+        # A structurally valid clustering can still be a failed one. B1 once
+        # returned 501 clusters for 501 notes -- a correct partition that
+        # merged nothing, producing a cast of 539 entries for 116 people.
+        # Treat that as a failure so the fallback (exact-name grouping) runs
+        # and is reported, rather than being cached and reused. See #17, #16.
+        if clusters:
+            problems = validation.cluster_partition(clusters, notes)
+            if problems:
+                progress_callback({"message": f"Phase B1: rejecting the clustering -- {problems[0]}"})
+                clusters = []
         if not clusters:
             # Was a silent `or default_clusters(notes)`. B1 failing every
             # retry is invisible otherwise: the run continues, B2 finishes

@@ -12,6 +12,7 @@ import llm
 import pacing
 import resource_monitor
 import speaker_matching
+import validation
 
 
 def _print_event(event: dict) -> None:
@@ -252,8 +253,34 @@ def run_chunk(
     chat_kwargs = {"reasoning_effort": reasoning_effort, "system": _RUN_CHUNK_SYSTEM_PROMPT, "progress_callback": progress_callback}
     if model:
         chat_kwargs["model"] = model
+    # Validate before accepting. A response can parse perfectly and still have
+    # dropped a speech -- measured on a real run, 13 of 58 units were missing
+    # runs of 10 to 29 consecutive prose words, entire lines of dialogue gone
+    # from the finished script. Nothing downstream can detect that; the audio
+    # simply lacks them. See issue #17.
+    #
+    # `best` keeps the most recent structurally-valid payload so a chunk whose
+    # coverage never satisfies the check still yields its lines rather than
+    # being lost entirely. Returning nothing would trade a partial line for
+    # the whole passage, which is the worse failure.
+    best = {}
+
+    def _parse(response):
+        payload = llm.parse_json_array(response)
+        if payload is None:
+            return None
+        problems = validation.chunk_lines(payload, chunk_text)
+        if not problems:
+            return payload
+        best.setdefault("payload", payload)
+        message = f"chunk: rejected a response -- {problems[0]}"
+        print(f"  {message}")
+        if progress_callback:
+            progress_callback({"message": message, "validation_failure": True})
+        return None
+
     result = llm.chat_with_retry(
-        prompt, CHUNK_MAX_TOKENS, CHUNK_RETRIES_BEFORE_SPLIT, "chunk", llm.parse_json_array, **chat_kwargs
+        prompt, CHUNK_MAX_TOKENS, CHUNK_RETRIES_BEFORE_SPLIT, "chunk", _parse, **chat_kwargs
     )
     if result is not None:
         return result
@@ -262,11 +289,17 @@ def run_chunk(
     # independently, so a single dense chunk doesn't lose the whole passage.
     paragraphs = _split_paragraphs(chunk_text)
     if len(paragraphs) < 2:
-        message = f"chunk: giving up, cannot split a single-paragraph chunk further ({len(chunk_text)} chars)"
+        # Nothing left to split. Prefer a payload that failed validation over
+        # no payload at all: a chunk with a gap still narrates most of the
+        # passage, whereas [] silently removes all of it.
+        salvage = best.get("payload")
+        message = (f"chunk: cannot split further ({len(chunk_text)} chars) -- "
+                   + (f"keeping the best of {len(salvage)} line(s) despite failing validation"
+                      if salvage else "no usable response, this passage will be MISSING"))
         print(f"  {message}")
         if progress_callback:
-            progress_callback({"message": message})
-        return []
+            progress_callback({"message": message, "chunk_lost": not salvage})
+        return salvage or []
     mid = len(paragraphs) // 2
     message = f"chunk: splitting in half after repeated failure ({len(paragraphs)} paragraphs)"
     print(f"  {message}")
