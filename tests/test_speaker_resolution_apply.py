@@ -113,6 +113,64 @@ def test_empty_mapping_is_a_no_op():
     assert read(v) == before and changed["lines"] == 0
 
 
+def test_batches_run_in_parallel_and_all_answers_survive():
+    """Batches are independent -- disjoint labels, same cast, no rolling
+    context -- so they run concurrently. What matters is that concurrency
+    loses nothing: every batch's answers must reach the merged result.
+    """
+    import threading
+    v = book()
+    # 30 labels -> 3 batches at BATCH_SIZE 12
+    many = [{"speaker": f"LABEL {i}", "count": 1, "units": ["Book 1 1"],
+             "samples": [{"unit": "Book 1 1", "before": [], "line": "x", "after": []}]}
+            for i in range(30)]
+    seen, lock = [], threading.Lock()
+
+    def fake(*a, **k):
+        # a[0] is the prompt; answer for whichever labels it mentions
+        prompt = a[0]
+        out = []
+        for e in many:
+            if e["speaker"] in prompt:
+                out.append({"label": e["speaker"], "name": "Oracle", "why": "test"})
+        with lock:
+            seen.append(len(out))
+        return out
+
+    original = speaker_resolution.llm.chat_with_retry
+    speaker_resolution.llm.chat_with_retry = fake
+    orig_collect = speaker_resolution.collect_unresolved
+    speaker_resolution.collect_unresolved = lambda *a, **k: many
+    try:
+        out = speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=True,
+                                          progress_callback=lambda e: None, workers=3)
+    finally:
+        speaker_resolution.llm.chat_with_retry = original
+        speaker_resolution.collect_unresolved = orig_collect
+
+    assert len(seen) == 3, f"expected 3 batches, saw {len(seen)}"
+    assert len(out["resolved"]) == 30, f"lost answers: {len(out['resolved'])}/30"
+    assert out["unresolved"] == [], out["unresolved"]
+
+
+def test_worker_count_never_exceeds_the_batch_count():
+    """One batch must not spin up five threads."""
+    v = book()
+    one = [{"speaker": "SOLO", "count": 1, "units": ["Book 1 1"],
+            "samples": [{"unit": "Book 1 1", "before": [], "line": "x", "after": []}]}]
+    original = speaker_resolution.llm.chat_with_retry
+    orig_collect = speaker_resolution.collect_unresolved
+    speaker_resolution.llm.chat_with_retry = lambda *a, **k: []
+    speaker_resolution.collect_unresolved = lambda *a, **k: one
+    try:
+        out = speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=True,
+                                          progress_callback=lambda e: None, workers=5)
+    finally:
+        speaker_resolution.llm.chat_with_retry = original
+        speaker_resolution.collect_unresolved = orig_collect
+    assert out["unresolved"] == ["SOLO"], out
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

@@ -28,6 +28,8 @@ words in the other's voice, which is worse than leaving the label alone and
 is much harder to notice afterwards.
 """
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import fileio
@@ -250,7 +252,7 @@ def resolve_batch(entries: list, characters: list, model: str = None,
 
 def run_pass(vault_path: Path, book_name: str, characters: list, model: str = None,
              reasoning_effort: str = "low", progress_callback=None, cancel_event=None,
-             dry_run: bool = False, labels=None) -> dict:
+             dry_run: bool = False, labels=None, workers: int = None) -> dict:
     """Resolve what the first chunking pass could not, then rewrite the scripts.
 
     `dry_run` returns the proposed mapping without touching anything, which is
@@ -270,17 +272,42 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
            f"asking in batches of {BATCH_SIZE} with the full cast and "
            f"+/-{CONTEXT_LINES} lines of context...", current=0, total=len(entries))
 
+    # Batches run in parallel. Unlike scene chunking -- where chunks within a
+    # unit are strictly sequential because each one's rolling tail is the
+    # previous one's output -- these are independent: disjoint label sets, the
+    # same cast block, no shared state and no ordering. Running them one at a
+    # time simply left the other slots idle, visible as an uncontended ~122
+    # tok/s on a 5-slot preset where contended work runs at ~57-71.
+    batches = [entries[i:i + BATCH_SIZE] for i in range(0, len(entries), BATCH_SIZE)]
+    n_workers = max(1, min(workers or 1, len(batches)))
+    if n_workers > 1:
+        report(f"Running {len(batches)} batch(es) across {n_workers} worker(s).")
+
     resolved = {}
-    for start in range(0, len(entries), BATCH_SIZE):
+    lock = threading.Lock()
+    considered = 0
+
+    def run_one(batch):
         if cancel_event is not None and cancel_event.is_set():
-            report("Cancelled -- stopping before the next batch.")
-            break
-        batch = entries[start:start + BATCH_SIZE]
-        resolved.update(resolve_batch(batch, characters, model=model,
-                                      reasoning_effort=reasoning_effort,
-                                      progress_callback=progress_callback))
-        report(f"{min(start + BATCH_SIZE, len(entries))}/{len(entries)} label(s) considered",
-               current=min(start + BATCH_SIZE, len(entries)), total=len(entries))
+            return {}
+        return resolve_batch(batch, characters, model=model,
+                             reasoning_effort=reasoning_effort,
+                             progress_callback=progress_callback)
+
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        futures = {pool.submit(run_one, b): b for b in batches}
+        for future in as_completed(futures):
+            batch = futures[future]
+            try:
+                answers = future.result()
+            except Exception as e:
+                report(f"A batch of {len(batch)} label(s) failed: {type(e).__name__}: {e}")
+                answers = {}
+            with lock:
+                resolved.update(answers)
+                considered += len(batch)
+                done = considered
+            report(f"{done}/{len(entries)} label(s) considered", current=done, total=len(entries))
 
     still = [e["speaker"] for e in entries if e["speaker"] not in resolved]
     recovered = sum(e["count"] for e in entries if e["speaker"] in resolved)

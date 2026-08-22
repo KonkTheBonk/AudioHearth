@@ -3521,18 +3521,25 @@ def resolve_speakers(reasoning_effort: str = "low", model: str | None = None, dr
     if not live:
         raise HTTPException(400, "Nothing is chunked yet -- this pass reads finished scripts.")
 
-    if model and not any(p["id"] == model for p in llm.list_presets()):
-        raise HTTPException(400, f"Unknown model preset {model!r}.")
+    # Sized from the chosen preset, same as extract / enrich / chunk. Batches
+    # here are independent, so this is straightforward parallelism -- without
+    # it the pass ran one batch at a time and left the other slots idle.
+    workers = None
+    if model:
+        match = next((p for p in llm.list_presets() if p["id"] == model), None)
+        if match is None:
+            raise HTTPException(400, f"Unknown model preset {model!r}.")
+        workers = match["parallel"]
 
     def run(progress_callback, cancel_event):
         progress_callback({"message": f"Speaker resolution over {len(live)} chunked unit(s), "
                                       f"thinking={reasoning_effort!r}"
-                                      + (f", preset {model!r}" if model else "")
+                                      + (f", preset {model!r} ({workers} worker(s))" if model else "")
                                       + (" -- DRY RUN, nothing will be written." if dry_run else ".")})
         return speaker_resolution.run_pass(
             vault, name, characters, model=model, reasoning_effort=reasoning_effort,
             progress_callback=progress_callback, cancel_event=cancel_event,
-            dry_run=dry_run, labels=live,
+            dry_run=dry_run, labels=live, workers=workers,
         )
 
     job_id = _start_job(run, name, kind="resolve_speakers")
