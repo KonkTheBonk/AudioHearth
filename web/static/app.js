@@ -904,6 +904,7 @@ async function checkResumable(bookName) {
   const doneB = (status.phase_b?.characters || []).filter(c => c.status === "done").length;
   const totalB = (status.phase_b?.characters || []).length;
   renderChunkStatus(status);
+  renderCastIssues(status.cast_issues);
   loadEnhancements();     // fire-and-forget: the panel is independent of the resume banner
   loadEnhanceModels();
   const hasProgress = doneA > 0 || totalB > 0 || (status.characters_enriched || 0) > 0;
@@ -916,6 +917,27 @@ async function checkResumable(bookName) {
     `Phase B: ${doneB}/${totalB || "?"} character(s) consolidated. ` +
     `${status.characters_enriched || 0} enriched.`;
   banner.style.display = "block";
+}
+
+// characters.json and Characters/*.md are written from the same profile, so a
+// divergence is stale state rather than a model failure -- and it is silent by
+// nature: an orphan note sits inert until B2's skip_existing resurrects it by
+// name, generations later. Shown above the cast rather than logged, because it
+// stays true until someone acts on it and the console scrolls away.
+function renderCastIssues(issues) {
+  const box = document.getElementById("cast-issues");
+  if (!box) return;
+  if (!issues || !issues.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML =
+    `<strong>The cast and its notes disagree in ${issues.length} way(s).</strong> ` +
+    `This is leftover state from an earlier run, not something the model got wrong. ` +
+    `<ul style="margin:6px 0 0 18px">` +
+    issues.map(i => `<li>${escapeHtml(i)}</li>`).join("") +
+    `</ul>`;
 }
 
 // Scene chunking has no equivalent of the resume banner's on-load summary --
