@@ -246,65 +246,6 @@
         </div>
         <div id="character-list-supporting" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
 
-        <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
-          <div class="card-kicker ab-section-title">Cast tiering</div>
-          <div class="card-body">Classify each character as main cast (own individually-generated voice) or supporting cast (a shared generic archetype voice instead), based on real speaking counts tallied from scene-chunked script output.
-            Tiering is on <em>spoken characters and chapter spread</em>, not line count &mdash; a line count can't tell a recurring character from the NPC who haggles for two pages and is never heard again.
-            Measured on this book, Hephaestus and The Paladin have the same 38 lines, but Hephaestus speaks 7,639 characters across 9 chapters where The Paladin speaks 3,792 in a single one.</div>
-
-          <div class="card-body" style="margin-top:var(--space-4);font-weight:600">Stay main cast only if both are true &mdash; failing either one demotes:</div>
-          <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-2)">
-            <input class="input" id="cast-tier-min-chars" type="number" min="0" step="100" style="width:100px;padding:6px 8px" value="3000">
-            <span>spoken characters &mdash; below this a character is demoted automatically, however many chapters it appears in</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-2)">
-            <input class="input" id="cast-tier-min-chapters" type="number" min="0" step="1" style="width:100px;padding:6px 8px" value="2">
-            <span>chapters &mdash; must appear in at least this many, however much it says there</span>
-          </div>
-
-          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
-            <button class="btn btn-secondary" id="tally-lines-btn">Compute cast</button>
-            <button class="btn btn-primary" id="apply-cast-tier-btn" disabled title="Compute cast first">Apply split</button>
-            <button class="btn ab-btn-danger" id="discard-voices-btn">🗑 Discard individual voices for supporting cast</button>
-          </div>
-          <div id="cast-tier-summary" class="ab-summary" style="display:none"></div>
-
-          <div style="margin-top:var(--space-5)">
-            <div class="ab-collapse-header" id="identity-header" style="cursor:pointer">
-              <span style="font-weight:700">Characters without a clear identity</span>
-              <span class="ab-collapse-rule"></span>
-              <span id="identity-count" class="tag tag-neutral">--</span>
-            </div>
-            <div class="ab-collapse-body collapsed" id="identity-body">
-              <div style="font-size:13px;color:var(--color-neutral-700);margin:6px 0 10px">
-                Speakers the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice.
-                Read a sample, then attach the label to a real character or pick a better archetype. Auto-assign handles whatever you leave.
-              </div>
-              <div id="identity-list"></div>
-              <button class="btn btn-secondary" id="identity-refresh-btn" style="margin-top:10px">Refresh list</button>
-
-              <div style="margin-top:var(--space-5);border-top:1px solid var(--color-divider);padding-top:var(--space-4)">
-                <div class="card-kicker">Second pass &mdash; ask the model who these are</div>
-                <div style="font-size:13px;color:var(--color-neutral-700);margin:6px 0 10px">
-                  The first chunking pass sees a narrow window: one chunk, three lines of rolling tail, and the chapter's cast.
-                  This pass re-asks about only the labels that failed, giving the model the whole cast with descriptors and
-                  &plusmn;10 script lines <em>on both sides</em> &mdash; prose names a speaker after they speak at least as often as before.
-                  It asks once per label, not once per line.
-                </div>
-                <div id="resolve-summary" style="font-size:13px;margin-bottom:10px">&mdash;</div>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                  <button class="btn btn-primary" id="resolve-propose-btn">Propose identities (dry run)</button>
-                  <select class="input" id="resolve-model" style="max-width:420px;padding:6px 8px"></select>
-                  <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Thinking costs roughly 10x the tokens. These are the cases the cheap pass already failed, so it is the right place to spend it.">
-                    <button class="ab-toggle on" id="toggle-thinking-resolve"><span class="ab-toggle-knob"></span></button>
-                    thinking
-                  </label>
-                </div>
-                <div id="resolve-proposal" style="margin-top:12px"></div>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
 
       <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
@@ -365,6 +306,67 @@
           <span style="font-weight:700;color:var(--color-accent-700)">▾</span>
         </div>
         <div id="chunk-list" class="ab-collapse-body collapsed" style="gap:6px;margin-top:var(--space-2)"></div>
+      </div>
+
+      <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+        <div class="card-kicker ab-section-title">Cast tiering</div>
+        <div class="card-body">Classify each character as main cast (own individually-generated voice) or supporting cast (a shared generic archetype voice instead), based on real speaking counts tallied from scene-chunked script output.
+          Tiering is on <em>spoken characters and chapter spread</em>, not line count &mdash; a line count can't tell a recurring character from the NPC who haggles for two pages and is never heard again.
+          Measured on this book, Hephaestus and The Paladin have the same 38 lines, but Hephaestus speaks 7,639 characters across 9 chapters where The Paladin speaks 3,792 in a single one.</div>
+
+        <div class="card-body" style="margin-top:var(--space-4);font-weight:600">Stay main cast only if both are true &mdash; failing either one demotes:</div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-2)">
+          <input class="input" id="cast-tier-min-chars" type="number" min="0" step="100" style="width:100px;padding:6px 8px" value="3000">
+          <span>spoken characters &mdash; below this a character is demoted automatically, however many chapters it appears in</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-2)">
+          <input class="input" id="cast-tier-min-chapters" type="number" min="0" step="1" style="width:100px;padding:6px 8px" value="2">
+          <span>chapters &mdash; must appear in at least this many, however much it says there</span>
+        </div>
+
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
+          <div id="cast-tier-blocked" class="ab-stale-banner" style="flex-basis:100%;margin:0 0 8px" hidden></div>
+          <button class="btn btn-secondary" id="tally-lines-btn">Compute cast</button>
+          <button class="btn btn-primary" id="apply-cast-tier-btn" disabled title="Compute cast first">Apply split</button>
+          <button class="btn ab-btn-danger" id="discard-voices-btn">🗑 Discard individual voices for supporting cast</button>
+        </div>
+        <div id="cast-tier-summary" class="ab-summary" style="display:none"></div>
+
+        <div style="margin-top:var(--space-5)">
+          <div class="ab-collapse-header" id="identity-header" style="cursor:pointer">
+            <span style="font-weight:700">Characters without a clear identity</span>
+            <span class="ab-collapse-rule"></span>
+            <span id="identity-count" class="tag tag-neutral">--</span>
+          </div>
+          <div class="ab-collapse-body collapsed" id="identity-body">
+            <div style="font-size:13px;color:var(--color-neutral-700);margin:6px 0 10px">
+              Speakers the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice.
+              Read a sample, then attach the label to a real character or pick a better archetype. Auto-assign handles whatever you leave.
+            </div>
+            <div id="identity-list"></div>
+            <button class="btn btn-secondary" id="identity-refresh-btn" style="margin-top:10px">Refresh list</button>
+
+            <div style="margin-top:var(--space-5);border-top:1px solid var(--color-divider);padding-top:var(--space-4)">
+              <div class="card-kicker">Second pass &mdash; ask the model who these are</div>
+              <div style="font-size:13px;color:var(--color-neutral-700);margin:6px 0 10px">
+                The first chunking pass sees a narrow window: one chunk, three lines of rolling tail, and the chapter's cast.
+                This pass re-asks about only the labels that failed, giving the model the whole cast with descriptors and
+                &plusmn;10 script lines <em>on both sides</em> &mdash; prose names a speaker after they speak at least as often as before.
+                It asks once per label, not once per line.
+              </div>
+              <div id="resolve-summary" style="font-size:13px;margin-bottom:10px">&mdash;</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-primary" id="resolve-propose-btn">Propose identities (dry run)</button>
+                <select class="input" id="resolve-model" style="max-width:420px;padding:6px 8px"></select>
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Thinking costs roughly 10x the tokens. These are the cases the cheap pass already failed, so it is the right place to spend it.">
+                  <button class="ab-toggle on" id="toggle-thinking-resolve"><span class="ab-toggle-knob"></span></button>
+                  thinking
+                </label>
+              </div>
+              <div id="resolve-proposal" style="margin-top:12px"></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="ab-help" id="help-2">

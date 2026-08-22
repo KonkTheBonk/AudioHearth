@@ -1102,6 +1102,11 @@ function renderChunkStatus(status) {
   const doneUnits = phase4.filter(u => u.status === "done");
   const total = phase4.length;
   resetBtn.disabled = doneUnits.length === 0;
+  // Cached because two panels below this one -- cast tiering and the identity
+  // list -- read scripts that only exist once chunking has produced them, and
+  // both previously presented themselves as usable before that was true.
+  state.chunkProgress = { done: doneUnits.length, total };
+  applyChunkDependencyGates();
 
   if (total === 0) {
     el.textContent = "";
@@ -1923,7 +1928,7 @@ function updateNarrationCard(label, { status, done_chunks, total_chunks }) {
   if (cached) Object.assign(cached, { status, done_chunks, total_chunks });
 }
 
-function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, onDone, onEvent }) {
+function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actionBtn, onDone, onEvent }) {
   if (progressWrapEl) progressWrapEl.style.display = "block";
   let etaEl = null;
   if (progressWrapEl) {
@@ -1936,13 +1941,55 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, onDon
     etaEl.textContent = "";
   }
   if (cancelBtn) {
+    // Cancel takes the primary button's PLACE for the duration of the job,
+    // rather than appearing beside the settings where it used to live.
+    //
+    // Found live: with a cook running, the operator reached for Force-stop LLM
+    // and Emergency stop, then considered pkill, and reported not knowing a
+    // Cancel existed. It did -- revealed in place, and its place was the middle
+    // of the config row between the model dropdown and the thinking toggle.
+    // The two destructive controls sit in the top bar behind clear glyphs, so
+    // the only safe way to stop a stage was also the only hidden one.
+    //
+    // Moved by code rather than by markup so every stage in JOB_UI gets it at
+    // once; they all already declare both buttons.
+    if (actionBtn) {
+      actionBtn.insertAdjacentElement("afterend", cancelBtn);
+      // Take over the primary's footprint too. The action buttons are sized
+      // per stage (the cook button is 12px/28px at 16px type); a default-sized
+      // secondary dropped into that slot reads as a minor control, which is
+      // the impression this issue is about correcting.
+      cancelBtn.style.padding = actionBtn.style.padding;
+      cancelBtn.style.fontSize = actionBtn.style.fontSize;
+      actionBtn.dataset.prevDisplay = actionBtn.style.display || "";
+      actionBtn.style.display = "none";
+    }
     cancelBtn.style.display = "inline-flex";
     cancelBtn.onclick = () => {
-      if (confirm("Cancel this job? It stops at the next checkpoint, not instantly.")) {
+      // Says explicitly that finished work survives. Not knowing that is the
+      // main reason to reach for something more drastic than this button.
+      if (confirm("Cancel this job?\n\nIt stops at the next checkpoint, not instantly -- " +
+                  "with N workers, up to N units in flight finish first.\n\n" +
+                  "Everything already finished is saved and will be skipped when you resume. " +
+                  "Nothing completed is lost.")) {
         api(`/api/jobs/${jobId}/cancel`, { method: "POST" });
-        consoleLog("Cancel requested -- stopping at the next checkpoint...");
+        consoleLog("Cancel requested -- stopping at the next checkpoint. Finished units are saved.");
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "Cancelling...";
       }
     };
+  }
+
+  // Both exit paths below call this: the job may end by finishing, failing, or
+  // by the cancel that was just requested, and the button must come back in
+  // every one of them.
+  function restoreActionButton() {
+    if (cancelBtn) {
+      cancelBtn.style.display = "none";
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = "Cancel";
+    }
+    if (actionBtn) actionBtn.style.display = actionBtn.dataset.prevDisplay || "";
   }
   const summaries = [];
   const startedAt = Date.now();
@@ -2017,7 +2064,7 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, onDon
     source.close();
     exitIndeterminate();
     if (progressEl) progressEl.classList.remove("ab-progress--indeterminate");
-    if (cancelBtn) cancelBtn.style.display = "none";
+    restoreActionButton();
     if (etaEl) etaEl.textContent = "";
     if (summaryEl) renderSummary(summaryEl, payload, summaries);
     onDone(payload, summaries);
@@ -2025,7 +2072,7 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, onDon
   source.onerror = () => {
     source.close();
     exitIndeterminate();
-    if (cancelBtn) cancelBtn.style.display = "none";
+    restoreActionButton();
   };
 }
 
@@ -2200,12 +2247,15 @@ const JOB_UI = {
 function attachJob(kind, jobId) {
   const cfg = JOB_UI[kind];
   const btn = document.getElementById(cfg.button);
+  // Still disabled as well as hidden: a stage whose cancel is null (enhance)
+  // keeps its button visible, and it must not be clickable twice.
   btn.disabled = true;
   runJob(jobId, {
     progressWrapEl: document.getElementById(cfg.progressWrap),
     progressEl: document.getElementById(cfg.progress),
     summaryEl: document.getElementById(cfg.summary),
     cancelBtn: document.getElementById(cfg.cancel),
+    actionBtn: btn,
     onEvent: cfg.onEvent,
     onDone: async (payload, summaries) => {
       btn.disabled = false;
@@ -4196,15 +4246,53 @@ document.getElementById("identity-header").addEventListener("click", () => {
 // voice" only said it after you already suspected something. It costs one
 // ~130ms request, so it loads eagerly instead and turns into a warning tag
 // when there is actually something to see.
+// Cast tiering and the identity list both read the chunked scripts. Until those
+// exist, neither can do its job -- and the failure was silent in different ways:
+// tiering offered a Compute button that could only ever 409, and the identity
+// badge reported "all speakers resolve", which is true and meaningless when
+// there is nothing to read. A clear-looking result in a state where the check
+// cannot run is worse than no result, because it invites moving on.
+function applyChunkDependencyGates() {
+  const p = state.chunkProgress;
+  if (!p || !p.total) return;
+  const blocked = p.done < p.total;
+  const why = p.done === 0
+    ? `Needs scene chunking -- 0 of ${p.total} unit(s) are chunked, so there are no scripts to read yet.`
+    : `Needs scene chunking to finish -- ${p.done} of ${p.total} unit(s) done. Characters in the rest would count as having zero lines.`;
+  // "Apply split" has its own gate (it needs a computed tally first) and
+  // manages its own disabled state, so only Compute is forced here --
+  // clearing its disabled flag would let a split be applied on no data.
+  for (const id of ["tally-lines-btn"]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.disabled = blocked;
+    btn.title = blocked ? why : "";
+  }
+  const note = document.getElementById("cast-tier-blocked");
+  if (note) {
+    note.hidden = !blocked;
+    note.textContent = why;
+  }
+}
+
 async function refreshIdentityBadge() {
   const count = document.getElementById("identity-count");
   if (!count) return;
+  const p = state.chunkProgress;
+  if (p && p.total && p.done === 0) {
+    // Never "all speakers resolve" here: nothing resolved because nothing was
+    // read. Distinguishing the two is the whole point.
+    count.textContent = "needs scene chunking";
+    count.className = "tag tag-neutral";
+    return;
+  }
   try {
     const data = await api("/api/characters/unresolved-speakers");
     const n = data.unresolved.length;
+    const partial = p && p.total && p.done < p.total ? ` (${p.done}/${p.total} chunked)` : "";
     count.textContent = n
-      ? `\u26a0 ${n} unmatched / ${data.auto_assigned.length} auto-assigned`
-      : `all speakers resolve / ${data.auto_assigned.length} auto-assigned`;
+      ? `\u26a0 ${n} unmatched / ${data.auto_assigned.length} auto-assigned${partial}`
+      : `all speakers resolve / ${data.auto_assigned.length} auto-assigned${partial}`;
     count.className = n ? "tag tag-warn" : "tag tag-neutral";
   } catch (e) {
     count.textContent = "--";
