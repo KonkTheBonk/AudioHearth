@@ -1322,7 +1322,7 @@ def _clusters_checkpoint_path(vault_path: Path, book_name: str) -> Path:
     return vault_path / book_name / ".clusters.json"
 
 
-def _load_clusters_checkpoint(vault_path: Path, book_name: str, notes: list):
+def _load_clusters_checkpoint(vault_path: Path, book_name: str, notes: list, progress_callback=None):
     """Returns the checkpointed B1 clustering result if it's still valid
     (its stored notes_hash matches the current note set exactly) -- None
     otherwise, meaning B1 needs to run for real. A resumed Phase A unit
@@ -1337,6 +1337,27 @@ def _load_clusters_checkpoint(vault_path: Path, book_name: str, notes: list):
     except (json.JSONDecodeError, OSError):
         return None
     if data.get("notes_hash") != _hash_notes(notes):
+        return None
+
+    # A checkpoint is only worth reusing if it was actually clustered. One
+    # written by the fallback holds exact-name groups and nothing else -- it
+    # is a record of a failure, not a result, and reusing it means the
+    # failure outlives its own fix.
+    #
+    # A missing `source` predates this field. Treated as unsuitable rather
+    # than assumed good: recomputing costs one call, while being wrong costs
+    # a whole cast, and every checkpoint written before this change was
+    # produced during the period when B1 was silently failing.
+    source = data.get("source")
+    if source != CLUSTERS_FROM_LLM:
+        if progress_callback:
+            progress_callback({"message": (
+                f"Phase B1: discarding the cached clustering -- "
+                + ("it came from the fallback, not a real clustering pass."
+                   if source == CLUSTERS_FROM_FALLBACK
+                   else "it predates provenance tracking, so it cannot be trusted.")
+                + " Re-clustering."
+            )})
         return None
     return data.get("clusters")
 
@@ -1464,11 +1485,24 @@ def stabilize_canonical_names(clusters: list, notes: list, existing: list, progr
     return changed
 
 
-def _save_clusters_checkpoint(vault_path: Path, book_name: str, notes: list, clusters: list) -> None:
+# How a checkpoint's clusters were produced. The hash covers the INPUT, so
+# without this a checkpoint written by the fallback is indistinguishable from
+# one written by a successful clustering call -- and being input-valid, it is
+# reused on every later run, surviving restarts and the fix for whatever made
+# the call fail. Observed exactly that: B1's model name was stale, the
+# fallback wrote 501 singleton clusters, the name was fixed, and the next run
+# reused the poisoned checkpoint and spent hours consolidating it. See #16.
+CLUSTERS_FROM_LLM = "llm"
+CLUSTERS_FROM_FALLBACK = "fallback"
+
+
+def _save_clusters_checkpoint(vault_path: Path, book_name: str, notes: list, clusters: list,
+                              source: str = CLUSTERS_FROM_LLM) -> None:
     fileio.atomic_write_text(_clusters_checkpoint_path(vault_path, book_name), json.dumps({
         "notes_hash": _hash_notes(notes),
         "clusters": clusters,
         "computed_at": _now_iso(),
+        "source": source,
     }, indent=2))
 
 
@@ -1529,10 +1563,14 @@ def run_phase_b(
     existing_by_name = {c["name"]: c for c in existing_characters if c.get("name")}
     names_before = set(existing_by_name)
 
-    clusters = _load_clusters_checkpoint(vault_path, book_name, notes) if skip_existing else None
+    clusters = (_load_clusters_checkpoint(vault_path, book_name, notes, progress_callback)
+                if skip_existing else None)
     reused_clusters = clusters is not None
     if reused_clusters:
         progress_callback({"message": f"Phase B1: reusing checkpointed clustering -> {len(clusters)} canonical character(s)."})
+        # A checkpoint is only ever returned when it was LLM-sourced -- see
+        # _load_clusters_checkpoint, which discards anything else.
+        clusters_source = CLUSTERS_FROM_LLM
     else:
         # B1 is one monolithic LLM call over every note at once (needed so
         # the model sees all aliases together for clustering) -- unlike
@@ -1544,6 +1582,7 @@ def run_phase_b(
             "phase": "phase_b1_running",
             "message": f"Phase B1: clustering {len(notes)} character note(s) (single LLM call, no incremental progress)...",
         })
+        clusters_source = CLUSTERS_FROM_LLM
         clusters = cluster_aliases(notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
         # A structurally valid clustering can still be a failed one. B1 once
         # returned 501 clusters for 501 notes -- a correct partition that
@@ -1555,6 +1594,7 @@ def run_phase_b(
             if problems:
                 progress_callback({"message": f"Phase B1: rejecting the clustering -- {problems[0]}"})
                 clusters = []
+                clusters_source = CLUSTERS_FROM_FALLBACK
         if not clusters:
             # Was a silent `or default_clusters(notes)`. B1 failing every
             # retry is invisible otherwise: the run continues, B2 finishes
@@ -1562,6 +1602,7 @@ def run_phase_b(
             # only symptom is a cast several times too large -- which reads
             # as a bad book, not a failed call. Say so.
             clusters = default_clusters(notes)
+            clusters_source = CLUSTERS_FROM_FALLBACK
             progress_callback({
                 "message": f"Phase B1: clustering FAILED after {CLUSTER_MAX_RETRIES} attempt(s). "
                            f"Falling back to exact-name grouping only: {len(clusters)} cluster(s) "
@@ -1577,14 +1618,16 @@ def run_phase_b(
     rescued = repair_cluster_coverage(clusters, notes, progress_callback)
 
     if not reused_clusters:
-        _save_clusters_checkpoint(vault_path, book_name, notes, clusters)
+        _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
         progress_callback({
             "phase": "phase_b1_complete",
             "message": f"  -> {len(clusters)} canonical character(s)",
             "raw_notes": len(notes), "clusters": len(clusters),
         })
     elif rescued:
-        _save_clusters_checkpoint(vault_path, book_name, notes, clusters)
+        # A reused checkpoint is only ever reused when it was LLM-sourced,
+        # so re-saving after a repair preserves that.
+        _save_clusters_checkpoint(vault_path, book_name, notes, clusters, CLUSTERS_FROM_LLM)
 
     # Applied to REUSED clusters too, not just freshly-computed ones. Found
     # the hard way: a checkpoint written before this guard existed still
@@ -1595,7 +1638,7 @@ def run_phase_b(
     stabilized = stabilize_canonical_names(clusters, notes, existing_characters, progress_callback)
     if stabilized:
         progress_callback({"message": f"Phase B1: kept {stabilized} established canonical name(s) that clustering would have renamed."})
-        _save_clusters_checkpoint(vault_path, book_name, notes, clusters)
+        _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
 
     # BIG_CONTEXT_MODEL is configured with parallel=1 (one slot holding the
     # full 256k context, see llm.py) -- there's only ever one request in
