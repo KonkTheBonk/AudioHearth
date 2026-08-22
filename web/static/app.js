@@ -757,6 +757,29 @@ async function showEndpointsModal() {
 
 document.getElementById("advanced-endpoints-btn").addEventListener("click", showEndpointsModal);
 
+// A server that has been running since before a code change keeps executing
+// the old version, with nothing anywhere saying so. Persistent banner rather
+// than a console line: the console scrolls, and this stays true until someone
+// restarts. Logged once per distinct file set so a long session doesn't repeat
+// itself every three seconds.
+let _lastCodeStale = null;
+function renderCodeStale(stale) {
+  const bar = document.getElementById("code-stale-bar");
+  if (!bar) return;
+  if (!stale) {
+    bar.hidden = true;
+    _lastCodeStale = null;
+    return;
+  }
+  bar.hidden = false;
+  bar.textContent = stale.message;
+  const key = (stale.files || []).join("|");
+  if (key !== _lastCodeStale) {
+    _lastCodeStale = key;
+    consoleLog(`WARNING: ${stale.message}`);
+  }
+}
+
 async function pollStatus() {
   try {
     const s = await api("/api/status");
@@ -773,6 +796,7 @@ async function pollStatus() {
     document.getElementById("dot-tts").classList.toggle("on", !!s.tts_model);
     document.getElementById("status-jobs").textContent = `${s.active_jobs} job(s)`;
     document.getElementById("dot-jobs").classList.toggle("busy", s.active_jobs > 0);
+    renderCodeStale(s.code_stale);
   } catch (e) {
     // Backend unreachable (e.g. mid emergency-stop) -- just leave the panel stale, don't spam errors.
   }

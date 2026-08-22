@@ -31,6 +31,7 @@ import access
 import audio_qc
 import chapters
 import character_modeling
+import code_version
 import characters_store
 import config
 import emotion_conversion
@@ -59,6 +60,16 @@ import watermark
 import voice_generation
 import voice_samples
 from formater import DocumentConverter
+
+# Taken at import, before anything can have edited a source file. Python loads
+# a module once, so an edit that lands afterwards is invisible to this process
+# -- and to the user, who has no way to tell that the file they just watched
+# change is not the file executing. See lib/code_version.py; reported on
+# /api/status as `code_stale` rather than acted on, because auto-reloading
+# would kill the long-running jobs this exists to protect.
+_SOURCE_ROOTS = [Path(__file__).resolve().parent.parent / "lib",
+                 Path(__file__).resolve().parent]
+_SOURCE_SNAPSHOT = code_version.snapshot(_SOURCE_ROOTS)
 
 app = FastAPI(title="Audiobook Studio backend")
 
@@ -419,9 +430,25 @@ def _start_job(fn, book_name: str, kind: str) -> str:
     know which panel's progress bar/console to re-attach to.
     """
     try:
-        return jobs.start(fn, book_name=book_name, kind=kind)
+        job_id = jobs.start(fn, book_name=book_name, kind=kind)
     except jobs.BookBusyError as e:
         raise HTTPException(409, str(e))
+    # Stamp the job's own log if this process is behind the code on disk. The
+    # status banner is passive and only tells you about *now*; this log is what
+    # gets read afterwards to explain a run that came out strange, and "it ran
+    # the old code" is otherwise unrecoverable once the server is restarted.
+    # A warning, not a block: refusing to start would be worse than running,
+    # and the operator may have edited something irrelevant to this job.
+    try:
+        changed = code_version.changes_since(_SOURCE_SNAPSHOT, _SOURCE_ROOTS)
+        if changed:
+            job = jobs.get(job_id)
+            if job is not None:
+                job.push({"message": f"WARNING: {code_version.describe(changed, Path(__file__).resolve().parent.parent)} "
+                                     f"This job is running the version loaded at server start."})
+    except Exception:
+        pass
+    return job_id
 
 
 @app.get("/api/jobs/active")
@@ -1039,6 +1066,19 @@ def get_status():
     unreachable service degrades that one field, not the whole response.
     """
     result = {"vram": None, "llm_model": None, "tts_model": None, "seed_vc_available": None, "active_jobs": len(jobs.list_active())}
+    # Whether this process is still running the code that is on disk. Polled
+    # here rather than given its own endpoint so the UI cannot forget to ask:
+    # the failure it catches is silent by nature, and a warning nobody fetches
+    # is the same as no warning.
+    try:
+        _changed = code_version.changes_since(_SOURCE_SNAPSHOT, _SOURCE_ROOTS)
+        result["code_stale"] = {
+            "count": len(_changed),
+            "files": [c["path"] for c in _changed],
+            "message": code_version.describe(_changed, Path(__file__).resolve().parent.parent),
+        } if _changed else None
+    except Exception:
+        result["code_stale"] = None
     try:
         vram = resource_monitor.query_vram()
         result["vram"] = {k: round(v / (1024 * 1024)) for k, v in vram.items()}  # bytes -> MiB
