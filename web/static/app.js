@@ -4203,10 +4203,7 @@ async function loadIdentityList() {
     ...data.auto_assigned.map(a => ({ kind: "auto", label: a.name, sub: `auto-assigned ${a.archetype || "?"}`,
                                       samples: a.samples, suggestions: [] })),
   ];
-  count.textContent = data.unresolved.length
-    ? `\u26a0 ${data.unresolved.length} unmatched / ${data.auto_assigned.length} auto-assigned`
-    : `all speakers resolve / ${data.auto_assigned.length} auto-assigned`;
-  count.className = data.unresolved.length ? "tag tag-warn" : "tag tag-neutral";
+  setIdentityBadge(data);
   list.innerHTML = "";
   if (!rows.length) {
     list.innerHTML = '<div style="color:var(--color-neutral-700)">Nothing to review -- every speaker resolves to a character.</div>';
@@ -4324,7 +4321,11 @@ function applyChunkDependencyGates() {
   }
 }
 
-async function refreshIdentityBadge() {
+// One definition, because there were two: loadIdentityList wrote this badge
+// too, without the chunking qualifier, so expanding the panel replaced
+// "19 unmatched (5/28 chunked)" with the unqualified version -- the count
+// silently stopped saying it was provisional.
+function setIdentityBadge(data) {
   const count = document.getElementById("identity-count");
   if (!count) return;
   const p = state.chunkProgress;
@@ -4335,16 +4336,20 @@ async function refreshIdentityBadge() {
     count.className = "tag tag-neutral";
     return;
   }
+  const n = data.unresolved.length;
+  const partial = p && p.total && p.done < p.total ? ` (${p.done}/${p.total} chunked)` : "";
+  count.textContent = n
+    ? `\u26a0 ${n} unmatched / ${data.auto_assigned.length} auto-assigned${partial}`
+    : `all speakers resolve / ${data.auto_assigned.length} auto-assigned${partial}`;
+  count.className = n ? "tag tag-warn" : "tag tag-neutral";
+}
+
+async function refreshIdentityBadge() {
+  if (!document.getElementById("identity-count")) return;
   try {
-    const data = await api("/api/characters/unresolved-speakers");
-    const n = data.unresolved.length;
-    const partial = p && p.total && p.done < p.total ? ` (${p.done}/${p.total} chunked)` : "";
-    count.textContent = n
-      ? `\u26a0 ${n} unmatched / ${data.auto_assigned.length} auto-assigned${partial}`
-      : `all speakers resolve / ${data.auto_assigned.length} auto-assigned${partial}`;
-    count.className = n ? "tag tag-warn" : "tag tag-neutral";
+    setIdentityBadge(await api("/api/characters/unresolved-speakers"));
   } catch (e) {
-    count.textContent = "--";
+    document.getElementById("identity-count").textContent = "--";
   }
 }
 document.getElementById("identity-refresh-btn").addEventListener("click", loadIdentityList);
