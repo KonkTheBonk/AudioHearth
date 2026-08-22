@@ -1,4 +1,5 @@
 import hashlib
+from collections import Counter
 import json
 import shutil
 import time
@@ -10,6 +11,7 @@ import fileio
 import llm
 import pacing
 import resource_monitor
+import speaker_matching
 
 
 def _print_event(event: dict) -> None:
@@ -159,8 +161,28 @@ def _character_context(characters: list, chapter_label: str) -> str:
     cost of carrying the whole roster low, and it holds the ordering the
     prompt asks for -- match within the scene first, widen only on a miss.
     """
+    # An alias two or more characters claim is not an alias -- it is a
+    # descriptor for a kind of character, exactly like "sir" or "he". This
+    # book calls both Oracle and Seneschal "the wisp" and "the tiny form";
+    # neither owns those words. speaker_matching already refuses to MATCH on
+    # them, but they still sit in each character's alias list, and printing
+    # them here as "aka" would assert an identity the text does not support
+    # and invite the model to bind the descriptor to whoever is listed first.
+    # Dropped for the same reason GENERIC_ALIASES exists, just detected from
+    # the data rather than from a fixed stoplist.
+    shared = {a for a, n in Counter(
+        (al or "").strip().lower()
+        for c in characters for al in (c.get("aliases") or [])
+    ).items() if n > 1 and a}
+
+    def usable(c):
+        return [a for a in (c.get("aliases") or [])
+                if a != c.get("name")
+                and (a or "").strip().lower() not in shared
+                and (a or "").strip().lower() not in speaker_matching.GENERIC_ALIASES]
+
     def entry(c, full):
-        aliases = ", ".join(a for a in (c.get("aliases") or []) if a != c.get("name"))
+        aliases = ", ".join(usable(c))
         alias_part = f" (aka: {aliases})" if aliases else ""
         if not full:
             return f"- {c.get('name')}{alias_part}"
