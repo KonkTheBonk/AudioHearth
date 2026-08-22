@@ -181,10 +181,15 @@
       <div class="card-title">Text processing</div>
       <div class="card-body">Extract every character from the book, then cluster aliases and consolidate before scene chunking.</div>
 
+      <!-- One row per stage. Cook and enrichment each have their own model
+           preset and thinking toggle, and while they shared a single
+           flex-wrap container the two sets landed next to each other and read
+           as one control duplicated. Splitting them is sturdier than
+           relabelling, since the wrap point moves with the window width. -->
       <div style="margin-top:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
         <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="cook-btn">🍳 Cook the book</button>
         <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
-          model preset
+          cook &mdash; model preset
           <select class="input" id="cook-model" style="padding:6px 8px;min-width:280px"></select>
         </label>
         <button class="btn btn-secondary" id="cook-cancel-btn" style="display:none">Cancel</button>
@@ -193,18 +198,21 @@
           thinking
         </label>
         <button class="btn btn-secondary" id="advanced-prompts-btn" data-read-only-ok>Advanced -- LLM prompts</button>
-        <button class="btn btn-secondary" id="merge-btn" style="display:none">🔗 Merge selected</button>
-        <button class="btn ab-btn-danger" id="reset-btn" disabled title="Deletes all extracted/consolidated character data on disk for this book -- source text and chapters are kept">🗑 Reset &amp; clean up</button>
+      </div>
+
+      <div style="margin-top:var(--space-3);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
         <button class="btn btn-secondary" id="enrich-btn" disabled>✨ Enrich voice profiles</button>
-        <button class="btn btn-secondary" id="enrich-cancel-btn" style="display:none">Cancel</button>
         <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
-            model preset
-            <select class="input" id="enrich-model" style="padding:6px 8px;min-width:280px"></select>
-          </label>
+          enrichment &mdash; model preset
+          <select class="input" id="enrich-model" style="padding:6px 8px;min-width:280px"></select>
+        </label>
+        <button class="btn btn-secondary" id="enrich-cancel-btn" style="display:none">Cancel</button>
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off is faster and was found more reliable for this kind of structured task">
           <button class="ab-toggle on" id="toggle-thinking-enrich"><span class="ab-toggle-knob"></span></button>
           thinking
         </label>
+        <button class="btn btn-secondary" id="merge-btn" style="display:none">🔗 Merge selected</button>
+        <button class="btn ab-btn-danger" id="reset-btn" disabled title="Deletes all extracted/consolidated character data on disk for this book -- source text and chapters are kept">🗑 Reset &amp; clean up</button>
       </div>
       <div id="cook-progress-wrap" style="display:none;margin-top:var(--space-3)">
         <progress class="ab-progress" id="cook-progress" value="0" max="100"></progress>
