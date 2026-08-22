@@ -40,7 +40,18 @@ import speaker_matching
 # sentences would.
 CONTEXT_LINES = 10
 
-RESOLVE_MAX_TOKENS = 4000
+# A CEILING, not a budget: chat_with_retry clamps it to whatever the slot can
+# actually serve after this prompt (llm.resolve_max_tokens). It must be sized
+# for generation, and generation here is mostly reasoning -- measured at 89-101%
+# of tokens produced on this model at reasoning_effort="low".
+#
+# This was 4000, which is roughly the answer size for a batch of 12 and
+# therefore useless: the first real run spent all 4000 tokens reasoning and
+# returned an empty completion, reported as `TRUNCATED: hit the 4000-token
+# output cap`. Bounding completion is guessing at a distribution -- reasoning
+# length is not a function of the input, so a tight cap does not bound a cost,
+# it selects which fraction of the tail fails. Matches CHUNK_MAX_TOKENS.
+RESOLVE_MAX_TOKENS = 32000
 RESOLVE_MAX_RETRIES = 2
 
 # How many unresolved labels go into one call. Batched because the cast block

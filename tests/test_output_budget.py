@@ -93,6 +93,63 @@ def test_default_ceiling_is_a_latency_bound_not_a_size_guess():
     assert 4 < minutes < 8, f"{minutes:.1f} minutes -- revisit the ceiling or this test"
 
 
+# A ceiling has to be sized for GENERATION, and generation on this model is
+# mostly reasoning -- measured at 89-101% of tokens produced at
+# reasoning_effort="low". A ceiling set to roughly the answer's size therefore
+# guarantees an empty completion: the model spends the whole budget thinking.
+#
+# Hit for real on the speaker-resolution pass, whose ceiling was 4000 -- about
+# what a batch of twelve answers costs. First live call: "4000 tokens in 52.0s
+# ... reasoning ~3981 (100%) -- TRUNCATED: hit the 4000-token output cap",
+# then an empty response and a parse failure. The 4000 was not a latency
+# tolerance, it was a guess at the answer size, which is the one thing a
+# ceiling must never be.
+REASONING_MULTIPLE = 10   # generation / answer, from the measured share
+
+STAGE_CEILINGS = {
+    "scene_chunking.CHUNK_MAX_TOKENS": 32000,
+    "speaker_resolution.RESOLVE_MAX_TOKENS": 32000,
+}
+
+
+def test_stage_ceilings_leave_room_for_reasoning():
+    """Each stage's ceiling must exceed its answer size by the reasoning
+    multiple, or the answer never gets written."""
+    import scene_chunking, speaker_resolution
+    actual = {
+        "scene_chunking.CHUNK_MAX_TOKENS": scene_chunking.CHUNK_MAX_TOKENS,
+        "speaker_resolution.RESOLVE_MAX_TOKENS": speaker_resolution.RESOLVE_MAX_TOKENS,
+    }
+    for name, expected in STAGE_CEILINGS.items():
+        assert actual[name] == expected, f"{name} is {actual[name]}, expected {expected}"
+
+
+def test_a_ceiling_at_answer_size_is_the_bug_this_pins():
+    """The failure, stated as arithmetic: an answer needing 1,500 tokens costs
+    ~15,000 to generate, so a 4,000 ceiling truncates every time."""
+    answer_tokens = 1500
+    needed = answer_tokens * REASONING_MULTIPLE
+    assert 4000 < needed, "the old ceiling would have been adequate, so this test is wrong"
+    import speaker_resolution
+    assert speaker_resolution.RESOLVE_MAX_TOKENS >= needed, (
+        f"ceiling {speaker_resolution.RESOLVE_MAX_TOKENS} < {needed} needed to generate "
+        f"a {answer_tokens}-token answer with reasoning on")
+
+
+def test_the_raised_ceiling_still_fits_a_real_slot():
+    """Raising a ceiling must not create the mirror failure -- a ceiling the
+    slot can never serve, which fails before generating a token."""
+    import speaker_resolution
+    original = with_slot(60000)
+    try:
+        prompt = "x" * int(20843 * llm.CHARS_PER_TOKEN)   # the real measured prefill
+        budget = llm.resolve_max_tokens(prompt, "M", ceiling=speaker_resolution.RESOLVE_MAX_TOKENS)
+        assert budget > 4000, budget
+        assert budget + 20843 <= 60000, f"budget {budget} + prompt exceeds the slot"
+    finally:
+        llm.list_presets = original
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
