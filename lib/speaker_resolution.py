@@ -1,0 +1,274 @@
+"""Second pass over speaker labels the first chunking pass could not resolve.
+
+Scene chunking runs with a narrow view: a ~250-word chunk, three lines of
+rolling tail, and the chapter's cast. That is enough for almost every line and
+structurally insufficient for the ones that fail. Measured over the 81
+unresolved lines of a real two-book run:
+
+    41%  a cast name WAS in the 3-line tail the model saw   -> a prompt problem
+    56%  a cast name was only in a +/-10 line window        -> a context problem
+     4%  no cast name in reach either way
+
+For that 56% no wording could have helped: the model was asked to name someone
+it had no way to know. This pass gives those lines what the first pass lacked
+-- the whole cast, the descriptors, and lines on BOTH sides.
+
+Looking forward matters as much as looking back. Prose names a speaker after
+they speak at least as often as before ("...she said, and Oracle folded her
+arms"), and a rolling tail is backward-only by construction.
+
+Deliberately cheap: it runs over the lines that failed, not the book. On that
+same run this is 81 lines out of 15,524 -- half a percent -- against the 1,317
+calls the first pass needed. It is also the right place to spend expensive
+reasoning, since the hard cases are exactly what is left.
+
+The pass may decline. Returning several candidates is not a licence to pick
+one: a descriptor that fits two characters plus a guess puts one character's
+words in the other's voice, which is worse than leaving the label alone and
+is much harder to notice afterwards.
+"""
+import json
+from pathlib import Path
+
+import fileio
+import llm
+import speaker_matching
+
+# Script lines shown either side of the unresolved one. Ten is what the
+# measurement above was taken at; it is a window over resolved script lines,
+# not raw prose, so it covers considerably more of the scene than ten
+# sentences would.
+CONTEXT_LINES = 10
+
+RESOLVE_MAX_TOKENS = 4000
+RESOLVE_MAX_RETRIES = 2
+
+# How many unresolved labels go into one call. Batched because the cast block
+# dominates the prompt and is identical for every one of them.
+BATCH_SIZE = 12
+
+
+def collect_unresolved(vault_path: Path, book_name: str, characters: list, labels=None) -> list:
+    """Every distinct unresolved speaker label, with the context it needs.
+
+    Grouped by label rather than by line: a label appearing 11 times is one
+    question, not 11, and answering it once keeps the character consistent
+    across all of them.
+
+    Returns [{"speaker", "count", "units", "samples": [{"unit", "before",
+    "line", "after"}]}], commonest label first.
+    """
+    index = speaker_matching.build_alias_index(characters)
+    found = {}
+    script_dir = vault_path / book_name / "script"
+    for path in sorted(script_dir.glob("Chapter *.json")):
+        label = path.stem.replace("Chapter ", "", 1)
+        if labels is not None and label not in labels:
+            continue
+        try:
+            lines = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        for i, line in enumerate(lines):
+            speaker = (line.get("speaker") or "").strip()
+            if not speaker or speaker_matching.match_speaker(speaker, index):
+                continue
+            entry = found.setdefault(speaker, {"speaker": speaker, "count": 0,
+                                               "units": set(), "samples": []})
+            entry["count"] += 1
+            entry["units"].add(label)
+            if len(entry["samples"]) < 3:
+                entry["samples"].append({
+                    "unit": label,
+                    "before": [_render(l) for l in lines[max(0, i - CONTEXT_LINES):i]],
+                    "line": _render(line),
+                    "after": [_render(l) for l in lines[i + 1:i + 1 + CONTEXT_LINES]],
+                })
+    for entry in found.values():
+        entry["units"] = sorted(entry["units"])
+    return sorted(found.values(), key=lambda e: -e["count"])
+
+
+def _render(line: dict) -> str:
+    return f'{line.get("speaker") or "?"}: "{(line.get("text") or "").strip()}"'
+
+
+def cast_block(characters: list) -> str:
+    """The whole cast, names and descriptors kept apart.
+
+    Descriptors are included precisely because a label like "the tiny form" is
+    one -- the point of this pass is to intersect several of them with the
+    scene, which is impossible if they are hidden or presented as names.
+    """
+    split = speaker_matching.classify_aliases(characters)
+    out = []
+    for c in characters:
+        buckets = split.get(c.get("name")) or {"names": [], "descriptors": []}
+        row = f"- {c.get('name')}"
+        if buckets["names"]:
+            row += f" (also called: {', '.join(buckets['names'])})"
+        if buckets["descriptors"]:
+            row += f" [described as: {', '.join(buckets['descriptors'])}]"
+        where = c.get("chapters_present") or []
+        if where:
+            row += f" (appears in {len(where)} chapter(s))"
+        out.append(row)
+    return "\n".join(out)
+
+
+def build_question(entry: dict) -> str:
+    """One unresolved label, with its samples in context."""
+    parts = [f'LABEL: {entry["speaker"]}   ({entry["count"]} line(s), in {", ".join(entry["units"])})']
+    for n, sample in enumerate(entry["samples"], 1):
+        parts.append(f"\n  occurrence {n}, chapter {sample['unit']}:")
+        for line in sample["before"]:
+            parts.append(f"    {line}")
+        parts.append(f"    >>> {sample['line']}   <-- the line in question")
+        for line in sample["after"]:
+            parts.append(f"    {line}")
+    return "\n".join(parts)
+
+
+def apply_resolutions(vault_path: Path, book_name: str, resolutions: dict,
+                      progress_callback=None) -> dict:
+    """Rewrite resolved speaker labels in the scripts on disk.
+
+    `resolutions` is {raw label: canonical name}. A label absent from it, or
+    mapped to None, is left exactly as it was -- an unresolved label narrates
+    through the generic-voice path, which is a known, visible compromise,
+    whereas a wrong one is silent.
+    """
+    changed = {"lines": 0, "units": []}
+    script_dir = vault_path / book_name / "script"
+    for path in sorted(script_dir.glob("Chapter *.json")):
+        try:
+            lines = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        touched = 0
+        for line in lines:
+            target = resolutions.get((line.get("speaker") or "").strip())
+            if target:
+                line["speaker"] = target
+                touched += 1
+        if touched:
+            # The script only. Its `.hash` sidecar records the hash of the
+            # SOURCE span, not of this file, so reassigning a speaker leaves
+            # the unit correctly marked as chunked and does not trigger a
+            # re-chunk. Narration's own content hash does cover the lines, so
+            # any chapter already rendered will show as dirty for exactly the
+            # lines whose voice changed -- which is right, since they must be
+            # re-rendered in the new voice.
+            fileio.atomic_write_text(path, json.dumps(lines, indent=2, ensure_ascii=False))
+            changed["lines"] += touched
+            changed["units"].append(path.stem.replace("Chapter ", "", 1))
+            if progress_callback:
+                progress_callback({"message": f"  {path.stem}: {touched} line(s) reassigned"})
+    return changed
+
+
+_SYSTEM_PROMPT, _USER_TEMPLATE = (
+    part.strip() for part in llm.load_prompt("prompt_to_resolve_speakers").split("---SEPARATOR---", 1)
+)
+
+
+def _validate(response: str):
+    """Parse and check the answer before it is allowed to rename anything."""
+    payload = llm.parse_json_array(response)
+    if payload is None:
+        return None
+    for item in payload:
+        if not isinstance(item, dict) or not str(item.get("label") or "").strip():
+            return None
+        name = item.get("name")
+        if name is not None and not str(name).strip():
+            return None
+    return payload
+
+
+def resolve_batch(entries: list, characters: list, model: str = None,
+                  reasoning_effort: str = "low", progress_callback=None) -> dict:
+    """Ask about one batch of labels. Returns {label: name} for confident hits.
+
+    Anything the model declines, or names a character that is not in the cast,
+    is simply absent from the result -- the caller leaves those labels alone.
+    A name that does not exist is a hallucination, and accepting it would
+    create a speaker matching nothing, which is the failure this pass exists
+    to remove.
+    """
+    if not entries:
+        return {}
+    prompt = (_USER_TEMPLATE
+              .replace("{cast}", cast_block(characters))
+              .replace("{questions}", "\n\n".join(build_question(e) for e in entries)))
+    answers = llm.chat_with_retry(
+        prompt, RESOLVE_MAX_TOKENS, RESOLVE_MAX_RETRIES, "resolve-speakers", _validate,
+        system=_SYSTEM_PROMPT, reasoning_effort=reasoning_effort, progress_callback=progress_callback,
+        **({"model": model} if model else {}),
+    )
+    if not answers:
+        return {}
+
+    known = {c.get("name") for c in characters}
+    asked = {e["speaker"] for e in entries}
+    out = {}
+    for item in answers:
+        label, name, why = item.get("label"), item.get("name"), (item.get("why") or "").strip()
+        if label not in asked:
+            continue
+        if not name:
+            if progress_callback:
+                progress_callback({"message": f"  {label}: left unresolved -- {why or 'no decision'}"})
+            continue
+        if name not in known:
+            if progress_callback:
+                progress_callback({"message": f"  {label}: ignoring {name!r}, no such character in the cast"})
+            continue
+        out[label] = name
+        if progress_callback:
+            progress_callback({"message": f"  {label} -> {name}  ({why})"})
+    return out
+
+
+def run_pass(vault_path: Path, book_name: str, characters: list, model: str = None,
+             reasoning_effort: str = "low", progress_callback=None, cancel_event=None,
+             dry_run: bool = False) -> dict:
+    """Resolve what the first chunking pass could not, then rewrite the scripts.
+
+    `dry_run` returns the proposed mapping without touching anything, which is
+    what a review surface should show before a human accepts it.
+    """
+    def report(message, **extra):
+        if progress_callback:
+            progress_callback({"message": message, **extra})
+
+    entries = collect_unresolved(vault_path, book_name, characters)
+    if not entries:
+        report("No unresolved speakers -- nothing to do.")
+        return {"resolved": {}, "unresolved": [], "changed": {"lines": 0, "units": []}}
+
+    total_lines = sum(e["count"] for e in entries)
+    report(f"{len(entries)} unresolved label(s) covering {total_lines} line(s); "
+           f"asking in batches of {BATCH_SIZE} with the full cast and "
+           f"+/-{CONTEXT_LINES} lines of context...", current=0, total=len(entries))
+
+    resolved = {}
+    for start in range(0, len(entries), BATCH_SIZE):
+        if cancel_event is not None and cancel_event.is_set():
+            report("Cancelled -- stopping before the next batch.")
+            break
+        batch = entries[start:start + BATCH_SIZE]
+        resolved.update(resolve_batch(batch, characters, model=model,
+                                      reasoning_effort=reasoning_effort,
+                                      progress_callback=progress_callback))
+        report(f"{min(start + BATCH_SIZE, len(entries))}/{len(entries)} label(s) considered",
+               current=min(start + BATCH_SIZE, len(entries)), total=len(entries))
+
+    still = [e["speaker"] for e in entries if e["speaker"] not in resolved]
+    recovered = sum(e["count"] for e in entries if e["speaker"] in resolved)
+    report(f"Identified {len(resolved)} of {len(entries)} label(s), recovering {recovered} line(s). "
+           f"{len(still)} left for the generic-voice path.")
+
+    changed = ({"lines": 0, "units": []} if dry_run else
+               apply_resolutions(vault_path, book_name, resolved, progress_callback))
+    return {"resolved": resolved, "unresolved": still, "changed": changed}

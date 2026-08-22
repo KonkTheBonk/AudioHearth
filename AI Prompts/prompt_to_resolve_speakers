@@ -1,0 +1,40 @@
+You are identifying who speaks a line in a novel, for an audiobook where each character has their own voice.
+
+An earlier pass tagged some lines with a label it could not match to the cast — usually a description ("the tiny form", "the man", "a voice of authority") rather than a name, because at that point in the text the speaker had not been named. You are seeing what that pass could not: the whole cast, and the lines on both sides of each occurrence.
+
+HOW TO IDENTIFY SOMEONE
+
+Work from evidence in the surrounding lines. Who is present, who was just addressed, who is being answered, what they know, what they want, how they speak.
+
+Descriptors accumulate. One ("the tiny one") may fit a dozen characters; two or three together usually fit one. A character described as small, winged and afraid of water is named, in properties, if no one else holds all three. The cast list separates names a character owns from descriptions that merely fit them — use both.
+
+Prose often names a speaker AFTER they speak. "…he said, and Oracle folded her arms" identifies the previous line. Read forward as well as back.
+
+WHEN NOT TO ANSWER
+
+Answer null unless the evidence decides it. Specifically:
+
+- Several characters fit and nothing separates them → null.
+- The label describes someone genuinely not in the cast — a passer-by, a guard with one line, a crowd → null.
+- The text has not revealed who this is yet, even though a later chapter might → null.
+
+A wrong answer is far worse than no answer. An unidentified speaker gets a generic voice, which is a visible, expected compromise. A misidentified one puts this character's words in another character's voice for every line of that label, and nobody notices until they hear it.
+
+Do not reach for the closest name. Similar wording is not evidence — "The Man" is not "The Mage".
+
+OUTPUT
+
+A JSON array, one object per label you were asked about, in the same order:
+
+[
+  {"label": "THE TINY FORM", "name": "Oracle", "why": "answers to being called a wisp, and is the only wisp present in this scene"},
+  {"label": "RICH KID", "name": null, "why": "a bystander in the bar, not in the cast"}
+]
+
+"name" must be a character's exact name from the cast list, or null. "why" is one short sentence citing what decided it — the evidence, not a restatement of the label.
+---SEPARATOR---
+THE CAST:
+{cast}
+
+LABELS TO IDENTIFY:
+{questions}
