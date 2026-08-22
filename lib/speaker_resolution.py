@@ -56,9 +56,34 @@ CONTEXT_LINES = 10
 RESOLVE_MAX_TOKENS = 32000
 RESOLVE_MAX_RETRIES = 2
 
-# How many unresolved labels go into one call. Batched because the cast block
-# dominates the prompt and is identical for every one of them.
-BATCH_SIZE = 12
+# How many unresolved labels go into one call.
+#
+# Was 12, on the stated grounds that "the cast block dominates the prompt and
+# is identical for every one of them". Measured, that is wrong: the cast block
+# is ~1,500 tokens of a ~29,500-token call, about 5%. The occurrences dominate,
+# and they are per-label, so a big batch buys almost no amortisation while
+# spending the slot -- a 12-label batch left only 26,487 tokens of output
+# budget where a smaller one gets the full ceiling.
+#
+# Six, now that batches run in parallel: the per-call overhead it was supposed
+# to amortise is small, more batches simply fill more slots, and one bad call
+# takes fewer labels down with it.
+BATCH_SIZE = 6
+
+# Occurrences shown per label. This was 3, silently, while the answer was
+# applied to ALL of a label's lines -- so a label with six occurrences was
+# decided from three.
+#
+# That is not a hypothetical: "THE STAFF MEMBER" had six lines in one chapter
+# and was two people, Jax for the first three and Jonno for the last three. The
+# model saw exactly the first three, answered "Jax", and was right about every
+# line it was shown. The pass then applied it to three lines of Jonno's
+# dialogue it had never presented. The model was not wrong; the question was.
+#
+# Eight covers the overwhelming majority of labels outright, and anything above
+# it is now disclosed in the question rather than hidden, so the model can
+# decline instead of generalising from a partial view it cannot see the edge of.
+MAX_SAMPLES_PER_LABEL = 8
 
 
 def collect_unresolved(vault_path: Path, book_name: str, characters: list, labels=None) -> list:
@@ -90,7 +115,7 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
                                                "units": set(), "samples": []})
             entry["count"] += 1
             entry["units"].add(label)
-            if len(entry["samples"]) < 3:
+            if len(entry["samples"]) < MAX_SAMPLES_PER_LABEL:
                 entry["samples"].append({
                     "unit": label,
                     "before": [_render(l) for l in lines[max(0, i - CONTEXT_LINES):i]],
@@ -130,8 +155,18 @@ def cast_block(characters: list) -> str:
 
 
 def build_question(entry: dict) -> str:
-    """One unresolved label, with its samples in context."""
-    parts = [f'LABEL: {entry["speaker"]}   ({entry["count"]} line(s), in {", ".join(entry["units"])})']
+    """One unresolved label, with its samples in context.
+
+    States plainly when the occurrences shown are not all of them. The answer
+    is applied to every line carrying this label, so a partial view is a reason
+    to decline -- and the model can only weigh that if it is told.
+    """
+    shown, total = len(entry.get("samples") or []), entry["count"]
+    header = f'LABEL: {entry["speaker"]}   ({total} line(s), in {", ".join(entry["units"])})'
+    if shown < total:
+        header += (f"\n  NOTE: showing {shown} of {total} occurrences. Your answer is applied to ALL "
+                   f"{total}. If the ones below are not plainly the same person, answer null.")
+    parts = [header]
     for n, sample in enumerate(entry["samples"], 1):
         parts.append(f"\n  occurrence {n}, chapter {sample['unit']}:")
         for line in sample["before"]:
@@ -231,6 +266,16 @@ def resolve_batch(entries: list, characters: list, model: str = None,
 
     known = {c.get("name") for c in characters}
     asked = {e["speaker"] for e in entries}
+    # Where each character was actually found, from Phase A. A resolution that
+    # places someone in a chapter they never appear in is wrong regardless of
+    # how well it argues, and the argument is exactly what cannot be trusted:
+    # observed live, "GIRL" in Book 1 4 was resolved to Jenny on the reasoning
+    # that "Marie is identified as the blonde, so the redhead must be Jenny" --
+    # no part of which appears in the context the model was shown. Jenny is a
+    # real cast member, so the hallucinated-name check passed her; she is only
+    # in Book 1 6.01 and 6.02-7.
+    where = {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
+    units_of = {e["speaker"]: set(e.get("units") or []) for e in entries}
     out = {}
     for item in answers:
         label, name, why = item.get("label"), item.get("name"), (item.get("why") or "").strip()
@@ -243,6 +288,19 @@ def resolve_batch(entries: list, characters: list, model: str = None,
         if name not in known:
             if progress_callback:
                 progress_callback({"message": f"  {label}: ignoring {name!r}, no such character in the cast"})
+            continue
+        # Only enforced when we know where they appear at all: an empty
+        # chapters_present means Phase A recorded nothing, not that they are
+        # absent everywhere, and rejecting on that would be reading missing
+        # data as evidence.
+        seen_in = where.get(name) or set()
+        appears = units_of.get(label) or set()
+        if seen_in and appears and not (seen_in & appears):
+            if progress_callback:
+                progress_callback({"message": f"  {label}: ignoring {name!r} -- they do not appear in "
+                                              f"{', '.join(sorted(appears))} (cast has them in "
+                                              f"{', '.join(sorted(seen_in)[:4])}"
+                                              f"{' ...' if len(seen_in) > 4 else ''})"})
             continue
         out[label] = name
         if progress_callback:

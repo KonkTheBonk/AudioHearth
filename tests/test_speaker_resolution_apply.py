@@ -120,7 +120,8 @@ def test_batches_run_in_parallel_and_all_answers_survive():
     """
     import threading
     v = book()
-    # 30 labels -> 3 batches at BATCH_SIZE 12
+    # Derived, not hardcoded: this test is about concurrency losing nothing,
+    # so it must not fail when BATCH_SIZE is retuned.
     many = [{"speaker": f"LABEL {i}", "count": 1, "units": ["Book 1 1"],
              "samples": [{"unit": "Book 1 1", "before": [], "line": "x", "after": []}]}
             for i in range(30)]
@@ -148,7 +149,8 @@ def test_batches_run_in_parallel_and_all_answers_survive():
         speaker_resolution.llm.chat_with_retry = original
         speaker_resolution.collect_unresolved = orig_collect
 
-    assert len(seen) == 3, f"expected 3 batches, saw {len(seen)}"
+    expected = -(-len(many) // speaker_resolution.BATCH_SIZE)
+    assert len(seen) == expected, f"expected {expected} batches, saw {len(seen)}"
     assert len(out["resolved"]) == 30, f"lost answers: {len(out['resolved'])}/30"
     assert out["unresolved"] == [], out["unresolved"]
 

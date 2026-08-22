@@ -150,6 +150,91 @@ def test_dry_run_proposes_without_writing():
         sr.llm.chat_with_retry = original
 
 
+def test_rejects_a_character_who_is_not_in_that_chapter():
+    """A real cast member placed in a chapter they never appear in.
+
+    Observed live: "GIRL" in Book 1 4 was resolved to Jenny because "Marie is
+    identified as the blonde, so the redhead must be Jenny" -- none of which
+    appeared in the context shown. Jenny is a real character, so the
+    hallucinated-name check passed her; she only appears in Book 1 6.01 and
+    6.02-7. The reasoning is the part that cannot be trusted, so the check has
+    to be on the data.
+    """
+    cast = [{"name": "Jenny", "chapters_present": ["Book 1 6.01", "Book 1 6.02-7"]},
+            {"name": "Jax Sanguis", "chapters_present": ["Book 1 4"]}]
+    entries = [{"speaker": "GIRL", "count": 1, "units": ["Book 1 4"],
+                "samples": [{"unit": "Book 1 4", "before": [], "line": "x", "after": []}]}]
+    original = stub([{"label": "GIRL", "name": "Jenny", "why": "the redhead must be Jenny"}])
+    try:
+        out = sr.resolve_batch(entries, cast)
+    finally:
+        sr.llm.chat_with_retry = original
+    assert out == {}, out
+
+
+def test_accepts_a_character_who_is_in_that_chapter():
+    """The counterpart -- the guard must not reject a correct answer."""
+    cast = [{"name": "Jenny", "chapters_present": ["Book 1 6.01"]},
+            {"name": "Jax Sanguis", "chapters_present": ["Book 1 4"]}]
+    entries = [{"speaker": "GIRL", "count": 1, "units": ["Book 1 4"],
+                "samples": [{"unit": "Book 1 4", "before": [], "line": "x", "after": []}]}]
+    original = stub([{"label": "GIRL", "name": "Jax Sanguis", "why": "the narrator"}])
+    try:
+        out = sr.resolve_batch(entries, cast)
+    finally:
+        sr.llm.chat_with_retry = original
+    assert out == {"GIRL": "Jax Sanguis"}, out
+
+
+def test_empty_chapters_present_is_not_treated_as_absence():
+    """Missing data is not evidence. A character Phase A recorded nothing for
+    must not be rejected everywhere."""
+    cast = [{"name": "Ghost", "chapters_present": []}]
+    entries = [{"speaker": "SOMEONE", "count": 1, "units": ["Book 1 4"],
+                "samples": [{"unit": "Book 1 4", "before": [], "line": "x", "after": []}]}]
+    original = stub([{"label": "SOMEONE", "name": "Ghost", "why": "named in the next line"}])
+    try:
+        out = sr.resolve_batch(entries, cast)
+    finally:
+        sr.llm.chat_with_retry = original
+    assert out == {"SOMEONE": "Ghost"}, out
+
+
+def _entry(speaker, count, n_samples):
+    return {"speaker": speaker, "count": count, "units": ["Book 1 1"],
+            "samples": [{"unit": "Book 1 1", "before": [], "line": f"{speaker}: line {i}",
+                         "after": []} for i in range(n_samples)]}
+
+
+def test_a_partial_view_of_a_label_is_disclosed():
+    """The answer is applied to every line carrying the label, so the model
+    must be told when it is only seeing some of them.
+
+    Found live: "THE STAFF MEMBER" had six occurrences and was two people --
+    Jax for the first three, Jonno for the last three. Exactly the first three
+    were shown, the model answered "Jax", and it was right about every line it
+    saw. The answer was then applied to three lines of Jonno's dialogue that
+    were never in the prompt.
+    """
+    q = sr.build_question(_entry("THE STAFF MEMBER", 6, 3))
+    assert "showing 3 of 6" in q, q.splitlines()[:2]
+    assert "applied to ALL 6" in q, q.splitlines()[:2]
+    assert "null" in q, q.splitlines()[:2]
+
+
+def test_a_complete_view_says_nothing_extra():
+    """No warning when every occurrence is present -- a note on every question
+    is a note nobody reads."""
+    q = sr.build_question(_entry("BARTENDER", 5, 5))
+    assert "showing" not in q, q.splitlines()[:2]
+
+
+def test_all_occurrences_are_collected_up_to_the_cap():
+    """The cap was 3 while answers were applied to all N. It is now high enough
+    that the great majority of labels are shown whole."""
+    assert sr.MAX_SAMPLES_PER_LABEL >= 6, sr.MAX_SAMPLES_PER_LABEL
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
