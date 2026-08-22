@@ -1993,6 +1993,18 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actio
   }
   const summaries = [];
   const startedAt = Date.now();
+  // Per-unit sub-progress, one entry per in-flight worker.
+  const subProgress = new Map();
+  let subEl = null;
+  function renderSubProgress() {
+    if (!progressWrapEl) return;
+    if (!subEl) {
+      subEl = document.createElement("div");
+      subEl.className = "ab-progress-sub";
+      progressWrapEl.appendChild(subEl);
+    }
+    subEl.textContent = [...subProgress.values()].join("   ");
+  }
   // Some phases (currently just B1 clustering) are one monolithic LLM call
   // with no per-unit progress to report -- the backend marks the start of
   // one with a "..._running" phase instead of a current/total pair. Rather
@@ -2026,6 +2038,22 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actio
   source.onmessage = (ev) => {
     const event = JSON.parse(ev.data);
     if (event.message) consoleLog(event.message);
+    // Scene chunking emits TWO current/total streams. Per-unit completions
+    // carry no `unit` key; per-chunk progress *within* a unit carries one.
+    // With N units running in parallel the chunk stream fires hundreds of
+    // times more often and from a different worker each time, so the bar
+    // tracked whichever worker spoke last -- "11/25" meaning one unit's
+    // eleventh chunk, against a total that changed as the bar jumped between
+    // workers. It read as overall progress and was not.
+    //
+    // Sub-progress is still useful, just not as the headline: it goes to a
+    // second line, keyed by unit so parallel workers do not overwrite
+    // each other.
+    if (event.unit && event.total) {
+      subProgress.set(event.unit, `${event.unit} ${event.current || 0}/${event.total}`);
+      renderSubProgress();
+      return;
+    }
     if (progressEl && event.total) {
       exitIndeterminate();
       progressEl.classList.remove("ab-progress--indeterminate");
@@ -2171,7 +2199,28 @@ const JOB_UI = {
     progress: "chunk-progress",
     summary: "chunk-summary",
     cancel: "chunk-cancel-btn",
-    onDone: () => {},
+    // The "N of M unit(s) done" line is rendered from /api/book/status, which
+    // is only fetched on book load -- so during a run it kept reporting the
+    // count from before the run started (0/28 while five were already on
+    // disk). Unit-completion events carry the live count; use them.
+    onEvent: (event) => {
+      if (event.unit || !event.total) return;   // per-chunk noise, not a unit completion
+      const el = document.getElementById("chunk-status");
+      if (el) el.textContent = `Scene chunking: ${event.current || 0}/${event.total} unit(s) written to disk.`;
+      if (state.chunkProgress) {
+        state.chunkProgress = { done: event.current || 0, total: event.total };
+        applyChunkDependencyGates();
+      }
+    },
+    onDone: async () => {
+      // Re-read the authoritative counts (line totals, per-unit list) now that
+      // the run is over; the live line above only ever knew unit counts.
+      try {
+        const cfg = await api("/api/config");
+        if (cfg.book_name) await checkResumable(cfg.book_name);
+        await refreshIdentityList();
+      } catch (e) { /* panel stays as the run left it */ }
+    },
   },
   reassemble: {
     button: "reassemble-btn",

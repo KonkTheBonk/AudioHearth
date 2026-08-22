@@ -124,6 +124,7 @@ a:hover{color:var(--color-accent-900)}
 .ab-progress::-webkit-progress-value{background:var(--color-accent);border-radius:999px}
 .ab-progress::-moz-progress-bar{background:var(--color-accent)}
 .ab-progress-eta{margin-top:4px;font-size:12px;color:var(--color-neutral-700);font-family:var(--font-heading)}
+.ab-progress-sub{margin-top:2px;font-size:11px;opacity:.65;font-family:var(--font-heading)}
 
 /* Steps like B1 clustering are one monolithic LLM call with no
    current/total to report -- stripping -webkit-appearance above for the
