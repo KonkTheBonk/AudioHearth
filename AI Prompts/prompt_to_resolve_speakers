@@ -10,6 +10,8 @@ WHAT YOU ARE GIVEN
 
 Exactly one line is marked with >>>. That line is the target. Every other line is context, including lines already attributed to a named character.
 
+Every marked line is DIALOGUE -- someone speaking. Narration is never marked, and "the narrator" is never the answer. In a first-person book the narrator IS one of the characters, so a line they speak belongs to that character by name: if the passage shows "I said" around the marked line, the answer is whichever character is narrating, not "Narrator".
+
 WHY THE EARLIER PASS FAILED
 
 It saw a few hundred words at a time and no cast list, so when a speaker was not named in the fragment in front of it, it fell back to describing them: "the dwarf", "the wisp", "the tall man", "the kid", "the rich guy", "the patron", "the protagonist". That is a consequence of ordinary prose style -- authors avoid repeating a character's name in every line of a scene, so the name often sits just outside the fragment the earlier pass could see. You can see what it could not.
@@ -45,6 +47,7 @@ Answer null unless the passage decides it:
 
 - Do not infer from the cast list alone -- combine it with the passage.
 - Several characters fit and nothing separates them -> give the alternatives with a confidence for each, rather than picking one.
+- Nobody fits -> null with NO alternatives. Alternatives are for a genuine tie between plausible candidates, not a token guess: if your own reasoning is "this is a background character not in the cast", do not then offer someone at 10%.
 - The label describes someone genuinely not in the cast -- a passer-by, a guard with one line, a crowd -> null.
 - The speaker has not been revealed yet at this point in the book, even though a later chapter might reveal them -> null.
 

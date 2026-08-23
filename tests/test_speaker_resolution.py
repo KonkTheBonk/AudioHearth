@@ -279,6 +279,37 @@ def test_the_cast_block_lists_chapters_and_marks_this_one():
     assert "ALSO IN THIS CHAPTER" not in sr.cast_block(cast, here="Book 1 4")
 
 
+def test_the_narrator_is_not_a_candidate():
+    """Every marked line is dialogue -- collect_unresolved skips narration --
+    so answering "Narrator" gives a character's spoken words the narrating
+    voice.
+
+    It has to be absent from the cast block, not merely unchosen: the
+    script-derived presence map puts NARRATOR in every chapter, so its row
+    showed as "ALSO IN THIS CHAPTER" on every call and became the most
+    plausible-looking name in the list. THE WARRIOR and THE STAFF MEMBER were
+    both pulled off correct answers onto it.
+    """
+    cast = [{"name": "Narrator", "chapters_present": ["Book 1 1"]},
+            {"name": "Jax Sanguis", "chapters_present": ["Book 1 1"]}]
+    block = sr.cast_block(cast, here="Book 1 1")
+    assert "Narrator" not in block, block
+    assert "Jax Sanguis" in block, block
+
+
+def test_an_answer_of_narrator_is_rejected():
+    cast = [{"name": "Narrator", "chapters_present": ["Book 1 1"]},
+            {"name": "Jax Sanguis", "chapters_present": ["Book 1 1"]}]
+    lines = [line("THE WARRIOR", "Catch!")]
+    e = sr.collect_unresolved(book(lines), "book", cast)
+    original = stub([{"line": 0, "name": "Narrator", "confidence": 95, "why": "the I of the passage"}])
+    try:
+        out = sr.resolve_occurrence(sr.occurrences(e[0])[0], cast)
+    finally:
+        sr.llm.chat_with_retry = original
+    assert out["resolved"] == {}, out["resolved"]
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

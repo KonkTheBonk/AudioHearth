@@ -190,6 +190,18 @@ def cast_block(characters: list, here: str = None, presence: dict = None) -> str
     split = speaker_matching.classify_aliases(characters)
     out = []
     for c in characters:
+        # The Narrator is not a candidate. Every marked line is DIALOGUE --
+        # collect_unresolved skips narration outright -- so assigning one to the
+        # Narrator gives a character's spoken words the narrating voice.
+        #
+        # It has to be removed rather than merely not chosen: the script-derived
+        # presence map puts NARRATOR in every chapter (it is an exact speaker
+        # match in all of them), so the row appeared marked "ALSO IN THIS
+        # CHAPTER" on every single call, making it the most plausible-looking
+        # name in the list. THE WARRIOR and THE STAFF MEMBER were both pulled
+        # off correct answers onto it.
+        if (c.get("name") or "").strip().lower() == "narrator":
+            continue
         buckets = split.get(c.get("name")) or {"names": [], "descriptors": []}
         row = f"- {c.get('name')}"
         if buckets["names"]:
@@ -370,7 +382,8 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
     if not answers:
         return empty
 
-    known = {c.get("name") for c in characters}
+    known = {c.get("name") for c in characters
+             if (c.get("name") or "").strip().lower() != "narrator"}
     where = presence or {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
 
     def admissible(name):
