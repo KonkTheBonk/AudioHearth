@@ -169,6 +169,17 @@ def migrate(book_name: str, projects_root=None, vault_path=None, data_dir=None,
 
     src = sources(book_name, vault_path, data_dir)
     root.mkdir(parents=True, exist_ok=True)
+
+    # FIRST, before a single file moves. The TTS containers have both of the
+    # trees below bind-mounted; renaming a live mount source out from under
+    # them wedged podman on the first real run of this -- `podman stop`
+    # deadlocked in futex_wait and never returned, holding podman's lock, so
+    # every podman command on the machine hung afterwards while the
+    # containers went on serving the OLD directory with nothing saying so.
+    if restart:
+        _report(progress_callback, "stopping the TTS containers...", step="stop")
+        tts_mounts.stop_containers()
+
     project_dir = projects.create(root, book_name)
     _report(progress_callback, f"created {project_dir}", step="create")
 
@@ -229,11 +240,21 @@ def migrate(book_name: str, projects_root=None, vault_path=None, data_dir=None,
                                 "source": {"filename": f"{book_name}.txt", "imported": _stamp()}})
     projects.set_active(project_dir)
     _report(progress_callback, f"loaded project {book_name}", step="load")
-    if restart:
-        _report(progress_callback, "rebinding the TTS containers...", step="containers")
-        tts_mounts.recreate_containers()
 
-    return {"project_dir": str(project_dir), "seeds": seeds,
+    bound = None
+    if restart:
+        _report(progress_callback, "starting the TTS containers on the new mounts...", step="containers")
+        tts_mounts.start_containers()
+        # Asked, not assumed. The whole migration is worthless if the server
+        # is still serving the previous tree, and that failure is otherwise
+        # completely silent -- narration renders, with the wrong registry.
+        bound = tts_mounts.verify_bound(project_dir)
+        _report(progress_callback,
+                f"TTS server is serving {bound['serving']} voice(s) for {bound['on_disk']} on disk"
+                + ("" if bound.get("bound") else f" -- {bound.get('detail') or bound.get('error')}"),
+                step="verify")
+
+    return {"project_dir": str(project_dir), "seeds": seeds, "bound": bound,
             "displaced": {"voices": voices_displaced, "audio": audio_displaced},
             "moved_bytes": preview["total_bytes"]}
 

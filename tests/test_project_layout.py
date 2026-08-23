@@ -234,6 +234,48 @@ def test_repoint_refuses_to_replace_un_migrated_data():
     raise AssertionError("repointing over a real directory should refuse")
 
 
+def test_verify_bound_reports_a_container_still_on_the_old_project():
+    """The failure the first real migration hit, and the reason this asks the
+    SERVER rather than podman: the containers kept serving the previous tree
+    while every path on disk said otherwise, and nothing reported it."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+
+    import tts
+    original = tts.list_voices
+    try:
+        tts.list_voices = lambda: [{"name": f"old/{i}"} for i in range(901)]
+        stale = tts_mounts.verify_bound(project)
+        assert stale["bound"] is False, stale
+        assert stale["serving"] == 901 and stale["on_disk"] == 1, stale
+        assert "still bound to the previous project" in stale["detail"]
+
+        tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
+        assert tts_mounts.verify_bound(project)["bound"] is True
+    finally:
+        tts.list_voices = original
+
+
+def test_verify_bound_separates_unreachable_from_wrong():
+    """An unreachable TTS server is a different problem from a stale mount,
+    and answering "not bound" for it would send someone restarting
+    containers that were never the issue."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    import tts
+    original = tts.list_voices
+    try:
+        def boom():
+            raise OSError("connection refused")
+        tts.list_voices = boom
+        result = tts_mounts.verify_bound(project)
+        assert result["bound"] is None, result
+        assert "connection refused" in result["error"]
+    finally:
+        tts.list_voices = original
+
+
 def test_repoint_refuses_a_folder_that_is_not_a_project():
     root, tts_root = _tmp(), _tmp()
     original = tts_mounts.TTS_ROOT

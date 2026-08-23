@@ -87,28 +87,76 @@ def repoint(project_dir) -> dict:
     return current_targets()
 
 
-def recreate_containers(timeout: int = 120) -> None:
-    """down + up so the new symlink targets are actually bound.
-
-    `down` failing is not fatal on its own -- nothing may be running -- but
-    `up` failing is, because the alternative is an app that believes it
-    switched projects while the containers still serve the old one.
-    """
+def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
     env = {**os.environ, "COMPOSE_PROFILES": "vc"}
-    subprocess.run(["podman-compose", "down"], cwd=str(TTS_ROOT), env=env,
-                   capture_output=True, timeout=timeout)
-    result = subprocess.run(["podman-compose", "up", "-d", *COMPOSE_SERVICES],
-                            cwd=str(TTS_ROOT), env=env, capture_output=True, timeout=timeout)
+    return subprocess.run(["podman-compose", *args], cwd=str(TTS_ROOT), env=env,
+                          capture_output=True, timeout=timeout)
+
+
+def stop_containers(timeout: int = 90) -> None:
+    """Take both services down.
+
+    Call this BEFORE moving anything they have mounted. Renaming a live
+    bind-mount source out from under a running container wedged podman on a
+    real migration: `podman stop` deadlocked in futex_wait and never
+    returned, holding podman's own lock, so every subsequent podman command
+    on the machine hung too. The containers kept serving the OLD directory
+    and nothing said so.
+
+    A failure here is fatal on purpose. The alternative is proceeding to move
+    gigabytes out from under something still holding them.
+    """
+    result = _compose("down", timeout=timeout)
     if result.returncode != 0:
-        raise RuntimeError("Could not bring the TTS containers back up after switching "
-                           f"projects: {result.stderr.decode(errors='replace').strip()}")
+        raise RuntimeError("Could not stop the TTS containers: "
+                           + result.stderr.decode(errors="replace").strip())
+
+
+def start_containers(timeout: int = 120) -> None:
+    result = _compose("up", "-d", *COMPOSE_SERVICES, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError("Could not bring the TTS containers back up: "
+                           + result.stderr.decode(errors="replace").strip())
+
+
+def recreate_containers(timeout: int = 120) -> None:
+    """down + up so the new symlink targets are actually bound."""
+    stop_containers(timeout=min(timeout, 90))
+    start_containers(timeout=timeout)
+
+
+def verify_bound(project_dir, expected: int = None) -> dict:
+    """Whether the TTS server is actually serving THIS project's voices.
+
+    Asks the server rather than podman, deliberately: `podman inspect`
+    records the symlink path either way, so it cannot tell a rebound
+    container from a stale one, and it hangs when podman is wedged -- which
+    is exactly the situation this has to diagnose. The server's registry is a
+    live scan of whatever it has mounted, so its count IS the answer.
+
+    Reported, never fixed automatically: a mismatch means containers still
+    holding the previous project, and the remedy (recreate them) is the same
+    operation that just failed.
+    """
+    import tts
+    voices_root = Path(project_dir) / projects.VOICES_DIR
+    on_disk = expected if expected is not None else sum(1 for _ in voices_root.rglob("*.wav"))
+    try:
+        serving = len(tts.list_voices())
+    except Exception as e:                     # unreachable is a different problem
+        return {"bound": None, "on_disk": on_disk, "serving": None, "error": str(e)}
+    return {"bound": serving == on_disk, "on_disk": on_disk, "serving": serving,
+            "detail": None if serving == on_disk else
+                      f"the TTS server is serving {serving} voice(s) but this project has "
+                      f"{on_disk} -- the containers are still bound to the previous project. "
+                      f"Load the project again to recreate them."}
 
 
 def switch_to(project_dir, restart: bool = True) -> dict:
     """Repoint the mounts at `project_dir` and rebind the containers.
 
-    `restart=False` is for migration, which repoints while the containers are
-    already down, and for tests.
+    `restart=False` is for migration, which stops the containers itself
+    before it starts moving files, and for tests.
     """
     targets = repoint(project_dir)
     if restart:

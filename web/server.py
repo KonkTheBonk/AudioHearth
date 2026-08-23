@@ -590,9 +590,17 @@ def load_project(req: LoadProject):
         targets = tts_mounts.switch_to(path)
     except (RuntimeError, ValueError) as e:
         raise HTTPException(500, str(e))
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "podman did not respond while restarting the TTS containers. "
+                                 "The mounts were repointed, but the containers may still be "
+                                 "bound to the previous project -- check `podman ps`.")
     config.set_project(path)
     narration.reset_voice_fingerprints()
-    return {"project": str(path), "name": projects.load(path)["name"], "mounts": targets}
+    # Reported rather than raised: the project IS loaded and every non-TTS
+    # stage works. What does not work is silent, so it has to be said.
+    bound = tts_mounts.verify_bound(path)
+    return {"project": str(path), "name": projects.load(path)["name"], "mounts": targets,
+            "bound": bound}
 
 
 @app.get("/api/projects/migration-plan")

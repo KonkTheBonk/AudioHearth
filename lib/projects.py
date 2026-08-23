@@ -45,11 +45,15 @@ MANIFEST_SUFFIX = ".absp"
 DEFAULT_PROJECTS_ROOT = Path("/mnt/SteamSSD")
 
 BOOK_DIR = "book"
-NOTES_DIR = "notes"
 VOICES_DIR = "voices"
 AUDIO_DIR = "audio"
 
-SUBDIRS = (BOOK_DIR, NOTES_DIR, VOICES_DIR, AUDIO_DIR)
+# No notes/ subfolder, deliberately. Phase A notes, Characters/, script/ and
+# narration/ sit at the project ROOT, because that is what lets
+# vault.default_vault() return the projects root and leaves every existing
+# `vault_path / book_name / ...` call site landing inside the project
+# unchanged. An empty notes/ here would just look like somewhere they belong.
+SUBDIRS = (BOOK_DIR, VOICES_DIR, AUDIO_DIR)
 
 
 def _now() -> str:
@@ -158,10 +162,6 @@ def save(project_dir, values: dict) -> dict:
 
 def book_dir(project_dir) -> Path:
     return Path(project_dir) / BOOK_DIR
-
-
-def notes_dir(project_dir) -> Path:
-    return Path(project_dir) / NOTES_DIR
 
 
 def voices_dir(project_dir) -> Path:
