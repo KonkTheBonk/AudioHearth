@@ -50,7 +50,10 @@ TEMPERATURE_DEFAULT = 0.9 * 0.8
 # only covers the one named, deliberate mapping.
 EMOTION_VOICE_ALIASES = {"urgent": "tense"}
 
-_OUTPUT_ROOT = Path("/mnt/SteamSSD/ai-tts/output/narration")
+# Derived from the same override lib/emotion_conversion.py uses, so the two
+# cannot drift -- and so lib/series_migration.py's copy of this path resolves
+# identically, which nothing used to enforce (issue #11).
+_OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "narration"
 # The TTS server's own /output mount, one level up from _OUTPUT_ROOT --
 # _generate_units_batched needs the bare mount root since it also serves
 # the dry-run's "_dry_run/..." prefix, a sibling of "narration/...", not a

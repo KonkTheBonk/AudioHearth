@@ -59,6 +59,7 @@ import speaker_resolution
 import text_hygiene
 import tts
 import tts_mounts
+import vault
 import voice_enrichment
 import voice_packs
 import voice_paths
@@ -267,7 +268,7 @@ LLAMA_CPP_CONTAINER = "ai-stack_llama-cpp_1"
 # inspect`'s compose labels. `up -d llama-cpp` (not a bare `up -d`) matters:
 # this project also defines searxng and open-webui, and a bare `up -d`
 # brings all three up regardless of which the user actually stopped.
-LLAMA_CPP_COMPOSE_DIR = "/mnt/SteamSSD/ai-stack"
+LLAMA_CPP_COMPOSE_DIR = str(vault.env_path("AUDIOBOOK_LLM_COMPOSE_DIR", "/mnt/SteamSSD/ai-stack"))
 LLAMA_CPP_COMPOSE_SERVICE = "llama-cpp"
 # The qwen3-tts + seed-vc containers -- both under ai-tts's own compose
 # project, separate from ai-stack's LLM. seed-vc is profile-gated
@@ -275,7 +276,7 @@ LLAMA_CPP_COMPOSE_SERVICE = "llama-cpp"
 # set or it silently no-ops on seed-vc specifically (confirmed live during
 # this session's voice-path migration work).
 TTS_CONTAINERS = ["ai-tts_qwen3-tts_1", "ai-tts_seed-vc_1"]
-TTS_COMPOSE_DIR = "/mnt/SteamSSD/ai-tts"
+TTS_COMPOSE_DIR = str(tts_mounts.TTS_ROOT)
 TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 
 

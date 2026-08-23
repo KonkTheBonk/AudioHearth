@@ -32,8 +32,12 @@ from pathlib import Path
 
 import character_modeling
 import fileio
+import vault
 
-NARRATION_OUTPUT_ROOT = Path("/mnt/SteamSSD/ai-tts/output/narration")
+# Must resolve to exactly narration._OUTPUT_ROOT: a rename here that lands
+# somewhere else corrupts the tree it is renaming. Same env_path expression on
+# both sides is what keeps them equal (issue #11).
+NARRATION_OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "narration"
 
 
 def _bare_label(label: str) -> str:

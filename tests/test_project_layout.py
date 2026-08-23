@@ -455,6 +455,39 @@ def test_the_dry_run_reports_what_the_migration_would_move():
     assert preview["total_bytes"] > 0
 
 
+def test_the_tts_roots_all_follow_one_override():
+    """#11's sharpest case: AUDIOBOOK_TTS_VOICES used to move the seed
+    registry and the archetype overrides but NOT the voices tree they
+    describe, so the registry that exists to stop two characters sharing a
+    seed ended up describing a directory it was not pointing at.
+
+    Imported fresh under the override rather than reloaded in place, because
+    these are module constants read at import time."""
+    import os
+    import subprocess
+    import sys as _sys
+    root = _tmp()
+    env = {**os.environ,
+           "AUDIOBOOK_TTS_VOICES": str(root / "v"),
+           "AUDIOBOOK_TTS_OUTPUT": str(root / "o")}
+    script = (
+        "import sys; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
+        "import voice_paths, seed_registry, generic_cast, narration, series_migration\n"
+        "print(voice_paths.VOICES_ROOT)\n"
+        "print(seed_registry.LEGACY_REGISTRY_PATH.parent)\n"
+        "print(generic_cast._OVERRIDES_PATH.parent)\n"
+        "print(narration._OUTPUT_ROOT)\n"
+        "print(series_migration.NARRATION_OUTPUT_ROOT)\n"
+    ) % (str(ROOT / "lib"), str(ROOT / "web"))
+    out = subprocess.run([_sys.executable, "-c", script], env=env,
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    voices, registry, overrides, narration_out, series_out = out.stdout.strip().splitlines()
+    assert voices == registry == overrides == str(root / "v"), out.stdout
+    # ...and the two narration roots that must never disagree.
+    assert narration_out == series_out == str(root / "o" / "narration"), out.stdout
+
+
 # -- archive -----------------------------------------------------------------
 
 def _wav(path: Path, seed: int = 1) -> None:

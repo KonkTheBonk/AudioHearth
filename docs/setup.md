@@ -46,9 +46,13 @@ All optional; every one has a working default.
 
 | variable | default | notes |
 |---|---|---|
-| `AUDIOBOOK_VAULT` | the UI's saved `vault_path`, else `~/AudioBookVault` | where character notes, scripts and audio are written |
-| `AUDIOBOOK_TTS_VOICES` | `/mnt/SteamSSD/ai-tts/voices` | the TTS deployment's voices directory |
-| `AUDIOBOOK_TTS_OUTPUT` | `/mnt/SteamSSD/ai-tts/output` | where the TTS server writes generated audio |
+| `AUDIOBOOK_PROJECTS_ROOT` | the UI's saved `projects_root`, else `/mnt/SteamSSD` | where New Project offers to create |
+| `AUDIOBOOK_PROJECT` | the UI's saved `current_project` | the loaded project, for one process — for a CLI script or a test that must not touch the running install |
+| `AUDIOBOOK_VAULT` | the loaded project's parent, else the UI's saved `vault_path`, else `~/AudioBookVault` | where character notes, scripts and audio are written |
+| `AUDIOBOOK_TTS_ROOT` | `/mnt/SteamSSD/ai-tts` | the TTS deployment, holding the compose file and both bind-mount symlinks |
+| `AUDIOBOOK_TTS_VOICES` | `/mnt/SteamSSD/ai-tts/voices` | the TTS deployment's voices directory — a symlink into the loaded project. Also where `.seed_registry.json` and `.archetype_seed_overrides.json` live, which is why they move together |
+| `AUDIOBOOK_TTS_OUTPUT` | `/mnt/SteamSSD/ai-tts/output` | where the TTS server writes generated audio — likewise a symlink into the loaded project |
+| `AUDIOBOOK_LLM_COMPOSE_DIR` | `/mnt/SteamSSD/ai-stack` | the compose project the Start/Stop LLM controls act on |
 | `AUDIOBOOK_LLAMA_CONFIG` | `/mnt/SteamSSD/ai-stack/models/config.ini` | read only to report each preset's real slot count in the UI |
 | `AUDIOBOOK_ENDPOINTS` | `endpoints.json` in the project root | where backend addresses are stored |
 
@@ -66,7 +70,7 @@ See [configuration.md](configuration.md). `AUDIOBOOK_READ_ONLY`, `AUDIOBOOK_PASS
 
 1. Start the LLM and TTS services (seed-vc can wait until stage 4).
 2. Launch the server with `./run.sh` (from anywhere — it resolves its own root), then open Step 1 → Advanced → model servers. Hit **Test** on each; it distinguishes "nothing answered" from "something answered but it isn't this service."
-3. Set the vault and output directories under **Paths**.
+3. Create a project under **Project** — name it, pick where it lives. That folder becomes the whole book: text, notes, voices, audio.
 4. Drop in a book.
 
 The resource panel shows live VRAM and which model each service currently holds — worth watching on the first run, because the pipeline unloads and swaps models between stages deliberately, and that is the main thing that will surprise you about the timings.

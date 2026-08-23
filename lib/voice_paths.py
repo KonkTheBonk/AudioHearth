@@ -24,7 +24,17 @@ exchange for every book's voices being self-contained in one folder.
 """
 from pathlib import Path
 
-VOICES_ROOT = Path("/mnt/SteamSSD/ai-tts/voices")
+import vault
+
+# Same override as lib/seed_registry.py and lib/generic_cast.py, which point
+# at .seed_registry.json and .archetype_seed_overrides.json INSIDE this tree.
+# They were parameterized and this was not, so setting AUDIOBOOK_TTS_VOICES
+# used to move the registry away from the voices it describes -- worse than no
+# configurability at all. See issue #11.
+#
+# Under the per-project layout this is a symlink into the loaded project, so
+# it resolves differently per project without the constant changing.
+VOICES_ROOT = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices")
 
 MAIN_CHARACTERS = "main_characters"
 GENERIC_VOICES = "generic_voices"
