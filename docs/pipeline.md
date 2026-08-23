@@ -38,7 +38,9 @@ Cleanup is only offered **before** anything has been derived from the text — o
 
 **Scene chunking** then converts prose into a script — a JSON array of lines, each with a speaker, the text as the author wrote it, an overall emotion, and per-sentence emotion tags. Chunks are processed in order with a rolling tail of context so dialogue attribution survives across boundaries.
 
-**Speaker resolution** is an optional second pass over the labels the chunker could not place. Chunking sees a narrow window — one chunk, three lines of rolling tail, and the chapter's cast — which is enough for almost every line and structurally insufficient for the rest. This pass re-asks about only the failures, giving the model the whole cast and ten script lines on *both* sides of the line in question, because prose names a speaker after they speak at least as often as before. It asks once per label rather than once per line, so a label appearing eleven times is one question.
+**Speaker resolution** is an optional second pass over the labels the chunker could not place. Chunking sees a narrow window — one chunk, three lines of rolling tail, and the chapter's cast — which is enough for almost every line and structurally insufficient for the rest. This pass re-asks about only the failures, giving the model the whole cast and a window of script on *both* sides of the line in question, because prose names a speaker after they speak at least as often as before.
+
+It asks **once per line**, not once per label. Batching a label's occurrences into one question spliced unrelated scenes together, and one answer cannot describe a label covering two speakers — which happens: one placeholder was three lines of one character and three of another inside a single conversation. The window is budgeted in characters rather than lines, because a script line runs from one word to four hundred, so a fixed line count bought a wildly varying amount of evidence.
 
 It proposes rather than writes. A wrong speaker is a silent error — the audio renders cleanly and is only wrong to the ear, hours later — so the pass defaults to a dry run and applying is a separate, deliberate step over the mapping you approved. It also declines: several candidates fitting a descriptor is not a licence to pick one, and a label left unresolved narrates through the generic-voice path, which is visible, rather than in the wrong character's voice, which is not.
 
@@ -48,13 +50,15 @@ It proposes rather than writes. A wrong speaker is a silent error — the audio 
 
 Each main-cast profile is enriched into TTS voice-design parameters — age bucket, pitch, vocal characteristics, and occasionally an articulation quirk — then rendered into a **neutral anchor** clip. Each character gets a permanent seed, recorded project-wide so no two characters are ever handed the same one.
 
+A finished voice can also be **imported** rather than generated. A pack — the neutral anchor and all sixteen emotion clips — is a portable object described by its own manifest, so a character can adopt one from elsewhere in the project or from another book entirely. This matters because a pack is addressed on disk by the character's name: rename a character between runs and their finished voice is stranded under the old name, with no way back short of renaming a folder by hand. Importing copies the clips, re-registers them under the new name, and carries the voice seed across so a later regeneration reproduces the same identity instead of drawing a new one.
+
 A pairwise speaker-embedding check flags characters who came out sounding alike. That matters more than it sounds: a cast tends to contain many middle-aged men, and demographic buckets alone do not separate them.
 
 ## 4. Emotion packs
 
 Rather than generating every emotion for every character, one shared **performance pool** is recorded per sex, and seed-vc transfers each character's timbre onto it. One actor's delivery becomes every character's delivery, in their own voice.
 
-The setting that decides whether this works is pitch conditioning: without it, emotional pitch range collapses and the ordering can even invert, so furious comes out lower-pitched than neutral.
+The setting that decides whether this works is pitch conditioning: without it, emotional pitch range collapses and the ordering can even invert, so furious comes out lower-pitched than neutral. It is opt-in in the seed-vc container (`SEEDVC_ENABLE_F0=1`) because it loads several GB of extra weights — see [setup](setup.md). The app reports whether the running container has it, since the parameters are rejected rather than ignored when it does not.
 
 ## 5. Recording booth
 

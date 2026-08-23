@@ -14,6 +14,8 @@ The LLM endpoint is a plain OpenAI-compatible API, so llama.cpp's server, ollama
 
 seed-vc is often deliberately down — it is only needed while building emotion packs, and it is heavy. The UI reports it as unavailable rather than failing.
 
+**seed-vc needs `SEEDVC_ENABLE_F0=1`** to honour pitch conditioning, which is what stage 4 depends on. It is off by default because the F0 stack is several GB of extra weights and VRAM. Set it in a file the container runtime reads (a `.env` beside the compose file), not in your shell: a shell-only value is lost the moment the container is recreated, and the symptom is a stage that starts rejecting requests it accepted yesterday, with nothing having changed in this repo. The app reports which mode the running container is in.
+
 ## Sizing the LLM server against *your* GPU
 
 **The numbers in this repo are measurements from one 16GB card. Do not copy them.** What transfers is the method, because the failure they prevent is silent.

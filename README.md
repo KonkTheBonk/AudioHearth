@@ -72,6 +72,8 @@ No test dependency — each file runs directly:
 .venv/bin/python tests/test_speaker_resolution.py      # second pass over unresolved labels
 .venv/bin/python tests/test_speaker_resolution_apply.py # its write path: a dry run writes nothing
 .venv/bin/python tests/test_cast_reconciliation.py     # cast vs. the notes it was built from
+.venv/bin/python tests/test_cluster_profile_link.py    # a cluster still finds its page after a rename
+.venv/bin/python tests/test_narration_presence.py      # narration gates speakers like every other stage
 
 # stale state -- leftovers that look live
 .venv/bin/python tests/test_stale_notes.py             # notes from a dead labelling scheme
@@ -85,6 +87,9 @@ No test dependency — each file runs directly:
 .venv/bin/python tests/test_unit_boundaries.py         # extraction-unit splitting
 .venv/bin/python tests/test_text_hygiene.py            # import-time text checks
 .venv/bin/python tests/test_voice_fingerprint.py       # narration reuse vs. voice changes
+.venv/bin/python tests/test_voice_packs.py             # importing a finished voice pack
+.venv/bin/python tests/test_cancel_partial_unit.py     # a cancelled unit is discarded, not written
+.venv/bin/python tests/test_atomic_write_dirs.py       # a write creates the directory it writes into
 .venv/bin/python tests/test_export.py                  # m4b packaging and chapter markers
 .venv/bin/python tests/test_origin_gate.py             # cross-origin gating
 .venv/bin/python tests/test_entrypoints.py             # every script runs from a fresh clone
