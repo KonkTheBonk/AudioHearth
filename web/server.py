@@ -2035,6 +2035,34 @@ def neutral_voice_audio(character: str):
 # -- voice pack import -------------------------------------------------------------------------
 
 
+def _resolve_pack_root(raw: str = None) -> Path:
+    """Where to look for voice packs.
+
+    This machine's OWN voices root is always allowed. It is configuration, not
+    a user-supplied path, and every other voice endpoint already reads and
+    writes under it unconditionally -- gating it behind the browse allowlist
+    refused the common case (adopting a pack already on this machine) unless
+    the user had listed the TTS voices directory in AUDIOBOOK_ALLOWED_ROOTS,
+    which nothing tells them to do. Found immediately on the first real import.
+
+    Anything else is a genuine browse target and goes through
+    access.check_path, the same gate as the settings paths.
+    """
+    if not raw:
+        return voice_paths.VOICES_ROOT
+    root = voice_paths.VOICES_ROOT.resolve()
+    try:
+        resolved = Path(raw).expanduser().resolve()
+    except OSError:
+        resolved = Path(raw).expanduser()
+    if resolved == root or root in resolved.parents:
+        return resolved
+    try:
+        return Path(access.check_path(raw, "pack folder"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/voices/packs/available")
 def available_voice_packs(path: str = None):
     """Voice packs this character could adopt.
@@ -2052,10 +2080,7 @@ def available_voice_packs(path: str = None):
     """
     name = config.book_name()
     if path:
-        try:
-            root = Path(access.check_path(path, "pack folder"))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
+        root = _resolve_pack_root(path)
         if not root.is_dir():
             raise HTTPException(400, f"{root} is not a directory.")
         packs = [pk for book in sorted(p.name for p in root.iterdir() if p.is_dir())
@@ -2095,13 +2120,7 @@ def import_voice_pack_endpoint(req: ImportPackRequest):
     character = all_characters[req.index]
     character_name = character["name"]
 
-    if req.root:
-        try:
-            root = Path(access.check_path(req.root, "pack folder"))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-    else:
-        root = voice_paths.VOICES_ROOT
+    root = _resolve_pack_root(req.root)
 
     def run(progress_callback, cancel_event):
         result = voice_packs.import_pack(
@@ -2136,13 +2155,7 @@ def import_archetype_pool_endpoint(req: ImportPoolRequest):
     the new book's name, not a reference to the old one.
     """
     name = config.book_name()
-    if req.root:
-        try:
-            root = Path(access.check_path(req.root, "pack folder"))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-    else:
-        root = voice_paths.VOICES_ROOT
+    root = _resolve_pack_root(req.root)
     if req.book == name and str(root) == str(voice_paths.VOICES_ROOT):
         raise HTTPException(400, "That is this book's own pool -- pick another project to import from.")
 

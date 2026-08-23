@@ -271,6 +271,33 @@ def test_emotion_reference_packs_have_no_neutral():
 
 # -- the browse gate --------------------------------------------------------
 
+def test_this_machines_own_voices_root_needs_no_allowlist_entry():
+    """The first real import failed on exactly this. The picker sends each
+    pack's own root, which for a local pack IS voice_paths.VOICES_ROOT -- and
+    putting that through the browse allowlist refused the common case, since
+    nothing tells anyone to list the TTS voices directory in
+    AUDIOBOOK_ALLOWED_ROOTS. It is configuration, not a user-supplied path."""
+    sys.path.insert(0, str(ROOT / "web"))
+    import os
+    os.environ["AUDIOBOOK_ALLOWED_ROOTS"] = str(ROOT)  # deliberately excludes VOICES_ROOT
+    for mod in ("server",):
+        sys.modules.pop(mod, None)
+    import server
+    try:
+        assert server._resolve_pack_root(str(voice_paths.VOICES_ROOT)) == voice_paths.VOICES_ROOT.resolve()
+        inside = voice_paths.VOICES_ROOT / "Some Book"
+        assert server._resolve_pack_root(str(inside)) == inside.resolve()
+        try:
+            server._resolve_pack_root("/etc")
+            raise AssertionError("a path outside both the voices root and the allowlist was accepted")
+        except AssertionError:
+            raise
+        except Exception:
+            pass
+    finally:
+        os.environ.pop("AUDIOBOOK_ALLOWED_ROOTS", None)
+
+
 def test_browsing_outside_the_allowlist_is_refused():
     """The app has no authentication of its own, so the browse path reuses the
     allowlist that guards PATCH /api/config rather than inventing a weaker one."""
