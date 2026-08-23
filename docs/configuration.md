@@ -1,13 +1,62 @@
 # Configuration
 
+## Projects
+
+A project is **one self-contained folder**. Everything about a book lives inside it and nothing outside it is referenced:
+
+```
+<projects root>/
+  <project>/
+    <project>.absp        settings, used seeds, source metadata (JSON)
+    book/                 source text, chapter/volume maps, the original epub or pdf
+    Chapter …/            Phase A notes
+    Characters/           consolidated cast pages
+    script/               chunked scripts and accepted rewrite patches
+    narration/            manifests and assembled chapter audio
+    voices/               reference clips     — bind-mounted into the TTS containers at /voices
+    audio/                rendered chunks     — bind-mounted into the TTS containers at /output
+```
+
+Managed from **Step 1 → Project**: *New project*, *Load project*, *Archive*, *Restore*. There is no save button — every stage writes through to disk as it goes.
+
+`.absp` is ordinary JSON; the extension exists so a file picker can filter for it and so it is never confused with the dozen other `.json` files a project carries. Discovery globs `*.absp` one level under the projects root, and the canonical name comes from **inside** the file, so renaming the folder or the manifest breaks nothing.
+
+**Loading a project restarts the TTS containers.** `ai-tts/voices` and `ai-tts/output` are symlinks into the loaded project, and podman resolves a bind-mount source when the container is *created* — so a running container keeps the old one until it is recreated. That is why switching is refused (409) while any job is running: the restart would kill it mid-render.
+
+- `$AUDIOBOOK_PROJECTS_ROOT` → the saved `projects_root` → `/mnt/SteamSSD` decides where *New project* offers to create.
+- `$AUDIOBOOK_PROJECT` overrides the loaded project for one process — useful for a CLI script or a test that must not touch the running install's config.
+
+### Archiving
+
+*Archive* writes the whole project to one `.tar` with the audio stored as FLAC — about 53% of the original on real clips, measured over 5.9 GB of this pipeline's output. No format options are offered: FLAC is the only lever that matters, and gzip or xz over already-FLAC data buys another ~2% for between 2 and 31 extra minutes. Encoding runs across eight workers, which is the difference between roughly 34 minutes and 5 for a finished book.
+
+*Restore* unpacks and decodes back to wav. It does **not** load the result — restoring and switching are different decisions, and only switching restarts the containers.
+
+Write archives **outside** the projects root: one sitting beside the projects would be listed as a project, swept into the next archive, and deleted by anything that cleans a project folder.
+
+### Migrating an existing install
+
+An install created before this layout has its book spread over four places — the vault, `web/data/`, `ai-tts/voices/<book>/` and `ai-tts/output/narration/<book>/`. Step 1 shows what would move and offers to do it once.
+
+Nothing is regenerated and nothing is deleted. The two TTS trees are shared between books, so they are *renamed aside* (`voices.pre-project-<stamp>`) rather than emptied — this book's subtree is moved out of the backup into the project, and every other book stays there awaiting its own migration. That is also what makes the whole thing reversible by hand.
+
 ## Paths
 
-Set from **Step 1 → Paths**, or from the environment.
+Set from **Step 1 → Paths**, or from the environment. These are the pre-project settings; once a project is loaded it supplies both, and these fields become the fallback for an install that has not migrated yet.
 
-- **Vault** — where character notes, scripts and audio are written. Resolved as `$AUDIOBOOK_VAULT` → the vault saved in the UI → `~/AudioBookVault` (`lib/vault.py`). Setting it in the UI is enough; the CLI scripts read the same source.
-- **Output directory** — converted book text, chapter maps and uploads. Defaults to `web/data/`.
+- **Vault** — where character notes, scripts and audio are written. Resolved as `$AUDIOBOOK_VAULT` → the loaded project's parent → the vault saved in the UI → `~/AudioBookVault` (`lib/vault.py`). Setting it in the UI is enough; the CLI scripts read the same source.
+- **Output directory** — converted book text, chapter maps and uploads. `<project>/book/` when a project is loaded, otherwise `web/data/`.
 
-Both are validated against an allowlist of roots before being saved. The default allows the home directory and the project; `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) changes it. This matters because the vault path is the tree that "reset this book" deletes under — an unvalidated value there turns a settings field into arbitrary deletion.
+Both are validated against an allowlist of roots before being saved, as are the project endpoints' paths. The default allows the repo, the parents of whatever is already configured, and the configured projects root itself; `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) changes it. This matters because the vault path is the tree that "reset this book" deletes under — an unvalidated value there turns a settings field into arbitrary deletion.
+
+## Seeds
+
+Two questions with two different scopes, in two places (`lib/seed_registry.py`):
+
+- **Bad seeds** — a seed that renders male however the instruct is worded does that on every machine, so it is a property of the model. `bad_seeds.json` at the repo root is tracked and shipped; `web/bad_seeds.local.json` is gitignored and holds what this machine discovered. Reads union both. Writes only ever touch the local file, so a generation run never dirties the working tree and a pull never conflicts — promoting a local finding into the shipped list stays a deliberate act.
+- **Used seeds** — only unique within one cast, so they live in `<project>.absp`. Two projects may safely reuse a seed.
+
+Both only gate *automatic* suggestion. A seed typed by hand always proceeds.
 
 ## Model server addresses
 

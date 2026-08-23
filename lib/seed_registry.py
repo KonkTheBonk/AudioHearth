@@ -1,35 +1,58 @@
-"""Project-wide seed registry -- tracks every voice_seed ever assigned to a
-character or generic-cast archetype, and every seed confirmed to produce an
-implausible result, so a bad or already-claimed seed is never silently
-handed out again.
+"""Which seeds must never be handed out again, and which are already claimed.
 
-Deliberately project-wide, not per-book: the problem this exists for (a
-"stuck" seed producing a mismatched voice regardless of instruct wording --
-e.g. seed 1018 always rendering young male, or seeds 9109/9110 always
-rendering the "middle-aged female" archetypes male) is a property of the
-seed against this TTS model, not something scoped to one book or character.
+These are two different questions with two different scopes, and this module
+used to conflate them in one file under the TTS voices root:
 
-This only gates *automatic* suggestion (resolve_seed, random-draw retries).
-A user typing a specific seed by hand always proceeds regardless of what
-this registry says -- that's a deliberate override, not a mistake to
-prevent.
+  BAD -- the seed renders wrong against the MODEL. A seed that comes out male
+  however the instruct is worded (9110 against the "middle-aged female"
+  archetype is the confirmed case) does that on every machine and in every
+  book, so it is a property of the app's model, not of one user's state. Two
+  files, unioned on read:
 
-`mark_used`/`mark_bad` hold `fileio.path_lock(REGISTRY_PATH)` across their
-read-modify-write. jobs.BookBusyError does NOT cover this file: it is keyed
-on book_name, while this registry is deliberately project-wide (see above),
-so two books generating at once is the intended use and is exactly the case
-BookBusyError permits. Without the lock, two interleaved mark_used calls
-lose one seed's claim -- and that seed then gets handed to a different
-character, which is the one outcome this module exists to prevent.
+      bad_seeds.json            repo root, TRACKED and SHIPPED, curated.
+      web/bad_seeds.local.json  gitignored, whatever THIS machine found.
+
+  `mark_bad` only ever writes the local file, so a generation run never
+  dirties the working tree and a pull never conflicts. Promoting a local
+  discovery into the shipped list stays a deliberate act -- see bad_seeds.json.
+
+  USED -- the seed is already somebody's voice. That only matters within one
+  cast, and voices are namespaced per project now (voice_paths dropped its
+  <book> segment), so two projects may safely reuse a seed. Lives in
+  `<project>.absp` under `used_seeds`, via lib/projects.py.
+
+Both halves only gate *automatic* suggestion (resolve_seed, random-draw
+retries). A user typing a specific seed by hand always proceeds regardless --
+that is a deliberate override, not a mistake to prevent.
+
+While no project is loaded -- an install still on the old vault layout, or the
+window between starting the server and opening a project -- `used` falls back
+to the legacy machine-wide `.seed_registry.json` so nothing changes behaviour
+before the migration runs. `migrate_to_project_layout` splits that file: bad
+entries to the local bad-seed file, used entries into the project manifest.
+
+Writes hold `fileio.path_lock` across their read-modify-write. jobs.BookBusyError
+does not cover either file: it is keyed on book name, and two projects
+generating at once is the intended use. Without the lock, two interleaved
+claims lose one seed -- and that seed then goes to a different character,
+which is the one outcome this module exists to prevent.
 """
 import json
 import random
 from pathlib import Path
 
 import fileio
+import projects
 import vault
 
-REGISTRY_PATH = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices") / ".seed_registry.json"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+SHIPPED_BAD_PATH = _REPO_ROOT / "bad_seeds.json"
+LOCAL_BAD_PATH = _REPO_ROOT / "web" / "bad_seeds.local.json"
+
+# Pre-migration fallback only. Still read (and still written, while no project
+# is loaded) so an install that has not migrated behaves exactly as before.
+LEGACY_REGISTRY_PATH = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices") / ".seed_registry.json"
 
 # Range for a fresh random draw (archetype "randomize" regeneration, or a
 # future auto-retry after a bad seed) -- kept well clear of
@@ -42,69 +65,129 @@ RANDOM_SEED_MAX = 999999
 _MAX_RANDOM_ATTEMPTS = 50
 
 
-def _load() -> dict:
-    if not REGISTRY_PATH.is_file():
+def _read_json(path: Path) -> dict:
+    if not Path(path).is_file():
         return {}
     try:
-        return json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
-def _save(registry: dict) -> None:
-    REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fileio.atomic_write_text(REGISTRY_PATH, json.dumps(registry, indent=2, ensure_ascii=False, sort_keys=True))
+# -- bad seeds ---------------------------------------------------------------
+
+def _bad_file(path: Path) -> dict:
+    seeds = _read_json(path).get("seeds")
+    return {str(k): v for k, v in seeds.items()} if isinstance(seeds, dict) else {}
 
 
-def mark_used(seed: int, owner: str) -> None:
-    """Record that `seed` is currently assigned to `owner` (e.g. a
-    character name or archetype name) -- informational, and what makes a
-    fresh automatic suggestion skip it for anyone else. Never downgrades an
-    existing "bad" status -- a seed that failed the acoustic gate stays
-    excluded from future suggestions even if something else briefly claims
-    it in the meantime.
+def bad_seeds() -> dict:
+    """Every seed known to render wrong, shipped and local unioned.
+
+    Local wins on a collision: a machine that has re-confirmed a shipped
+    entry with a better reason should keep its own wording.
     """
-    with fileio.path_lock(REGISTRY_PATH):
-        registry = _load()
-        entry = registry.setdefault(str(seed), {"status": "used", "owners": []})
-        if entry["status"] != "bad":
-            entry["status"] = "used"
-        if owner not in entry["owners"]:
-            entry["owners"].append(owner)
-        _save(registry)
+    merged = _bad_file(SHIPPED_BAD_PATH)
+    merged.update(_bad_file(LOCAL_BAD_PATH))
+    return merged
+
+
+def is_bad(seed) -> bool:
+    return str(seed) in bad_seeds()
 
 
 def mark_bad(seed: int, reason: str = "") -> None:
-    """Record that `seed` produced a confirmed-implausible result (e.g.
-    failed the gender acoustic-plausibility gate) -- excluded from every
-    future automatic suggestion, project-wide, regardless of which
-    character/archetype it was tried against.
+    """Record that `seed` produced a confirmed-implausible result.
+
+    Always writes the LOCAL file, never the shipped one -- see the header.
     """
-    with fileio.path_lock(REGISTRY_PATH):
-        registry = _load()
-        entry = registry.setdefault(str(seed), {"status": "bad", "owners": []})
-        entry["status"] = "bad"
-        entry["reason"] = reason
-        _save(registry)
+    with fileio.path_lock(LOCAL_BAD_PATH):
+        data = _read_json(LOCAL_BAD_PATH)
+        seeds = data.get("seeds")
+        if not isinstance(seeds, dict):
+            seeds = {}
+        seeds[str(seed)] = {"reason": reason}
+        payload = {"schema": 1, "seeds": seeds}
+        LOCAL_BAD_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fileio.atomic_write_text(LOCAL_BAD_PATH, json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
 
 
-def status(seed: int) -> dict | None:
-    return _load().get(str(seed))
+# -- used seeds --------------------------------------------------------------
+
+def _legacy() -> dict:
+    return _read_json(LEGACY_REGISTRY_PATH)
 
 
-def is_available(seed: int) -> bool:
+def used_seeds(project_dir=None) -> dict:
+    """{seed: [owners]} for the active project, or the legacy registry's
+    `used` entries while no project is loaded."""
+    project_dir = project_dir or projects.active_project()
+    if project_dir is not None:
+        return projects.used_seeds(project_dir)
+    return {seed: entry.get("owners") or []
+            for seed, entry in _legacy().items() if entry.get("status") == "used"}
+
+
+def mark_used(seed: int, owner: str, project_dir=None) -> None:
+    """Record that `seed` is currently assigned to `owner` (a character or
+    archetype name) -- informational, and what makes a fresh automatic
+    suggestion skip it for anyone else.
+
+    A seed already known bad stays bad: claiming it does not clear it, so a
+    seed that failed the acoustic gate is still excluded from suggestions
+    even once something else holds it.
+    """
+    project_dir = project_dir or projects.active_project()
+    if project_dir is not None:
+        projects.mark_seed_used(project_dir, seed, owner)
+        return
+    with fileio.path_lock(LEGACY_REGISTRY_PATH):
+        registry = _legacy()
+        entry = registry.setdefault(str(seed), {"status": "used", "owners": []})
+        if entry.get("status") != "bad":
+            entry["status"] = "used"
+        if owner not in entry["owners"]:
+            entry["owners"].append(owner)
+        LEGACY_REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fileio.atomic_write_text(LEGACY_REGISTRY_PATH,
+                                 json.dumps(registry, indent=2, ensure_ascii=False, sort_keys=True))
+
+
+# -- the combined question ---------------------------------------------------
+
+def status(seed: int, project_dir=None) -> dict | None:
+    """What is known about `seed`, in the old registry's shape, or None.
+
+    Bad outranks used: a seed that renders wrong is worth reporting as such
+    even while a character still holds it.
+    """
+    key = str(seed)
+    bad = bad_seeds().get(key)
+    if bad is not None:
+        return {"status": "bad", "reason": bad.get("reason", ""),
+                "owners": used_seeds(project_dir).get(key) or []}
+    owners = used_seeds(project_dir).get(key)
+    if owners is not None:
+        return {"status": "used", "owners": owners}
+    return None
+
+
+def is_available(seed: int, project_dir=None) -> bool:
     """Whether `seed` is safe to hand out as a FRESH automatic suggestion --
-    not already claimed by something else, and not marked bad. Deliberately
-    simple (used-or-bad both block a fresh suggestion) -- a caller that
-    wants to reuse a seed already assigned to a SPECIFIC owner (e.g. a
-    character's own permanent identity) does that by reading the owner's
+    not marked bad anywhere, and not already claimed in this project.
+
+    Deliberately simple (used-or-bad both block a fresh suggestion): a caller
+    that wants to reuse a seed already assigned to a SPECIFIC owner -- a
+    character's own permanent identity -- does that by reading the owner's
     stored voice_seed directly, not through this function.
     """
-    entry = _load().get(str(seed))
-    return entry is None or entry.get("status") not in ("used", "bad")
+    key = str(seed)
+    return key not in bad_seeds() and key not in used_seeds(project_dir)
 
 
-def pick_random_available(min_val: int = RANDOM_SEED_MIN, max_val: int = RANDOM_SEED_MAX) -> int:
+def pick_random_available(min_val: int = RANDOM_SEED_MIN, max_val: int = RANDOM_SEED_MAX,
+                          project_dir=None) -> int:
     """Draw a fresh random seed not already used or marked bad. Bounded
     attempt count rather than an unbounded loop -- if the range is somehow
     exhausted (astronomically unlikely at this range size), raises rather
@@ -119,11 +202,14 @@ def pick_random_available(min_val: int = RANDOM_SEED_MIN, max_val: int = RANDOM_
     failed attempts the common case. The range is 980,000 wide against a cast
     in the dozens, so a collision needs two draws to land on the same value
     inside one generation window.
+
+    Both lookups are read once, outside the loop: at 50 attempts the previous
+    version re-read the registry file up to 50 times per draw.
     """
-    registry = _load()
+    bad, used = bad_seeds(), used_seeds(project_dir)
     for _ in range(_MAX_RANDOM_ATTEMPTS):
-        candidate = random.randint(min_val, max_val)
-        entry = registry.get(str(candidate))
-        if entry is None or entry.get("status") not in ("used", "bad"):
-            return candidate
-    raise RuntimeError(f"Couldn't find an available seed in [{min_val}, {max_val}] after {_MAX_RANDOM_ATTEMPTS} attempts.")
+        candidate = str(random.randint(min_val, max_val))
+        if candidate not in bad and candidate not in used:
+            return int(candidate)
+    raise RuntimeError(f"Couldn't find an available seed in [{min_val}, {max_val}] "
+                       f"after {_MAX_RANDOM_ATTEMPTS} attempts.")

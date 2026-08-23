@@ -37,3 +37,8 @@ deploy/cloudflared/*.json
 .DS_Store
 Thumbs.db
 temp_feedback/                  # audits and review notes stay local, like local/feedback/
+
+# Bad seeds THIS machine discovered at runtime. The curated, shipped half is
+# bad_seeds.json at the repo root and is tracked; this one must not be, so a
+# normal generation run never dirties the tree and a pull never conflicts.
+web/bad_seeds.local.json

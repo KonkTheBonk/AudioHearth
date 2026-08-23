@@ -85,6 +85,7 @@ async function refreshConfig() {
   document.getElementById("path-vault").value = cfg.vault_path;
   document.getElementById("book-tag").textContent = cfg.book_name || "no book loaded";
   if (cfg.read_only) enableReadOnlyMode();
+  await refreshProjects();
   return cfg;
 }
 
@@ -153,6 +154,180 @@ function enableReadOnlyMode() {
     childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"],
   });
 }
+
+// -- projects ------------------------------------------------------------------
+// A project is one self-contained folder (lib/projects.py). Loading one
+// repoints the vault, the book text and BOTH TTS bind mounts at once, so the
+// server refuses it while anything is running -- this only has to report that
+// refusal, not prevent it.
+
+async function refreshProjects() {
+  let info;
+  try {
+    info = await api("/api/projects");
+  } catch (e) {
+    document.getElementById("project-status").textContent = e.message;
+    return null;
+  }
+  state.projects = info;
+
+  const picker = document.getElementById("project-picker");
+  picker.innerHTML = info.projects.length
+    ? info.projects.map(p => `<option value="${p.path}"${p.path === info.current ? " selected" : ""}>${p.name}</option>`).join("")
+    : `<option value="">no projects under ${info.root}</option>`;
+
+  const current = info.projects.find(p => p.path === info.current);
+  document.getElementById("project-title").textContent =
+    current ? current.name : (info.current ? info.current : "No project loaded");
+  document.getElementById("project-sub").textContent =
+    info.current ? info.current : `Projects root: ${info.root}`;
+
+  // The mounts and the loaded project can disagree -- a manual podman
+  // restart, or a switch that half-failed. The symptom is that everything
+  // renders into the wrong project's folder, which is silent, so say it.
+  const warn = document.getElementById("mount-warning");
+  const expected = info.current ? `${info.current}/voices` : null;
+  warn.textContent = (expected && info.mounts.voices !== expected)
+    ? `The TTS voices mount points at ${info.mounts.voices}, not this project. Load the project again to rebind it.`
+    : "";
+
+  await refreshMigrationBanner(info);
+  return info;
+}
+
+async function refreshMigrationBanner(info) {
+  const banner = document.getElementById("migrate-banner");
+  if (info.current) { banner.hidden = true; return; }
+  let plan;
+  try {
+    plan = await api("/api/projects/migration-plan");
+  } catch (e) {
+    banner.hidden = true;                 // no book ingested yet
+    return;
+  }
+  const gb = (plan.total_bytes / 1e9).toFixed(1);
+  const where = plan.moves.map(m => `${m.what}: ${m.from}`).join("\n");
+  document.getElementById("migrate-summary").innerHTML =
+    `${gb} GB across ${plan.moves.length} locations would move into <strong>${plan.project_dir}</strong>. ` +
+    `Nothing is regenerated and nothing is deleted -- the two shared TTS folders are renamed aside, ` +
+    `not emptied, so every other book stays where it is.` +
+    (plan.problems.length ? `<div style="margin-top:6px">Blocked: ${plan.problems.join("; ")}</div>` : "") +
+    `<div style="margin-top:6px;font-size:12px;white-space:pre-line;color:var(--color-neutral-700)">${where}</div>`;
+  document.getElementById("migrate-btn").disabled = plan.problems.length > 0;
+  banner.hidden = false;
+}
+
+document.getElementById("load-project-btn").addEventListener("click", async () => {
+  const path = document.getElementById("project-picker").value;
+  if (!path) return;
+  const status = document.getElementById("project-status");
+  status.textContent = "Switching -- the TTS containers are being rebound...";
+  try {
+    await api("/api/projects/load", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    location.reload();                    // every panel's data belongs to the old project
+  } catch (e) {
+    status.textContent = e.message;
+  }
+});
+
+document.getElementById("new-project-btn").addEventListener("click", async () => {
+  const name = prompt("Name for the new project (this becomes the folder name):");
+  if (!name) return;
+  const root = prompt("Where should it live?", state.projects ? state.projects.root : "");
+  if (!root) return;
+  const status = document.getElementById("project-status");
+  status.textContent = "Creating...";
+  try {
+    await api("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, root }),
+    });
+    location.reload();
+  } catch (e) {
+    status.textContent = e.message;
+  }
+});
+
+document.getElementById("archive-project-btn").addEventListener("click", async () => {
+  const info = state.projects;
+  if (!info || !info.current) { alert("Load a project first."); return; }
+  const name = info.projects.find(p => p.path === info.current)?.name || "project";
+  // Outside the projects root by default: an archive sitting beside the
+  // projects gets listed as one, backed up into the next archive, and swept
+  // by anything that cleans a project folder.
+  const dest = prompt("Write the archive where?", `${info.root}/${name}.tar`);
+  if (!dest) return;
+  const status = document.getElementById("project-status");
+  try {
+    const { job_id } = await api("/api/projects/archive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dest }),
+    });
+    runJob(job_id, {
+      summaryEl: status,
+      onEvent: (payload) => { if (payload.message) status.textContent = payload.message; },
+      onDone: (payload) => {
+        const r = payload.result || {};
+        status.textContent = r.archive
+          ? `Wrote ${r.archive} -- ${(r.bytes / 1e9).toFixed(2)} GB from ${(r.original_bytes / 1e9).toFixed(2)} GB.`
+          : "Done.";
+      },
+    });
+  } catch (e) {
+    status.textContent = e.message;
+  }
+});
+
+document.getElementById("restore-project-btn").addEventListener("click", async () => {
+  const info = state.projects;
+  const source = prompt("Path to a project archive (.tar):", info ? `${info.root}/` : "");
+  if (!source) return;
+  const status = document.getElementById("project-status");
+  try {
+    const { job_id } = await api("/api/projects/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archive: source }),
+    });
+    runJob(job_id, {
+      summaryEl: status,
+      onEvent: (payload) => { if (payload.message) status.textContent = payload.message; },
+      // Deliberately not loaded afterwards: restoring is not the same
+      // decision as switching, and switching restarts the TTS containers.
+      onDone: async () => { await refreshProjects(); },
+    });
+  } catch (e) {
+    status.textContent = e.message;
+  }
+});
+
+document.getElementById("migrate-btn").addEventListener("click", async () => {
+  if (!confirm(
+    "Move this book into a single project folder?\n\n" +
+    "Nothing is regenerated and nothing is deleted, but tens of gigabytes are " +
+    "moved and the TTS containers are restarted at the end. Do not close this page."
+  )) return;
+  const btn = document.getElementById("migrate-btn");
+  btn.disabled = true;
+  const status = document.getElementById("migrate-status");
+  try {
+    const { job_id } = await api("/api/projects/migrate", { method: "POST" });
+    runJob(job_id, {
+      summaryEl: status,
+      onEvent: (payload) => { if (payload.message) status.textContent = payload.message; },
+      onDone: () => location.reload(),
+    });
+  } catch (e) {
+    status.textContent = e.message;
+    btn.disabled = false;
+  }
+});
 
 document.getElementById("save-paths-btn").addEventListener("click", async () => {
   await api("/api/config", {

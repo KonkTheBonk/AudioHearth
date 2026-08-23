@@ -1,0 +1,585 @@
+"""One project = one self-contained folder.
+
+    .venv/bin/python tests/test_project_layout.py
+
+Covers lib/projects.py, the seed-registry split, lib/tts_mounts.py and
+lib/migration.py. Everything runs against temp directories -- no podman, no
+TTS server, no real vault -- because the whole point of the layout is that a
+project is just a folder.
+
+The one test worth reading before changing anything here is the sidecar one:
+`_already_registered` decides a pack is registered by the presence of its
+`.reference.txt` files, and those travel with the wavs in any move. Getting
+that wrong means every downstream check reports a complete pack while the
+server has never heard the name, and narration then fails on every line with
+nothing saying why.
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(ROOT / "web"))
+
+import projects        # noqa: E402
+import seed_registry   # noqa: E402
+import tts_mounts      # noqa: E402
+import migration       # noqa: E402
+import archive         # noqa: E402
+
+
+def _sandbox_config(path: Path):
+    """Point lib/projects at a throwaway web/config.json.
+
+    migration.migrate() ends by making the new folder the loaded project.
+    Without this the suite would repoint the running install -- switching the
+    user's project, and both TTS mounts, out from under them.
+    """
+    previous = projects.CONFIG_PATH
+    projects.CONFIG_PATH = path
+    return previous
+
+
+def _tmp() -> Path:
+    return Path(tempfile.mkdtemp())
+
+
+# -- the project folder ------------------------------------------------------
+
+def test_create_makes_the_four_subfolders_and_a_manifest():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    for sub in projects.SUBDIRS:
+        assert (project / sub).is_dir(), sub
+    assert (project / f"A Book{projects.MANIFEST_SUFFIX}").is_file()
+    assert projects.is_project(project)
+
+
+def test_create_refuses_an_existing_project():
+    root = _tmp()
+    projects.create(root, "A Book")
+    try:
+        projects.create(root, "A Book")
+    except FileExistsError:
+        return
+    raise AssertionError("creating over an existing project should refuse")
+
+
+def test_the_canonical_name_comes_from_inside_the_file():
+    """So renaming the folder, or the manifest, does not break the project."""
+    root = _tmp()
+    project = projects.create(root, "Original Name")
+    renamed = root / "some other folder"
+    project.rename(renamed)
+    assert projects.load(renamed)["name"] == "Original Name"
+    assert projects.discover(root)[0]["name"] == "Original Name"
+
+
+def test_two_manifests_are_ambiguous_and_not_a_project():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    (project / f"Another{projects.MANIFEST_SUFFIX}").write_text("{}")
+    assert projects.manifest_path(project) is None
+    assert not projects.is_project(project)
+
+
+def test_a_corrupt_manifest_falls_back_to_defaults():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.manifest_path(project).write_text("{not json", encoding="utf-8")
+    loaded = projects.load(project)
+    assert loaded["cast_tiering"] == {"min_chars": 3000, "min_chapters": 2}
+
+
+def test_settings_round_trip_and_merge_a_level_deep():
+    """A manifest written by an older schema is missing whole sections, not
+    single keys -- so the merge has to reach inside each one."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.save(project, {"cast_tiering": {"min_chars": 2000}})
+    tiering = projects.load(project)["cast_tiering"]
+    assert tiering == {"min_chars": 2000, "min_chapters": 2}, tiering
+
+
+def test_an_unknown_key_is_dropped():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.save(project, {"nonsense": 1})
+    assert "nonsense" not in projects.load(project)
+
+
+def test_discover_is_one_level_deep_and_skips_plain_folders():
+    root = _tmp()
+    projects.create(root, "One")
+    projects.create(root, "Two")
+    (root / "not a project").mkdir()
+    nested = root / "deeper"
+    nested.mkdir()
+    projects.create(nested, "Hidden")
+    names = {p["name"] for p in projects.discover(root)}
+    assert names == {"One", "Two"}, names
+
+
+# -- seeds -------------------------------------------------------------------
+
+def test_used_seeds_live_in_the_manifest():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.mark_seed_used(project, 1009, "Jax Sanguis")
+    projects.mark_seed_used(project, 1009, "Jax Sanguis")
+    projects.mark_seed_used(project, 1010, "Miren")
+    assert projects.used_seeds(project) == {"1009": ["Jax Sanguis"], "1010": ["Miren"]}
+    stored = json.loads(projects.manifest_path(project).read_text(encoding="utf-8"))
+    assert stored["used_seeds"]["1009"] == ["Jax Sanguis"]
+
+
+def test_two_projects_may_reuse_a_seed():
+    """The whole reason used-seeds moved out of the machine-wide registry."""
+    root = _tmp()
+    one, two = projects.create(root, "One"), projects.create(root, "Two")
+    projects.mark_seed_used(one, 1009, "Jax")
+    assert not seed_registry.is_available(1009, project_dir=one)
+    assert seed_registry.is_available(1009, project_dir=two)
+
+
+def test_mark_bad_writes_the_local_file_and_never_the_shipped_one():
+    """A pull must never conflict because a generation run marked a seed."""
+    root = _tmp()
+    shipped, local = seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH
+    shipped_before = shipped.read_text(encoding="utf-8") if shipped.is_file() else None
+    seed_registry.SHIPPED_BAD_PATH = root / "bad_seeds.json"
+    seed_registry.LOCAL_BAD_PATH = root / "bad_seeds.local.json"
+    try:
+        seed_registry.SHIPPED_BAD_PATH.write_text(
+            json.dumps({"schema": 1, "seeds": {"9110": {"reason": "always male"}}}))
+        seed_registry.mark_bad(4242, "F0 implausible")
+        assert not json.loads(seed_registry.SHIPPED_BAD_PATH.read_text())["seeds"].get("4242")
+        assert json.loads(seed_registry.LOCAL_BAD_PATH.read_text())["seeds"]["4242"]["reason"] == "F0 implausible"
+        # ...and reads union both.
+        assert seed_registry.is_bad(9110) and seed_registry.is_bad(4242)
+    finally:
+        seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH = shipped, local
+    if shipped_before is not None:
+        assert shipped.read_text(encoding="utf-8") == shipped_before, "the shipped file was modified"
+
+
+def test_is_available_consults_bad_and_used_together():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    shipped, local = seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH
+    seed_registry.SHIPPED_BAD_PATH = root / "bad_seeds.json"
+    seed_registry.LOCAL_BAD_PATH = root / "bad_seeds.local.json"
+    try:
+        seed_registry.SHIPPED_BAD_PATH.write_text(json.dumps({"schema": 1, "seeds": {"77": {}}}))
+        projects.mark_seed_used(project, 88, "Someone")
+        assert not seed_registry.is_available(77, project_dir=project)   # bad
+        assert not seed_registry.is_available(88, project_dir=project)   # used
+        assert seed_registry.is_available(99, project_dir=project)
+        drawn = seed_registry.pick_random_available(project_dir=project)
+        assert drawn not in (77, 88)
+    finally:
+        seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH = shipped, local
+
+
+def test_a_bad_seed_stays_bad_once_something_claims_it():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    shipped, local = seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH
+    seed_registry.SHIPPED_BAD_PATH = root / "bad_seeds.json"
+    seed_registry.LOCAL_BAD_PATH = root / "bad_seeds.local.json"
+    try:
+        seed_registry.SHIPPED_BAD_PATH.write_text(json.dumps({"schema": 1, "seeds": {"55": {"reason": "male"}}}))
+        projects.mark_seed_used(project, 55, "Someone")
+        assert seed_registry.status(55, project_dir=project)["status"] == "bad"
+        assert not seed_registry.is_available(55, project_dir=project)
+    finally:
+        seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH = shipped, local
+
+
+# -- mounts ------------------------------------------------------------------
+
+def test_repoint_links_both_mounts_at_the_project():
+    root, tts_root = _tmp(), _tmp()
+    project = projects.create(root, "A Book")
+    original = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = tts_root
+    try:
+        tts_mounts.repoint(project)
+        assert (tts_root / "voices").is_symlink()
+        assert Path(os.readlink(tts_root / "voices")) == project / projects.VOICES_DIR
+        assert Path(os.readlink(tts_root / "output")) == project / projects.AUDIO_DIR
+    finally:
+        tts_mounts.TTS_ROOT = original
+
+
+def test_repoint_refuses_to_replace_un_migrated_data():
+    """A real directory there is somebody's voices. Replacing it with a link
+    orphans every one of them with nothing reporting why."""
+    root, tts_root = _tmp(), _tmp()
+    project = projects.create(root, "A Book")
+    (tts_root / "voices").mkdir()
+    (tts_root / "voices" / "someone.wav").write_bytes(b"RIFF")
+    original = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = tts_root
+    try:
+        tts_mounts.repoint(project)
+    except RuntimeError:
+        assert (tts_root / "voices" / "someone.wav").is_file(), "the data was destroyed anyway"
+        return
+    finally:
+        tts_mounts.TTS_ROOT = original
+    raise AssertionError("repointing over a real directory should refuse")
+
+
+def test_repoint_refuses_a_folder_that_is_not_a_project():
+    root, tts_root = _tmp(), _tmp()
+    original = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = tts_root
+    try:
+        tts_mounts.repoint(root / "nothing here")
+    except ValueError:
+        return
+    finally:
+        tts_mounts.TTS_ROOT = original
+    raise AssertionError("repointing at a non-project should refuse")
+
+
+# -- migration ---------------------------------------------------------------
+
+def _legacy_layout():
+    """A book in the four places it used to live, small enough to move fast."""
+    base = _tmp()
+    vault_dir, data_dir, tts_root = base / "vault", base / "data", base / "ai-tts"
+    book = "A Book"
+
+    notes = vault_dir / book
+    (notes / "script").mkdir(parents=True)
+    (notes / "Characters").mkdir()
+    (notes / "characters.json").write_text('[{"name": "Jax"}]', encoding="utf-8")
+    (notes / "script" / "Chapter 1.json").write_text("[]", encoding="utf-8")
+    (notes / "pacing.json").write_text('{"gap_ms": 300}', encoding="utf-8")
+
+    data_dir.mkdir(parents=True)
+    (data_dir / f"{book}.txt").write_text("Once upon a time.", encoding="utf-8")
+    (data_dir / f"{book}.chapters.json").write_text("[]", encoding="utf-8")
+    (data_dir / "Another Book.txt").write_text("not mine", encoding="utf-8")
+    (data_dir / "_uploads").mkdir()
+    (data_dir / "_uploads" / f"{book}.epub").write_bytes(b"PK")
+    (data_dir / "_uploads" / "Another Book.epub").write_bytes(b"PK")
+
+    clips = tts_root / "voices" / book / "main_characters" / "Jax"
+    clips.mkdir(parents=True)
+    (clips / "neutral.wav").write_bytes(b"RIFF")
+    (clips / "neutral.reference.txt").write_text("hello", encoding="utf-8")
+    (tts_root / "voices" / "Another Book").mkdir()
+    (tts_root / "voices" / "Another Book" / "x.wav").write_bytes(b"RIFF")
+    (tts_root / "voices" / ".seed_registry.json").write_text(json.dumps({
+        "1009": {"status": "used", "owners": [f"{book}/main_characters/Jax/neutral"]},
+        "2000": {"status": "used", "owners": ["Another Book/main_characters/Someone/neutral"]},
+        "9110": {"status": "bad", "reason": "always male", "owners": []},
+    }), encoding="utf-8")
+
+    chunks = tts_root / "output" / "narration" / book / "Chapter 1"
+    chunks.mkdir(parents=True)
+    (chunks / "0000.wav").write_bytes(b"RIFF0")
+    (tts_root / "output" / "narration" / "Another Book").mkdir()
+
+    return {"base": base, "book": book, "vault": vault_dir, "data": data_dir, "tts": tts_root}
+
+
+def _migrate(layout, root=None):
+    """Run a migration with every machine-level dependency redirected."""
+    root = root or (layout["base"] / "projects")
+    config_path = layout["base"] / "config.json"
+    saved = (tts_mounts.TTS_ROOT, projects.CONFIG_PATH, seed_registry.LOCAL_BAD_PATH,
+             seed_registry.SHIPPED_BAD_PATH)
+    tts_mounts.TTS_ROOT = layout["tts"]
+    _sandbox_config(config_path)
+    seed_registry.LOCAL_BAD_PATH = layout["base"] / "bad_seeds.local.json"
+    seed_registry.SHIPPED_BAD_PATH = layout["base"] / "bad_seeds.json"
+    try:
+        result = migration.migrate(layout["book"], projects_root=root,
+                                   vault_path=layout["vault"], data_dir=layout["data"],
+                                   restart=False)
+        result["config"] = json.loads(config_path.read_text(encoding="utf-8"))
+        result["local_bad"] = seed_registry.LOCAL_BAD_PATH
+        return result
+    finally:
+        (tts_mounts.TTS_ROOT, projects.CONFIG_PATH, seed_registry.LOCAL_BAD_PATH,
+         seed_registry.SHIPPED_BAD_PATH) = saved
+
+
+def test_migration_puts_notes_at_the_project_root():
+    """NOT in a notes/ subfolder: vault.default_vault() returns the projects
+    root, so `vault_path / book_name / "script"` has to be the real script
+    directory or every reader silently looks one level too high."""
+    layout = _legacy_layout()
+    project = Path(_migrate(layout)["project_dir"])
+    assert (project / "characters.json").is_file()
+    assert (project / "script" / "Chapter 1.json").is_file()
+    assert (project / "Characters").is_dir()
+    assert not (layout["vault"] / layout["book"]).exists(), "the source was left behind"
+
+
+def test_migration_moves_only_this_book_out_of_the_shared_trees():
+    layout = _legacy_layout()
+    result = _migrate(layout)
+    project = Path(result["project_dir"])
+    assert (project / "voices" / layout["book"] / "main_characters" / "Jax" / "neutral.wav").is_file()
+    assert (project / "audio" / "narration" / layout["book"] / "Chapter 1" / "0000.wav").is_file()
+    # The sibling book stayed behind, in the displaced folder, untouched.
+    assert (Path(result["displaced"]["voices"]) / "Another Book" / "x.wav").is_file()
+    assert (Path(result["displaced"]["audio"]) / "narration" / "Another Book").is_dir()
+
+
+def test_migration_takes_the_book_files_and_leaves_the_neighbours():
+    layout = _legacy_layout()
+    project = Path(_migrate(layout)["project_dir"])
+    book_dir = project / projects.BOOK_DIR
+    assert (book_dir / f"{layout['book']}.txt").is_file()
+    assert (book_dir / f"{layout['book']}.chapters.json").is_file()
+    assert (book_dir / "_uploads" / f"{layout['book']}.epub").is_file()
+    assert (layout["data"] / "Another Book.txt").is_file()
+    assert (layout["data"] / "_uploads" / "Another Book.epub").is_file()
+
+
+def test_migration_leaves_working_symlinks_behind():
+    layout = _legacy_layout()
+    project = Path(_migrate(layout)["project_dir"])
+    voices, output = layout["tts"] / "voices", layout["tts"] / "output"
+    assert voices.is_symlink() and output.is_symlink()
+    assert (voices / layout["book"] / "main_characters" / "Jax" / "neutral.wav").is_file()
+    assert Path(os.readlink(voices)).resolve() == (project / "voices").resolve()
+
+
+def test_migration_splits_the_seed_registry_by_scope():
+    """Bad seeds describe the model and are kept for every future project.
+    Used seeds are this cast's, and a sibling book's claims must not follow
+    this project around."""
+    layout = _legacy_layout()
+    result = _migrate(layout)
+    project = Path(result["project_dir"])
+    assert projects.used_seeds(project) == {"1009": [f"{layout['book']}/main_characters/Jax/neutral"]}
+    local = json.loads(Path(result["local_bad"]).read_text(encoding="utf-8"))
+    assert local["seeds"]["9110"]["reason"] == "always male"
+    assert "1009" not in local["seeds"]
+
+
+def test_migration_loads_the_project_it_just_made():
+    layout = _legacy_layout()
+    result = _migrate(layout)
+    assert result["config"]["current_project"] == result["project_dir"]
+    assert result["config"]["book_name"] == layout["book"]
+
+
+def test_migration_refuses_when_the_destination_is_already_a_project():
+    layout = _legacy_layout()
+    root = layout["base"] / "projects"
+    projects.create(root, layout["book"])
+    try:
+        _migrate(layout, root=root)
+    except RuntimeError as e:
+        assert "already a project" in str(e), e
+        return
+    raise AssertionError("migrating onto an existing project should refuse")
+
+
+def test_a_moved_pack_keeps_its_reference_sidecar():
+    """The trap. `_already_registered` decides a pack is registered by the
+    presence of these files, so a move that drops them leaves every check
+    reporting a complete pack the server cannot serve -- and narration then
+    fails on every line of that character with nothing saying why."""
+    layout = _legacy_layout()
+    project = Path(_migrate(layout)["project_dir"])
+    clip = project / "voices" / layout["book"] / "main_characters" / "Jax"
+    assert (clip / "neutral.wav").is_file()
+    assert (clip / "neutral.reference.txt").read_text(encoding="utf-8") == "hello"
+
+
+def test_the_dry_run_reports_what_the_migration_would_move():
+    layout = _legacy_layout()
+    saved = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = layout["tts"]
+    try:
+        preview = migration.plan(layout["book"], projects_root=layout["base"] / "projects",
+                                 vault_path=layout["vault"], data_dir=layout["data"])
+    finally:
+        tts_mounts.TTS_ROOT = saved
+    assert preview["problems"] == [], preview["problems"]
+    assert {m["what"] for m in preview["moves"]} == {"notes", "voices", "audio", "book"}
+    assert preview["total_bytes"] > 0
+
+
+# -- archive -----------------------------------------------------------------
+
+def _wav(path: Path, seed: int = 1) -> None:
+    """A real, decodable wav -- 24 kHz mono pcm_s16le, same as everything the
+    pipeline writes. Built by hand so the tests need no audio dependency."""
+    import math
+    import struct
+    import wave
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 10 seconds. Deliberately not a token 0.1s clip: FLAC writes a
+    # STREAMINFO block and ffmpeg adds a tag, and on a few hundred bytes of
+    # payload that overhead is larger than the audio -- so a too-short fixture
+    # "proves" FLAC makes files bigger. Real clips run 1-20 seconds.
+    frames = b"".join(struct.pack("<h", int(12000 * math.sin((i + seed) / (6.0 + seed))))
+                      for i in range(240000))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(frames)
+
+
+def _pcm(path: Path) -> bytes:
+    import wave
+    with wave.open(str(path), "rb") as w:
+        return w.readframes(w.getnframes())
+
+
+def _project_with_audio() -> Path:
+    root = _tmp()
+    project = projects.create(root, "Archivable")
+    (project / "characters.json").write_text('[{"name": "Jax"}]', encoding="utf-8")
+    clips = project / projects.VOICES_DIR / "main_characters" / "Jax"
+    _wav(clips / "neutral.wav", seed=1)
+    (clips / "neutral.reference.txt").write_text("hello there", encoding="utf-8")
+    _wav(project / projects.AUDIO_DIR / "narration" / "Chapter 1" / "0000.wav", seed=2)
+    projects.mark_seed_used(project, 1009, "Jax")
+    return project
+
+
+def test_the_archive_round_trips_the_whole_project():
+    project = _project_with_audio()
+    out = _tmp()
+    archive.archive(project, out / "Archivable.tar", workers=2)
+    restored_root = _tmp()
+    result = archive.restore(out / "Archivable.tar", restored_root, workers=2)
+    restored = Path(result["project_dir"])
+    assert projects.is_project(restored)
+    assert projects.load(restored)["used_seeds"] == {"1009": ["Jax"]}
+    assert (restored / "characters.json").read_text(encoding="utf-8") == '[{"name": "Jax"}]'
+
+
+def test_flac_conversion_is_lossless():
+    """Compared on DECODED PCM, not file hashes: a re-encoded wav has a
+    different header and byte-identical audio, so hashing the files would
+    fail a round trip that is actually perfect."""
+    project = _project_with_audio()
+    original = _pcm(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    out, restored_root = _tmp(), _tmp()
+    archive.archive(project, out / "a.tar", workers=2)
+    restored = Path(archive.restore(out / "a.tar", restored_root, workers=2)["project_dir"])
+    after = _pcm(restored / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    assert after == original, f"{len(after)} bytes back from {len(original)}"
+
+
+def test_audio_comes_back_as_wav_and_no_flac_is_left_behind():
+    project = _project_with_audio()
+    out, restored_root = _tmp(), _tmp()
+    archive.archive(project, out / "a.tar", workers=2)
+    restored = Path(archive.restore(out / "a.tar", restored_root, workers=2)["project_dir"])
+    assert list(restored.rglob("*.flac")) == []
+    assert len(list(restored.rglob("*.wav"))) == 2
+    assert not (restored / archive.MANIFEST_NAME).exists()
+
+
+def test_the_reference_sidecars_survive_the_round_trip():
+    """The trap: a pack is treated as registered when these exist. They are
+    what the restored project needs beside each wav under the TTS mount."""
+    project = _project_with_audio()
+    out, restored_root = _tmp(), _tmp()
+    archive.archive(project, out / "a.tar", workers=2)
+    restored = Path(archive.restore(out / "a.tar", restored_root, workers=2)["project_dir"])
+    sidecar = restored / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.reference.txt"
+    assert sidecar.is_file() and sidecar.read_text(encoding="utf-8") == "hello there"
+
+
+def test_the_audio_is_stored_compressed_inside_the_archive():
+    """Compared member by member, not archive against project: tar pads every
+    entry to 512 bytes and ends with 10 KB of zeros, which swamps a handful of
+    toy files. The saving being measured is per clip, and that is what scales
+    to the 28,800 of them a real project holds."""
+    import tarfile
+    project = _project_with_audio()
+    out = _tmp()
+    result = archive.archive(project, out / "a.tar", workers=2)
+    assert result["clips"] == 2
+    stored = {}
+    with tarfile.open(out / "a.tar") as tar:
+        for member in tar.getmembers():
+            if member.name.endswith(".flac"):
+                stored[Path(member.name).name] = member.size
+    assert len(stored) == 2, stored
+    for path in project.rglob("*.wav"):
+        flac = stored[path.with_suffix(".flac").name]
+        assert flac < path.stat().st_size, f"{path.name}: {flac} >= {path.stat().st_size}"
+
+
+def test_restore_refuses_to_unpack_over_an_existing_project():
+    project = _project_with_audio()
+    out, restored_root = _tmp(), _tmp()
+    archive.archive(project, out / "a.tar", workers=2)
+    archive.restore(out / "a.tar", restored_root, workers=2)
+    try:
+        archive.restore(out / "a.tar", restored_root, workers=2)
+    except FileExistsError:
+        return
+    raise AssertionError("unpacking over live work should refuse")
+
+
+def test_the_archive_must_be_written_outside_the_project():
+    project = _project_with_audio()
+    try:
+        archive.archive(project, project / "self.tar", workers=2)
+    except ValueError:
+        return
+    raise AssertionError("an archive inside the project would be archived into the next one")
+
+
+def test_names_with_spaces_and_apostrophes_survive_the_round_trip():
+    """Every real project has them -- "Brightblade-Jez Cajiao", a character
+    called "Yen'ma Rultahir". ffmpeg is invoked with an argument list rather
+    than a shell string precisely so these need no quoting, and this is what
+    would catch a regression back to a shell call."""
+    root = _tmp()
+    project = projects.create(root, "Brightblade-Jez Cajiao")
+    clips = project / projects.VOICES_DIR / "main_characters" / "Yen\u2019ma Rultahir"
+    _wav(clips / "neutral.wav", seed=3)
+    (clips / "neutral.reference.txt").write_text("test", encoding="utf-8")
+    out, restored_root = _tmp(), _tmp()
+    archive.archive(project, out / "b.tar", workers=2)
+    restored = Path(archive.restore(out / "b.tar", restored_root, workers=2)["project_dir"])
+    assert restored.name == "Brightblade-Jez Cajiao"
+    back = restored / projects.VOICES_DIR / "main_characters" / "Yen\u2019ma Rultahir" / "neutral.wav"
+    assert back.is_file(), sorted(p.name for p in restored.rglob("*"))
+    assert _pcm(back) == _pcm(clips / "neutral.wav")
+
+
+def test_a_member_pointing_outside_the_folder_is_dropped():
+    """A tar can name anything. `filter="data"` refuses traversal; this
+    refuses an archive that simply writes somewhere else."""
+    import tarfile
+    inside = tarfile.TarInfo("Archivable/notes.txt")
+    outside = tarfile.TarInfo("somewhere-else/notes.txt")
+    assert archive._safe_member(inside, "Archivable")
+    assert not archive._safe_member(outside, "Archivable")
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_"):
+            continue
+        try:
+            fn()
+            print(f"  PASS {name}")
+        except AssertionError as e:
+            failures += 1
+            print(f"  FAIL {name}: {e}")
+    print(f"\n{'FAILED' if failures else 'OK'} -- {failures} failure(s)")
+    sys.exit(1 if failures else 0)

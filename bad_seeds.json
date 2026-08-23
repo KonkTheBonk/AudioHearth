@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "_about": [
+    "Seeds confirmed to render wrong against the TTS model itself -- a seed that",
+    "comes out male regardless of how the instruct is worded is a property of the",
+    "model, so it ruins generations on every machine and belongs in the app rather",
+    "than in one user's state. This file is TRACKED and SHIPPED.",
+    "",
+    "Runtime discoveries do NOT land here. seed_registry.mark_bad writes to",
+    "web/bad_seeds.local.json, which is gitignored, so normal use never dirties the",
+    "working tree and a pull never conflicts. Promoting a local discovery into this",
+    "file is a deliberate curation step: copy the entry across once you are",
+    "confident it is the model and not this machine, this book, or one bad instruct.",
+    "",
+    "Deliberately empty at the split (2026-08-23). The 29 bad seeds this machine had",
+    "accumulated were all automatic F0-gate findings carrying one book's character",
+    "names in their reasons -- evidence about a run, not yet evidence about the",
+    "model -- so they were migrated into the local file instead. Shipping unverified",
+    "per-machine findings to every user is the exact thing this split exists to stop."
+  ],
+  "seeds": {}
+}

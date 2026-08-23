@@ -69,6 +69,35 @@
 
     <!-- Step 1: Import -->
     <div class="card elev-md" style="padding:var(--space-6)" data-panel="0">
+      <div class="card-kicker">Project</div>
+      <div class="card-title" id="project-title">No project loaded</div>
+      <div id="project-sub" style="font-size:13px;color:var(--color-neutral-700)"></div>
+
+      <!-- Shown only on an install still using the old four-way split. The
+           book's data is spread over the vault, web/data and two shared TTS
+           trees; this moves it into one folder. Once done, it never comes
+           back. -->
+      <div id="migrate-banner" class="ab-stale-banner" hidden>
+        <div style="font-weight:700">This book is still spread across four folders</div>
+        <div id="migrate-summary" style="font-size:13px;margin-top:4px"></div>
+        <div style="margin-top:var(--space-3);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-primary" id="migrate-btn">Move it into one project folder</button>
+          <span id="migrate-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
+        </div>
+      </div>
+
+      <div style="margin-top:var(--space-4);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <select class="input" id="project-picker" style="max-width:340px"></select>
+        <button class="btn btn-secondary" id="load-project-btn">Load project</button>
+        <button class="btn btn-secondary" id="new-project-btn">New project</button>
+        <button class="btn btn-secondary" id="archive-project-btn">Archive</button>
+        <button class="btn btn-secondary" id="restore-project-btn">Restore</button>
+        <span id="project-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
+      <div id="mount-warning" style="margin-top:6px;font-size:13px;color:var(--color-warn, #c76a00)"></div>
+
+      <hr style="margin:var(--space-6) 0;border:none;border-top:1px solid var(--color-neutral-200)">
+
       <div class="card-kicker">Step 1</div>
       <div class="card-title">Import your book</div>
       <div class="ab-drop" id="drop-zone">

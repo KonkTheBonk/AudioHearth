@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import fileio
+import projects
 import vault
 
 CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
@@ -23,7 +24,13 @@ DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "data"
 
 
 def _defaults() -> dict:
-    return {"vault_path": DEFAULT_VAULT, "output_dir": str(DEFAULT_OUTPUT_DIR), "book_name": None}
+    return {"vault_path": DEFAULT_VAULT, "output_dir": str(DEFAULT_OUTPUT_DIR), "book_name": None,
+            # Per-project layout. `projects_root` is where New Project offers
+            # to create; `current_project` is the loaded project's folder, and
+            # is what lib/projects.active_project() reads -- so it is the one
+            # setting that repoints the vault, the book text and both TTS
+            # mounts at once.
+            "projects_root": str(projects.DEFAULT_PROJECTS_ROOT), "current_project": None}
 
 
 def load() -> dict:
@@ -61,13 +68,39 @@ def update(vault_path: str = None, output_dir: str = None) -> dict:
 
 
 def vault_path() -> Path:
+    """Where per-book notes live. Defers to lib/vault while a project is
+    loaded, so the server and the CLI scripts cannot disagree about it."""
+    if projects.active_project() is not None:
+        return vault.default_vault()
     return Path(load()["vault_path"])
 
 
 def output_dir() -> Path:
-    path = Path(load()["output_dir"])
+    """Where the source text and the original upload live.
+
+    `<project>/book/` under the per-project layout, `web/data/` before the
+    migration. Every reader goes through here -- _book_text_path, the
+    chapters/volumes sidecars, export metadata, covers and _uploads -- so
+    this one redirect moves all of them together.
+    """
+    active = projects.active_project()
+    path = projects.book_dir(active) if active is not None else Path(load()["output_dir"])
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def project_dir() -> Path | None:
+    return projects.active_project()
+
+
+def set_project(project_dir) -> dict:
+    """Make `project_dir` the loaded project.
+
+    Delegates to lib/projects so there is exactly one implementation: the
+    migration has to do this too, with only lib/ on the path.
+    """
+    projects.set_active(project_dir)
+    return load()
 
 
 def book_name() -> str:

@@ -239,26 +239,37 @@ def test_importing_over_an_existing_pack_leaves_nothing_of_the_old_one():
 
 def test_the_seed_travels_with_the_voice():
     """Without it a later Regenerate draws a different identity and the
-    character silently changes voice mid-book."""
+    character silently changes voice mid-book.
+
+    The claim now lands in the loaded project's manifest rather than the old
+    machine-wide registry -- seeds are only unique within one cast, and two
+    projects may reuse one. $AUDIOBOOK_PROJECT is what makes a project
+    "loaded" here, so this never touches the real install's config.
+    """
+    import os
+    import projects
     root, _ = sandbox()
-    registry = root / ".seed_registry.json"
-    original_registry = seed_registry.REGISTRY_PATH
-    seed_registry.REGISTRY_PATH = registry
+    project = projects.create(root / "projects", "Sandbox")
+    previous = os.environ.get("AUDIOBOOK_PROJECT")
+    os.environ["AUDIOBOOK_PROJECT"] = str(project)
     recorder, original = stub_tts()
     try:
         result = voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
                                          BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis",
                                          character=CAST[0])
+        owners = projects.used_seeds(project).get("1009") or []
     finally:
         restore_tts(original)
-        seed_registry.REGISTRY_PATH = original_registry
+        if previous is None:
+            os.environ.pop("AUDIOBOOK_PROJECT", None)
+        else:
+            os.environ["AUDIOBOOK_PROJECT"] = previous
     assert result["seed"] == 1009, result
     manifest = json.loads((root / BOOK / voice_paths.MAIN_CHARACTERS / "Jax Sanguis" / "pack.json")
                           .read_text(encoding="utf-8"))
     assert manifest["voice_seed"] == 1009, manifest
     assert manifest["source"] == "imported"
     assert manifest["imported_from"]["name"] == "Jack Sanguis"
-    owners = json.loads(registry.read_text(encoding="utf-8"))["1009"]["owners"]
     assert any("Jax Sanguis" in o for o in owners), owners
 
 

@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import access
+import archive
 import audio_qc
 import chapters
 import character_modeling
@@ -42,8 +43,10 @@ import generic_cast
 import generic_pool
 import jobs
 import llm
+import migration
 import narration
 import pacing
+import projects
 import qc
 import resource_monitor
 import scene_chunking
@@ -55,6 +58,7 @@ import speaker_matching
 import speaker_resolution
 import text_hygiene
 import tts
+import tts_mounts
 import voice_enrichment
 import voice_packs
 import voice_paths
@@ -496,6 +500,208 @@ def update_config(req: ConfigUpdate):
         except ValueError as e:
             raise HTTPException(400, str(e))
     return config.update(**updates)
+
+
+# -- projects ----------------------------------------------------------------
+# A project is one self-contained folder; see lib/projects.py. Loading one
+# repoints the vault, the book text and BOTH TTS bind mounts at once, which is
+# why it is a POST with a busy check rather than a settings field.
+
+
+class NewProject(BaseModel):
+    name: str
+    root: str | None = None
+
+
+class LoadProject(BaseModel):
+    path: str
+
+
+@app.get("/api/projects")
+def list_projects(root: str | None = None):
+    """Projects under `root` (the configured projects root by default).
+
+    Also reports the loaded one, so the UI can render the switcher without a
+    second call, and whether the TTS mounts actually point at it -- they can
+    disagree after a manual podman restart, and the symptom of that
+    (everything renders into the wrong project) is otherwise silent.
+    """
+    try:
+        chosen = access.check_path(root, "root") if root else str(projects.projects_root())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    active = projects.active_project()
+    return {"root": chosen, "projects": projects.discover(chosen),
+            "current": str(active) if active else None,
+            "mounts": tts_mounts.current_targets()}
+
+
+@app.post("/api/projects")
+def create_project(req: NewProject):
+    """New Project: make the folder, then the normal import flow fills it.
+
+    The root is validated against the same allowlist that guards
+    PATCH /api/config -- this is a user-supplied absolute path that the app
+    will subsequently write gigabytes into and, via reset, delete under.
+    """
+    try:
+        root = access.check_path(req.root, "root") if req.root else str(projects.projects_root())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        project_dir = projects.create(root, req.name)
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+    cfg = config.load()
+    cfg["projects_root"] = str(root)
+    config.save(cfg)
+    config.set_project(project_dir)
+    try:
+        tts_mounts.switch_to(project_dir)
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(500, f"Project created at {project_dir}, but the TTS mounts "
+                                 f"could not be pointed at it: {e}")
+    return {"project": str(project_dir), "name": req.name}
+
+
+@app.post("/api/projects/load")
+def load_project(req: LoadProject):
+    """Switch to another project: repoint both mounts, rebind the containers.
+
+    Refused while ANY job is running, book or not. The rebind is a container
+    down/up -- podman resolves a bind-mount source at creation, so there is no
+    way to switch without it -- and that kills whatever is mid-render with a
+    partial manifest and no explanation.
+    """
+    active_jobs = jobs.list_active()
+    if active_jobs:
+        kinds = ", ".join(sorted({j.get("kind") or "job" for j in active_jobs}))
+        raise HTTPException(409, f"Cannot switch projects while something is running ({kinds}). "
+                                 f"Wait for it to finish or cancel it first.")
+    try:
+        path = Path(access.check_path(req.path, "path"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not projects.is_project(path):
+        raise HTTPException(400, f"{path} is not a project -- no {projects.MANIFEST_SUFFIX} manifest in it.")
+    try:
+        targets = tts_mounts.switch_to(path)
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(500, str(e))
+    config.set_project(path)
+    narration.reset_voice_fingerprints()
+    return {"project": str(path), "name": projects.load(path)["name"], "mounts": targets}
+
+
+@app.get("/api/projects/migration-plan")
+def project_migration_plan():
+    """What migrating the configured book would move, without moving it.
+
+    Worth looking at first: the notes tree is usually on a different
+    filesystem from the projects root, which makes that leg a real copy of
+    several gigabytes rather than a rename.
+    """
+    if projects.active_project() is not None:
+        raise HTTPException(400, "This install is already on the per-project layout.")
+    return migration.plan(config.book_name())
+
+
+@app.post("/api/projects/migrate")
+def project_migrate(root: str | None = None):
+    """Move the configured book into its own project folder, once.
+
+    A job rather than a plain request because it moves tens of gigabytes and
+    the page must survive a reload while it runs.
+    """
+    if projects.active_project() is not None:
+        raise HTTPException(400, "This install is already on the per-project layout.")
+    name = config.book_name()
+    try:
+        chosen = access.check_path(root, "root") if root else str(projects.projects_root())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    def run(progress_callback, cancel_event):
+        return migration.migrate(name, projects_root=chosen, progress_callback=progress_callback)
+
+    job_id = _start_job(run, name, kind="migrate")
+    return {"job_id": job_id}
+
+
+class ArchiveProject(BaseModel):
+    dest: str
+    path: str | None = None
+
+
+class RestoreProject(BaseModel):
+    archive: str
+    root: str | None = None
+    name: str | None = None
+
+
+@app.post("/api/projects/archive")
+def archive_project(req: ArchiveProject):
+    """Write a project to one .tar with its audio stored as FLAC.
+
+    A job because it re-encodes every clip -- roughly five minutes at eight
+    workers for a finished book, and the page has to survive a reload.
+    """
+    target = Path(req.path) if req.path else projects.active_project()
+    if target is None:
+        raise HTTPException(400, "No project loaded, and no path given.")
+    try:
+        target = Path(access.check_path(str(target), "path"))
+        dest = access.check_path(req.dest, "dest")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not projects.is_project(target):
+        raise HTTPException(400, f"{target} is not a project.")
+
+    def run(progress_callback, cancel_event):
+        return archive.archive(target, dest, progress_callback=progress_callback,
+                               cancel_event=cancel_event)
+
+    job_id = _start_job(run, projects.load(target)["name"], kind="archive")
+    return {"job_id": job_id}
+
+
+@app.get("/api/projects/archive-info")
+def archive_info(path: str):
+    """What is inside an archive, without unpacking it."""
+    try:
+        resolved = access.check_path(path, "path")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        return archive.inspect(resolved)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/restore")
+def restore_project(req: RestoreProject):
+    """Unpack an archive into the projects root and decode its audio back.
+
+    Does NOT load the result: restoring is not the same decision as
+    switching, and switching restarts the TTS containers.
+    """
+    try:
+        source = access.check_path(req.archive, "archive")
+        root = access.check_path(req.root, "root") if req.root else str(projects.projects_root())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        manifest = archive.inspect(source)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+    def run(progress_callback, cancel_event):
+        return archive.restore(source, root, progress_callback=progress_callback, name=req.name)
+
+    job_id = _start_job(run, req.name or manifest.get("project") or "restore", kind="restore")
+    return {"job_id": job_id}
 
 
 # -- baked-in LLM prompts (Text processing -> Advanced) -----------------------

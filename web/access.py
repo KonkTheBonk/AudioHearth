@@ -66,11 +66,13 @@ exactly as before:
       and the country in CF-IPCountry; this reads those. Off unless set.
 
   AUDIOBOOK_ALLOWED_ROOTS=/path/one:/path/two
-      Roots that PATCH /api/config's vault_path/output_dir must stay under.
-      Unset means "the parents of whatever is configured right now, plus the
+      Roots that PATCH /api/config's vault_path/output_dir and the project
+      endpoints' paths must stay under. Unset means "the parents of whatever
+      is configured right now, plus the configured projects root, plus the
       repo directory", which permits the realistic edit (switch to a sibling
-      vault) and refuses the dangerous one (repoint the vault at $HOME or /
-      and then let POST /api/characters/reset delete under it).
+      vault, open a project beside the others) and refuses the dangerous one
+      (repoint the vault at $HOME or / and then let POST
+      /api/characters/reset delete under it).
 
 Read once at import: these are deployment settings, and a mid-run flip of
 READ_ONLY would be a confusing thing to allow over an unauthenticated API.
@@ -247,12 +249,23 @@ def _configured_roots() -> list[Path]:
 
     roots = [_REPO_DIR]
     cfg = config.load()
-    for key in ("vault_path", "output_dir"):
+    for key in ("vault_path", "output_dir", "current_project"):
         value = cfg.get(key)
         if not value:
             continue
         try:
             roots.append(Path(value).expanduser().resolve().parent)
+        except OSError:
+            pass
+    # The projects root is allowed ITSELF, not via its parent: projects live
+    # inside it, and its parent is typically a mount point ("/mnt") wide
+    # enough to be no allowlist at all. This is also the first-run entry --
+    # without it a fresh install cannot create its first project anywhere,
+    # because every other root here is derived from paths already configured.
+    projects_root = cfg.get("projects_root")
+    if projects_root:
+        try:
+            roots.append(Path(projects_root).expanduser().resolve())
         except OSError:
             pass
     return roots
