@@ -94,10 +94,25 @@ def main() -> int:
     # silently falling back to the character-substring behaviour this fixes.
     assert sm.match_speaker("DRIDER", dict(index)) is None, "plain-dict path must not guess"
 
-    print(f"{len(CASES) - len(failures)}/{len(CASES)} passed")
+    print(f"{len(CASES) - len(failures)}/{len(CASES)} label cases passed")
     for f in failures:
         print(f)
-    return 1 if failures else 0
+
+    # The table above is the original shape of this file. Later behaviour is
+    # expressed as test_* functions, which main() did not run -- they were
+    # defined, never executed, and passed vacuously. Scanned here so adding one
+    # actually tests something.
+    fn_failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_") or not callable(fn):
+            continue
+        try:
+            fn()
+            print(f"  PASS {name}")
+        except AssertionError as e:
+            fn_failures += 1
+            print(f"  FAIL {name}: {e}")
+    return 1 if (failures or fn_failures) else 0
 
 
 # -- presence gate on inexact matches ---------------------------------------
@@ -155,6 +170,62 @@ def test_omitting_the_unit_keeps_the_old_behaviour():
     pres = sm.build_presence(GATE_CAST)
     assert sm.match_speaker("GUARD", idx, None, pres) == "Adrian West"
     assert sm.match_speaker("GUARD", idx, "Book 1 1", None) == "Adrian West"
+
+
+# -- short labels against a character's own name ----------------------------
+#
+# The containment tier required the LABEL to be >= 4 characters, so "JAX" (3)
+# never reached it, even though `jax` is a leading whole token of `jaxsanguis`.
+# On a real book that left 210 lines of the protagonist unresolved -- and a
+# 210-occurrence label overflows the model's context outright (~71,700 tokens
+# against a 60,000 slot), so the second pass could not rescue it either.
+
+SHORT_CAST = [
+    {"name": "Jax Sanguis", "aliases": ["Jack"], "chapters_present": ["Book 1 1"]},
+    {"name": "Adrian West", "aliases": ["the guard captain"], "chapters_present": ["Book 1 1"]},
+]
+
+
+def test_a_short_label_matches_a_character_s_own_name():
+    idx = sm.build_alias_index(SHORT_CAST)
+    pres = sm.build_presence(SHORT_CAST)
+    assert sm.match_speaker("JAX", idx, "Book 1 1", pres) == "Jax Sanguis"
+
+
+def test_a_short_label_still_cannot_match_through_an_alias():
+    """Aliases are where the junk lives -- "the guard captain" contributing
+    `guard`. Only a character's own name earns the shorter floor."""
+    idx = sm.build_alias_index(SHORT_CAST)
+    pres = sm.build_presence(SHORT_CAST)
+    # 'guard' is 5 chars so it clears both floors; what must NOT happen is a
+    # sub-4 alias token resolving. Use a 3-char alias token to prove the floor.
+    cast = [{"name": "Someone Else", "aliases": ["the cap man"], "chapters_present": ["Book 1 1"]}]
+    i2 = sm.build_alias_index(cast)
+    assert sm.match_speaker("CAP", i2, "Book 1 1", sm.build_presence(cast)) is None
+
+
+def test_the_short_name_match_is_still_presence_gated():
+    """The relaxed floor must not slip past the gate that catches GUARD."""
+    cast = [{"name": "Jax Sanguis", "aliases": [], "chapters_present": ["Book 1 5"]}]
+    idx = sm.build_alias_index(cast)
+    pres = sm.build_presence(cast)
+    assert sm.match_speaker("JAX", idx, "Book 1 5", pres) == "Jax Sanguis"
+    assert sm.match_speaker("JAX", idx, "Book 1 1", pres) is None
+
+
+def test_an_ambiguous_short_name_still_refuses():
+    """Two characters whose names both contain the token is not a decision."""
+    cast = [{"name": "Jax Sanguis", "chapters_present": ["Book 1 1"]},
+            {"name": "Jax Thorne", "chapters_present": ["Book 1 1"]}]
+    idx = sm.build_alias_index(cast)
+    assert sm.match_speaker("JAX", idx, "Book 1 1", sm.build_presence(cast)) is None
+
+
+def test_two_character_labels_are_still_refused():
+    """The floor is three, not one -- a bare initial decides nothing."""
+    cast = [{"name": "Jo Smith", "chapters_present": ["Book 1 1"]}]
+    idx = sm.build_alias_index(cast)
+    assert sm.match_speaker("JO", idx, "Book 1 1", sm.build_presence(cast)) is None
 
 
 if __name__ == "__main__":

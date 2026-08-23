@@ -88,7 +88,7 @@ def test_only_the_asked_lines_are_marked():
     them alike is how a label became its own context."""
     lines = [line("Jonno", "anchor"), line("THE WISP", "ask me"), line("Jonno", "anchor")]
     e = sr.collect_unresolved(book(lines), "book", CAST)
-    rendered = sr.build_question(e[0])
+    rendered = sr.build_question(sr.occurrences(e[0])[0])
     assert ">>>" in rendered
     assert sum(1 for l in rendered.splitlines() if l.startswith(">>>")) == 1, rendered
 
@@ -98,7 +98,7 @@ def test_resolved_speakers_are_shown_as_anchors():
     so he has to be visible."""
     lines = [line("Jonno", "You're an idiot, lad"), line("THE WISP", "sorry")]
     e = sr.collect_unresolved(book(lines), "book", CAST)
-    assert "Jonno" in sr.build_question(e[0])
+    assert "Jonno" in sr.build_question(sr.occurrences(e[0])[0])
 
 
 def test_resolved_labels_are_not_asked_about():
@@ -112,7 +112,6 @@ def test_one_call_per_label():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     assert len(e) == 2, [x["speaker"] for x in e]
     for x in e:
-        assert x["speaker"] in sr.build_question(x) or True   # each renders alone
         assert all(p["unit"] == "Book 1 1" for p in x["passages"])
 
 
@@ -124,18 +123,42 @@ def test_the_cast_block_separates_names_from_descriptors():
 # -- what we accept ---------------------------------------------------------
 
 def test_a_label_can_resolve_to_two_speakers():
-    """The case the whole rewrite exists for."""
+    """The case the whole rewrite exists for: one label, two people, so each
+    occurrence is asked and answered separately."""
     lines = [line("THE STAFF MEMBER", "mine"), line("NARRATOR"), line("THE STAFF MEMBER", "his")]
-    v = book(lines)
-    e = sr.collect_unresolved(v, "book", CAST)
-    original = stub([{"line": 0, "name": "Oracle", "why": "a"},
-                     {"line": 2, "name": "Jonno", "why": "b"}])
-    try:
-        out = sr.resolve_label(e[0], CAST)
-    finally:
-        sr.llm.chat_with_retry = original
-    assert out == {("Book 1 1", 0): ("Oracle", "THE STAFF MEMBER"),
-                   ("Book 1 1", 2): ("Jonno", "THE STAFF MEMBER")}, out
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    occ = sr.occurrences(e[0])
+    assert len(occ) == 2, occ
+    got = {}
+    for o, answer in zip(occ, [("Oracle", "a"), ("Jonno", "b")]):
+        original = stub([{"line": o["index"], "name": answer[0], "why": answer[1]}])
+        try:
+            got.update(sr.resolve_occurrence(o, CAST))
+        finally:
+            sr.llm.chat_with_retry = original
+    assert got == {("Book 1 1", 0): ("Oracle", "THE STAFF MEMBER"),
+                   ("Book 1 1", 2): ("Jonno", "THE STAFF MEMBER")}, got
+
+
+def test_one_call_per_line_not_per_label():
+    """A label with many occurrences must not compose one enormous payload --
+    "JAX" had 210 occurrences and built a ~71,700-token prompt that could never
+    fit a 60,000-token slot."""
+    lines = [line("THE WISP", f"x{i}") for i in range(12)]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    assert e[0]["count"] == 12
+    assert len(sr.occurrences(e[0])) == 12, "a label must be split into one call per line"
+
+
+def test_each_call_still_sees_its_neighbours():
+    """Splitting must not cost context: the window around one occurrence still
+    contains the others, which is what shows an alternating conversation."""
+    lines = [line("NARRATOR")] * 3 + [line("THE WISP", f"x{i}") for i in range(4)] + [line("NARRATOR")] * 3
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    first = sr.occurrences(e[0])[0]
+    marked = [l for l in first["lines"] if l["marked"]]
+    assert len(marked) == 1, "exactly one line is the question"
+    assert len(first["lines"]) > 1, "its neighbours are still shown as context"
 
 
 def test_a_declined_line_is_left_alone():
@@ -143,7 +166,7 @@ def test_a_declined_line_is_left_alone():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": None, "why": "two wisps fit"}])
     try:
-        assert sr.resolve_label(e[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -153,7 +176,7 @@ def test_a_name_not_in_the_cast_is_rejected():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": "Gandalf", "why": "invented"}])
     try:
-        assert sr.resolve_label(e[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -163,7 +186,7 @@ def test_a_line_nobody_asked_about_is_rejected():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 1, "name": "Jonno", "why": "unasked"}])
     try:
-        assert sr.resolve_label(e[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -179,7 +202,7 @@ def test_rejects_a_character_who_is_not_in_that_chapter():
     e = sr.collect_unresolved(book(lines, "Book 1 4"), "book", cast)
     original = stub([{"line": 0, "name": "Jenny", "why": "the redhead must be Jenny"}])
     try:
-        assert sr.resolve_label(e[0], cast) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], cast) == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -191,7 +214,7 @@ def test_empty_chapters_present_is_not_treated_as_absence():
     e = sr.collect_unresolved(book(lines), "book", cast)
     original = stub([{"line": 0, "name": "Ghost", "why": "named next line"}])
     try:
-        assert sr.resolve_label(e[0], cast) == {("Book 1 1", 0): ("Ghost", "SOMEONE")}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], cast) == {("Book 1 1", 0): ("Ghost", "SOMEONE")}
     finally:
         sr.llm.chat_with_retry = original
 

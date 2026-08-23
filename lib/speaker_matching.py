@@ -81,6 +81,22 @@ GENERIC_ALIASES = {
 # through would otherwise match as a substring of many unrelated labels).
 MIN_SUBSTRING_ALIAS_LENGTH = 4
 
+# The containment tier requires the LABEL to be this long too, which blocked a
+# legitimate short first name: "JAX" normalizes to `jax`, three characters, so
+# it never reached the tier at all -- even though `jax` is a leading whole token
+# of `jaxsanguis` and matches on the "a character's own NAME outranks
+# everything" path. On a real book that left 210 lines of the protagonist
+# unresolved, and a 210-occurrence label overflows the model's context outright,
+# so the second pass could not rescue it either.
+#
+# Relaxed for NAME keys only, and only to three characters. An alias still needs
+# four: aliases are where the junk lives ("the guard captain" contributing
+# `guard`), whereas a character's own name is the strongest key in the index.
+# The presence gate backstops it -- a short-name match into a chapter the
+# character never appears in is refused like any other inexact match.
+MIN_LABEL_LENGTH_FOR_ALIAS = 4
+MIN_LABEL_LENGTH_FOR_NAME = 3
+
 
 # build_alias_index() runs many times per request -- once per chapter inside
 # resolve_chapter_units, again inside chapter_status, again per tally -- and
@@ -378,7 +394,11 @@ def match_speaker(speaker: str, index: dict, unit: str = None, presence: dict = 
         named, aliased = [], []
         for key, name in index.items():
             key_tokens = tokens.get(key)
-            if not key_tokens or len(key) < MIN_SUBSTRING_ALIAS_LENGTH or len(norm) < 4:
+            if not key_tokens or len(key) < MIN_SUBSTRING_ALIAS_LENGTH:
+                continue
+            floor = (MIN_LABEL_LENGTH_FOR_NAME if key in name_keys
+                     else MIN_LABEL_LENGTH_FOR_ALIAS)
+            if len(norm) < floor:
                 continue
             if _is_subsequence(speaker_tokens, key_tokens) or _is_subsequence(key_tokens, speaker_tokens):
                 (named if key in name_keys else aliased).append((len(key), key, name))

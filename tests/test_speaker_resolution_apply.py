@@ -122,6 +122,33 @@ def _entry(speaker, unit, index):
                                      "text": "x", "marked": True}]}]}
 
 
+def _payload_tokens(entry):
+    import llm
+    o = speaker_resolution.occurrences(entry)[0]
+    prompt = (speaker_resolution._USER_TEMPLATE
+              .replace("{cast}", speaker_resolution.cast_block(CHARACTERS))
+              .replace("{label}", o["speaker"]).replace("{count}", "1")
+              .replace("{passages}", speaker_resolution.build_question(o)))
+    return len(prompt) / llm.CHARS_PER_TOKEN
+
+
+def test_a_many_occurrence_label_does_not_compose_one_huge_payload():
+    """The bug this pins: "JAX" had 210 occurrences, and asking about them in
+    one call composed a ~71,700-token prompt against a 60,000-token slot, so
+    the call failed outright and the protagonist's 210 lines went unresolved.
+    """
+    unit = "Book 1 1"
+    lines = [{"index": i, "speaker": "JAX", "text": "x" * 200, "marked": True}
+             for i in range(210)]
+    entry = {"speaker": "JAX", "count": 210, "units": [unit],
+             "passages": [{"unit": unit, "start": 0, "lines": lines}]}
+    occ = speaker_resolution.occurrences(entry)
+    assert len(occ) == 210, "one call per occurrence"
+    biggest = max(len(o["lines"]) for o in occ)
+    assert biggest <= 2 * speaker_resolution.CONTEXT_LINES + 1, biggest
+    assert _payload_tokens(entry) < speaker_resolution.MAX_PROMPT_TOKENS
+
+
 def test_every_label_gets_its_own_call_and_no_answer_is_lost():
     """One call per label, run concurrently. What matters is that concurrency
     loses nothing -- a merge that dropped a call's answers would look exactly

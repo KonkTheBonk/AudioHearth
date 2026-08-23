@@ -57,6 +57,15 @@ CONTEXT_LINES = 10
 RESOLVE_MAX_TOKENS = 32000
 RESOLVE_MAX_RETRIES = 2
 
+# A composed payload for ONE occurrence is the cast block (~1,500 tokens) plus a
+# window of about 21 script lines. Real ones measure 2,500-7,500. Anything far
+# above that means the window was built wrong, not that the scene is long --
+# before the call unit became a single line, "JAX" composed a ~71,700-token
+# payload from its 210 occurrences and could never have succeeded on a
+# 60,000-token slot. Warned about rather than clamped, because the size is a
+# symptom of a construction bug and clamping would hide it.
+MAX_PROMPT_TOKENS = 15000
+
 
 
 
@@ -175,15 +184,41 @@ def cast_block(characters: list) -> str:
     return "\n".join(out)
 
 
-def build_question(entry: dict) -> str:
-    """The passages for ONE label, marked lines numbered so answers can name them."""
-    parts = []
-    for n, passage in enumerate(entry["passages"], 1):
-        where = f'{passage["unit"]}' + (f", passage {n}" if len(entry["passages"]) > 1 else "")
-        parts.append(f"--- {where} ---")
-        parts.extend(_render(l) for l in passage["lines"])
-        parts.append("")
-    return "\n".join(parts)
+def occurrences(entry: dict) -> list:
+    """One asking-unit per MARKED line: {"speaker", "unit", "index", "lines"}.
+
+    The call is one line, not one label. A label's payload was previously every
+    occurrence it has, which is unbounded -- "JAX" has 210 across the book, and
+    its composed prompt reached ~71,700 tokens, overflowing a 60,000-token slot
+    outright so the call could never succeed. Even where a larger slot holds it,
+    a single call deciding 210 targets is the wrong question.
+
+    Nothing is lost by splitting. The window around one occurrence still
+    contains its neighbours as context -- for the six-line "THE STAFF MEMBER"
+    conversation, the window around line 111 still shows 103 through 116 -- so
+    the model sees the same alternation it needs, and makes one decision instead
+    of six at once.
+    """
+    out = []
+    for passage in entry["passages"]:
+        lines = passage["lines"]
+        by_index = {l["index"]: n for n, l in enumerate(lines)}
+        for line in lines:
+            if not line["marked"]:
+                continue
+            pos = by_index[line["index"]]
+            lo = max(0, pos - CONTEXT_LINES)
+            hi = min(len(lines), pos + CONTEXT_LINES + 1)
+            window = [dict(l, marked=(l["index"] == line["index"])) for l in lines[lo:hi]]
+            out.append({"speaker": entry["speaker"], "unit": passage["unit"],
+                        "index": line["index"], "lines": window})
+    return out
+
+
+def build_question(occurrence: dict) -> str:
+    """The passage around ONE marked line, numbered so the answer can name it."""
+    return "\n".join([f'--- {occurrence["unit"]} ---',
+                       *(_render(l) for l in occurrence["lines"])])
 
 
 def apply_resolutions(vault_path: Path, book_name: str, resolutions: dict,
@@ -257,31 +292,35 @@ def _validate(response: str):
     return payload
 
 
-def resolve_label(entry: dict, characters: list, model: str = None,
-                  reasoning_effort: str = "low", progress_callback=None) -> dict:
-    """Ask about ONE label. Returns {(unit, line index): name} for confident hits.
+def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
+                       reasoning_effort: str = "low", progress_callback=None) -> dict:
+    """Ask about ONE line. Returns {(unit, index): (name, label)} or {}.
 
-    One label per call, not a batch. Batching was introduced to amortise the
-    cast block and then measured at ~1,500 tokens of ~23,000 -- about 5% -- so
-    it bought almost nothing, while splicing six unrelated scenes into one
-    context. Worse, labels cluster: each question's context contained the OTHER
-    labels being asked about in the same call, rendered identically to resolved
-    speakers, so a label appeared as established fact and as the question at the
-    same time. The cast block is a shared prefix, so the server's prefix cache
-    absorbs most of the per-call cost anyway.
-
-    Answers are per LINE. A label can cover two speakers -- "THE STAFF MEMBER"
-    was Jax for three lines and Jonno for three, in one conversation -- and a
-    single answer per label cannot express that, so it silently averaged.
+    One line per call, not a batch and not a whole label. Batching labels
+    spliced unrelated scenes into one context and made each question's context
+    contain the other questions; batching a label's occurrences made the payload
+    unbounded and asked for hundreds of decisions at once. Both were introduced
+    to save round-trips on the cheapest stage in the project.
     """
-    marked = {(p["unit"], l["index"]) for p in entry["passages"] for l in p["lines"] if l["marked"]}
+    label, unit, index = occurrence["speaker"], occurrence["unit"], occurrence["index"]
     prompt = (_USER_TEMPLATE
               .replace("{cast}", cast_block(characters))
-              .replace("{label}", entry["speaker"])
-              .replace("{count}", str(entry["count"]))
-              .replace("{passages}", build_question(entry)))
+              .replace("{label}", label)
+              .replace("{count}", "1")
+              .replace("{passages}", build_question(occurrence)))
+
+    # A composed payload this large is a bug in how it was built, not a big
+    # scene -- see occurrences(). Report it rather than letting the call fail
+    # with an opaque context-exceeded error, or silently succeed on a preset
+    # whose slot happens to be larger.
+    est = len(prompt) / llm.CHARS_PER_TOKEN
+    if est > MAX_PROMPT_TOKENS and progress_callback:
+        progress_callback({"message": f"  WARNING: payload for {label} line #{index} is ~{est:.0f} "
+                                      f"tokens, over the {MAX_PROMPT_TOKENS} expected for a single "
+                                      f"occurrence -- the window is being built wrong."})
+
     answers = llm.chat_with_retry(
-        prompt, RESOLVE_MAX_TOKENS, RESOLVE_MAX_RETRIES, f"resolve:{entry['speaker']}", _validate,
+        prompt, RESOLVE_MAX_TOKENS, RESOLVE_MAX_RETRIES, f"resolve:{label}", _validate,
         system=_SYSTEM_PROMPT, reasoning_effort=reasoning_effort, progress_callback=progress_callback,
         **({"model": model} if model else {}),
     )
@@ -290,33 +329,28 @@ def resolve_label(entry: dict, characters: list, model: str = None,
 
     known = {c.get("name") for c in characters}
     where = {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
-    unit_of = {i: u for (u, i) in marked}
-    out = {}
     for item in answers:
-        line, name, why = item.get("line"), item.get("name"), (item.get("why") or "").strip()
-        if not isinstance(line, int) or line not in unit_of:
-            continue                      # an index nobody asked about
-        unit = unit_of[line]
+        if item.get("line") != index:
+            continue                      # an answer about a line we did not ask
+        name, why = item.get("name"), (item.get("why") or "").strip()
         if not name:
             if progress_callback:
-                progress_callback({"message": f"  {entry['speaker']} -> (unresolved) on line #{line}  -- {why or 'no decision'}"})
-            continue
+                progress_callback({"message": f"  {label} -> (unresolved) on line #{index}  -- {why or 'no decision'}"})
+            return {}
         if name not in known:
             if progress_callback:
-                progress_callback({"message": f"  {entry['speaker']} -> REJECTED {name!r} on line #{line}  -- not in the cast"})
-            continue
-        # See run_pass: a character placed in a chapter they never appear in is
-        # wrong however well it argues, and the argument is the untrustworthy part.
+                progress_callback({"message": f"  {label} -> REJECTED {name!r} on line #{index}  -- not in the cast"})
+            return {}
         seen_in = where.get(name) or set()
         if seen_in and unit not in seen_in:
             if progress_callback:
-                progress_callback({"message": f"  {entry['speaker']} -> REJECTED {name!r} on line #{line}  -- "
+                progress_callback({"message": f"  {label} -> REJECTED {name!r} on line #{index}  -- "
                                               f"they do not appear in {unit}"})
-            continue
-        out[(unit, line)] = (name, entry["speaker"])
+            return {}
         if progress_callback:
-            progress_callback({"message": f"  {entry['speaker']} [{line}] -> {name}  ({why})"})
-    return out
+            progress_callback({"message": f"  {label} -> {name} on line #{index}  ({why})"})
+        return {(unit, index): (name, label)}
+    return {}
 
 
 def run_pass(vault_path: Path, book_name: str, characters: list, model: str = None,
@@ -324,11 +358,11 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
              dry_run: bool = False, labels=None, workers: int = None) -> dict:
     """Resolve what the first chunking pass could not, then rewrite the scripts.
 
-    One call per label, run in parallel across the preset's slots. This is by
-    far the cheapest LLM stage in the project -- a real book's first five units
-    produced 19 labels over 48 lines, against the ~1,300 calls chunking needs --
-    so there is nothing here worth optimising and no reason to put two labels in
-    one context to save a round-trip.
+    One call per unresolved LINE, run in parallel across the preset's slots.
+    This is by far the cheapest LLM stage in the project, so there is nothing
+    here worth batching for -- and every attempt to batch has cost correctness:
+    grouping labels put each question's context inside another question, and
+    grouping a label's occurrences made the payload unbounded.
 
     `dry_run` returns the proposal without touching anything, which is what the
     review surface shows before a human accepts it.
@@ -338,54 +372,49 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
             progress_callback({"message": message, **extra})
 
     entries = collect_unresolved(vault_path, book_name, characters, labels=labels)
-    if not entries:
+    todo = [o for e in entries for o in occurrences(e)]
+    if not todo:
         report("No unresolved speakers -- nothing to do.")
-        return {"resolved": {}, "unresolved": [], "changed": {"lines": 0, "units": []}}
+        return {"resolved": {}, "resolved_keys": [], "unresolved": [],
+                "changed": {"lines": 0, "units": []}}
 
-    total_lines = sum(e["count"] for e in entries)
-    passages = sum(len(e["passages"]) for e in entries)
-    n_workers = max(1, min(workers or 1, len(entries)))
-    report(f"{len(entries)} unresolved label(s) covering {total_lines} line(s) in {passages} passage(s); "
-           f"one call per label across {n_workers} worker(s), full cast and "
-           f"+/-{CONTEXT_LINES} lines either side.", current=0, total=len(entries))
+    n_workers = max(1, min(workers or 1, len(todo)))
+    report(f"{len(entries)} unresolved label(s) covering {len(todo)} line(s); "
+           f"one call per line across {n_workers} worker(s), full cast and "
+           f"+/-{CONTEXT_LINES} lines either side.", current=0, total=len(todo))
 
     resolved = {}
     lock = threading.Lock()
     done = 0
 
-    def run_one(entry):
+    def run_one(occurrence):
         if cancel_event is not None and cancel_event.is_set():
             return {}
-        return resolve_label(entry, characters, model=model,
-                             reasoning_effort=reasoning_effort,
-                             progress_callback=progress_callback)
+        return resolve_occurrence(occurrence, characters, model=model,
+                                  reasoning_effort=reasoning_effort,
+                                  progress_callback=progress_callback)
 
     with ThreadPoolExecutor(max_workers=n_workers) as pool:
-        futures = {pool.submit(run_one, e): e for e in entries}
+        futures = {pool.submit(run_one, o): o for o in todo}
         for future in as_completed(futures):
-            entry = futures[future]
+            o = futures[future]
             try:
-                answers = future.result()
+                answer = future.result()
             except Exception as e:
-                report(f"{entry['speaker']}: failed -- {type(e).__name__}: {e}")
-                answers = {}
+                report(f"{o['speaker']} line #{o['index']}: failed -- {type(e).__name__}: {e}")
+                answer = {}
             with lock:
-                resolved.update(answers)
+                resolved.update(answer)
                 done += 1
                 seen = done
-            report(f"{seen}/{len(entries)} label(s) considered", current=seen, total=len(entries))
+            report(f"{seen}/{len(todo)} line(s) considered", current=seen, total=len(todo))
 
     # A label counts as still unresolved only if NO occurrence of it was
     # answered -- a label split between two speakers is partly resolved, and
     # reporting it as untouched would hide exactly the case worth seeing.
-    answered_labels = set()
-    for e in entries:
-        marked = {(p["unit"], l["index"]) for p in e["passages"] for l in p["lines"] if l["marked"]}
-        if marked & set(resolved):
-            answered_labels.add(e["speaker"])
-    still = [e["speaker"] for e in entries if e["speaker"] not in answered_labels]
-    recovered = len(resolved)
-    report(f"Identified {recovered} line(s) across {len(answered_labels)} of {len(entries)} label(s). "
+    answered = {lbl for (_u, _i), (_n, lbl) in resolved.items()}
+    still = [e["speaker"] for e in entries if e["speaker"] not in answered]
+    report(f"Identified {len(resolved)} line(s) across {len(answered)} of {len(entries)} label(s). "
            f"{len(still)} label(s) left for the generic-voice path.")
 
     changed = ({"lines": 0, "units": []} if dry_run else
