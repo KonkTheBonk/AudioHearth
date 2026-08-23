@@ -33,6 +33,7 @@ import seed_vc
 import text_chunking
 import vault
 import tts
+import voice_packs
 import voice_paths
 from speaker_matching import (FIRST_PERSON_ALIASES, build_alias_index, build_presence,
                               match_speaker)
@@ -1181,7 +1182,19 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
             voice_identity_name = character_name
             voice_seed = character.get("voice_seed")
             if voice_seed is None:
-                blocked[character_name] = "no voice_seed assigned yet -- generate this character's neutral voice first (Voice step)"
+                # Recover it from the pack this character already owns. The
+                # seed lives next to every generated clip, so characters.json
+                # losing it (a vault reset rebuilds that file while the voices,
+                # which live outside the vault, survive) is a lost pointer, not
+                # a missing voice. Reading it back is the app recovering its own
+                # record; blocking a character whose finished pack is sitting
+                # right there would send the user to regenerate a voice they
+                # already have, under a different identity.
+                voice_seed = voice_packs.recorded_seed(book_name, category, voice_identity_name)
+            if voice_seed is None:
+                blocked[character_name] = ("no voice_seed, and none recorded with any voice pack for this "
+                                           "character -- generate their neutral voice (Voice step), or set a "
+                                           "seed by hand in that step's seed field")
                 continue
             not_ready_note = "no emotion pack registered yet -- run the seed_vc step for this character first"
 

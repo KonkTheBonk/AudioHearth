@@ -216,6 +216,28 @@ def unused_in(book_name: str, characters: list, root: Path = None) -> list:
             if validation.normalized_name(p["name"]) not in owned]
 
 
+def recorded_seed(book_name: str, category: str, name: str) -> int:
+    """The voice seed this identity's pack on disk was built with, or None.
+
+    Recovery, not invention. The seed is written next to every generated clip
+    (neutral.meta.json's "seed") and mirrored into pack.json -- so when
+    characters.json has lost it, the app is reading back its own record rather
+    than assigning something new.
+
+    That loss is a real state, not a hypothetical: resetting a book's vault
+    data rebuilds characters.json while the voices, which live outside the
+    vault, survive untouched. Measured on the test book, 7 of 9 main-cast
+    characters had a finished pack whose seed characters.json no longer knew,
+    which blocked narration for all seven and would have made "Regenerate" draw
+    a NEW identity for each of them instead of reproducing their own.
+    """
+    folder = voice_paths.folder(book_name, category, name)
+    if not folder.is_dir():
+        return None
+    seed = read_manifest(folder, book_name, category, name).get("voice_seed")
+    return seed if isinstance(seed, int) else None
+
+
 def _reference_texts() -> dict:
     return json.loads(emotion_conversion.REFERENCE_TEXTS_PATH.read_text(encoding="utf-8"))
 

@@ -269,6 +269,63 @@ def test_emotion_reference_packs_have_no_neutral():
     assert len(voice_packs.expected_clips(voice_paths.MAIN_CHARACTERS)) == 16
 
 
+# -- seed recovery ----------------------------------------------------------
+
+def test_the_seed_is_recoverable_from_the_pack_alone():
+    """A vault reset rebuilds characters.json while the voices, which live
+    OUTSIDE the vault, survive -- so the entry loses a seed the pack still
+    records. Measured on the test book: 7 of 9 main-cast characters."""
+    root, _ = sandbox(pack_name="Oracle")
+    assert voice_packs.recorded_seed(BOOK, voice_paths.MAIN_CHARACTERS, "Oracle") == 1009
+
+
+def test_no_pack_means_no_recovered_seed():
+    """Recovery, not invention. Nothing on disk must produce nothing, so the
+    caller asks the user rather than assigning a value out of thin air."""
+    root, _ = sandbox()
+    assert voice_packs.recorded_seed(BOOK, voice_paths.MAIN_CHARACTERS, "Nobody") is None
+
+
+def test_regenerate_reproduces_the_identity_rather_than_drawing_a_new_one():
+    """resolve_seed's fallback used to be "next unused value", so a character
+    whose entry had lost its seed would be regenerated as a DIFFERENT voice
+    while its finished pack sat on disk."""
+    import voice_generation
+    root, _ = sandbox(pack_name="Oracle")
+    character = {"name": "Oracle", "aliases": []}          # entry has no voice_seed
+    fresh = voice_generation.resolve_seed(character, [character])
+    recovered = voice_generation.resolve_seed(character, [character], BOOK, voice_paths.MAIN_CHARACTERS)
+    assert recovered == 1009, recovered
+    assert fresh != 1009, "the old behaviour would have drawn a different identity"
+
+
+def test_narration_recovers_the_seed_and_stops_blocking():
+    import narration
+    root, _ = sandbox(pack_name="Oracle")
+    characters = [{"name": "Narrator", "aliases": [], "chapters_present": ["Book 1 1"]},
+                  {"name": "Oracle", "aliases": [], "chapters_present": ["Book 1 1"]}]
+    lines = [{"speaker": "ORACLE", "text": "We are out of time.", "emotion": "tense"}]
+    registered = {voice_paths.registry_name(BOOK, voice_paths.MAIN_CHARACTERS, "Oracle", e)
+                  for e in emotion_conversion.EMOTIONS}
+    out = narration.resolve_chapter_units(BOOK, "Book 1 1", lines, characters, registered,
+                                          presence={"Oracle": {"Book 1 1"}})
+    assert out["blocked"] == {}, out["blocked"]
+    assert out["units"] and out["units"][0]["seed"] == 1009, out["units"]
+
+
+def test_narration_asks_for_a_seed_when_nothing_can_be_recovered():
+    """The one case that should still stop the user -- and the message has to
+    say what to do, not point at a step they already ran."""
+    import narration
+    root, _ = sandbox(pack_name="Oracle")
+    characters = [{"name": "Ghost", "aliases": [], "chapters_present": ["Book 1 1"]}]
+    lines = [{"speaker": "GHOST", "text": "...", "emotion": "neutral"}]
+    out = narration.resolve_chapter_units(BOOK, "Book 1 1", lines, characters, set(),
+                                          presence={"Ghost": {"Book 1 1"}})
+    assert "Ghost" in out["blocked"], out
+    assert "set a seed by hand" in out["blocked"]["Ghost"], out["blocked"]
+
+
 # -- the browse gate --------------------------------------------------------
 
 def test_this_machines_own_voices_root_needs_no_allowlist_entry():

@@ -86,7 +86,8 @@ def _read_metadata(book_name: str, category: str, name: str) -> dict | None:
         return None
 
 
-def resolve_seed(character: dict, all_characters: list) -> int:
+def resolve_seed(character: dict, all_characters: list, book_name: str = None,
+                 category: str = voice_paths.MAIN_CHARACTERS) -> int:
     """The seed to suggest to the user before generation -- the character's
     already-assigned `voice_seed` if it has one, else the next unused value
     starting from BASE_SEED (same convention as assign_character_seeds.py),
@@ -103,6 +104,15 @@ def resolve_seed(character: dict, all_characters: list) -> int:
     existing = character.get("voice_seed")
     if existing is not None:
         return existing
+    # Then whatever this character's own pack on disk was built with. Without
+    # this, a character whose characters.json entry lost its seed (a vault reset
+    # rebuilds that file; the voices outside the vault survive) gets suggested a
+    # fresh unused value -- so Regenerate would quietly replace a finished
+    # identity with a different one rather than reproduce it.
+    if book_name:
+        recorded = voice_packs.recorded_seed(book_name, category, character.get("name") or "")
+        if recorded is not None:
+            return recorded
     used = {c["voice_seed"] for c in all_characters if c.get("voice_seed") is not None}
     seed = BASE_SEED
     while seed in used or not seed_registry.is_available(seed):
@@ -233,7 +243,7 @@ def generate_neutral_voice(
     resource_monitor.wait_until_llm_unloaded()
 
     resolved_text = text or REFERENCE_TEXT
-    resolved_seed = seed if seed is not None else resolve_seed(character, all_characters)
+    resolved_seed = seed if seed is not None else resolve_seed(character, all_characters, book_name, category)
     resolved_temperature = temperature if temperature is not None else TEMPERATURE_DEFAULT
     resolved_instruct = instruct or voice_instruct.build_voice_design_instruct(
         sex=character["sex"], age_bucket=character["age_bucket"],
@@ -323,7 +333,7 @@ def upload_neutral_voice(
     """
     name = character["name"]
     registry_name = voice_paths.registry_name(book_name, category, name, "neutral")
-    resolved_seed = seed if seed is not None else resolve_seed(character, all_characters)
+    resolved_seed = seed if seed is not None else resolve_seed(character, all_characters, book_name, category)
     resolved_text = reference_text.strip()
 
     if progress_callback:
