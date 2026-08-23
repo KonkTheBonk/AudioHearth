@@ -633,6 +633,65 @@ def cast_note_issues(vault_path: Path, book_name: str) -> list:
         stems, _safe_filename, exempt=tuple(exempt))
 
 
+def _notes_by_member_hash(characters_dir: Path) -> dict:
+    """{member_notes_hash: path} over the consolidated pages on disk.
+
+    Identifies a page by its CONTENT rather than its name. That is what makes a
+    rename recoverable on a vault written before `profile_name` was recorded:
+    the hash covers exactly the member notes one cluster holds, and it is the
+    same evidence the skip check already trusts to decide a page is still valid.
+    """
+    index = {}
+    if not characters_dir.is_dir():
+        return index
+    for path in sorted(characters_dir.glob("*.md")):
+        parsed = _parse_final_note(path)
+        if parsed and parsed.get("member_notes_hash"):
+            index.setdefault(parsed["member_notes_hash"], path)
+    return index
+
+
+def _find_cluster_note(characters_dir: Path, cluster: dict, canonical_name: str,
+                       member_notes: list, by_hash: dict = None):
+    """This cluster's consolidated page, or None. NOT where a new one would go.
+
+    B2 names the profile itself, independently of the cluster that produced it,
+    so the page can be filed under a different name than the cluster's. Measured
+    on a clean 61-cluster run, four diverged:
+
+        cluster 'Xiao'             -> page 'Madame Xiao'
+        cluster 'Barabarattas'     -> page 'High Lord Barabarattas'
+        cluster 'Jack Sanguis'     -> page 'Jax Sanguis'
+        cluster 'Cai’Amanth a-Ull' -> page "Cai'Amanth a-Ull"   (curly -> straight)
+
+    Keying the lookup on the cluster's name therefore missed, and missing is not
+    a harmless miss: phase_b_status reported those four as `pending` forever on
+    a finished cook, and skip_existing re-consolidated them on every subsequent
+    run -- writing a second page under whatever name it picked that time. One
+    person, two profiles, two voices. The same vault previously accumulated
+    T'lek beside T’lek exactly this way.
+
+    Resolution order, most trustworthy first:
+      1. `profile_name`, recorded on the cluster by the run that wrote the page.
+         Exact, and immune to any rename or normalisation the model applies.
+      2. the cluster's canonical name -- the common case, where nothing diverged.
+      3. a page whose member_notes_hash matches this cluster's members. Content,
+         not name, so it recovers the divergence retroactively on checkpoints
+         written before (1) existed, with no migration step.
+    """
+    recorded = cluster.get("profile_name")
+    if recorded:
+        path = characters_dir / f"{_safe_filename(recorded)}.md"
+        if path.is_file():
+            return path
+    path = characters_dir / f"{_safe_filename(canonical_name)}.md"
+    if path.is_file():
+        return path
+    if by_hash:
+        return by_hash.get(_hash_notes(member_notes))
+    return None
+
+
 def phase_b_status(vault_path: Path, book_name: str) -> dict:
     """Resumability status (read-only) for Phase B -- B1 checkpoint validity
     plus per-character B2 status. Returns
@@ -655,21 +714,27 @@ def phase_b_status(vault_path: Path, book_name: str) -> dict:
     repair_cluster_coverage(clusters, notes)
 
     characters_dir = vault_path / book_name / "Characters"
+    by_hash = _notes_by_member_hash(characters_dir)
     result = []
     for cluster in clusters:
         member_notes = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
         if not member_notes:
             continue
         canonical_name = cluster.get("canonical_name") or member_notes[0].get("character", "unknown")
-        existing_path = characters_dir / f"{_safe_filename(canonical_name)}.md"
+        existing_path = _find_cluster_note(characters_dir, cluster, canonical_name, member_notes, by_hash)
         status = "pending"
-        if existing_path.is_file():
+        existing = None
+        if existing_path is not None:
             existing = _parse_final_note(existing_path)
             if existing and existing.get("member_notes_hash") == _hash_notes(member_notes):
                 status = "done"
             else:
                 status = "stale"
-        result.append({"character": canonical_name, "status": status})
+        # Report the name the page is actually FILED under, not the cluster's.
+        # They are the same for all but a handful, and where they differ the
+        # page's name is the one the rest of the app uses.
+        result.append({"character": (existing or {}).get("name") or canonical_name,
+                       "status": status})
     return {"b1": "done", "characters": result}
 
 
@@ -1781,15 +1846,23 @@ def run_phase_b(
     workers = 1
     progress_callback({"message": f"Phase B2: consolidating {len(clusters)} character(s) sequentially (single-slot context)..."})
 
+    # Built once: it parses every consolidated page, and it is the fallback that
+    # reattaches a cluster to a page filed under a different name.
+    notes_by_hash = _notes_by_member_hash(characters_dir)
+
     def process(cluster):
         member_notes = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
         if not member_notes:
             return None, False
         canonical_name = cluster.get("canonical_name") or member_notes[0].get("character", "unknown")
-        existing_path = characters_dir / f"{_safe_filename(canonical_name)}.md"
-        if skip_existing and existing_path.is_file():
+        existing_path = _find_cluster_note(characters_dir, cluster, canonical_name,
+                                           member_notes, notes_by_hash)
+        if skip_existing and existing_path is not None:
             existing = _parse_final_note(existing_path)
             if existing and existing.get("member_notes_hash") == _hash_notes(member_notes):
+                # Pin the link now, so a page found the slow way (by content)
+                # is found the exact way next run.
+                cluster["profile_name"] = existing.get("name") or canonical_name
                 return existing, True
         profile = consolidate_character(member_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort) or _naive_merge(member_notes)
         # Consolidation picks its own name too, independently of the cluster's
@@ -1808,6 +1881,10 @@ def run_phase_b(
         profile["chapters_present"] = sorted({str(n.get("chapter")) for n in member_notes}, key=str)
         profile.update(compute_disagreement(member_notes))
         write_final_character_note(vault_path, book_name, profile, member_notes)
+        # Record which page this cluster produced. Everything that later looks
+        # a consolidated character up keys off this, instead of re-deriving it
+        # from a name the next run may pick differently.
+        cluster["profile_name"] = profile.get("name") or canonical_name
         return profile, False
 
     # Written after *every* cluster, not just once at the end -- found live
@@ -1905,6 +1982,11 @@ def run_phase_b(
             if profile:
                 profiles.append(_merged(profile))
                 fileio.atomic_write_text(db_path, json.dumps(profiles, indent=2, ensure_ascii=False))
+                # Persist the cluster -> page link the same way and at the same
+                # moment as characters.json: incrementally, so a run killed part
+                # way through keeps the links it earned rather than losing them
+                # and re-consolidating those clusters next time.
+                _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
                 reused += was_reused
                 n_chapters = len(profile.get("chapters_present", []))
                 elapsed = time.monotonic() - start
