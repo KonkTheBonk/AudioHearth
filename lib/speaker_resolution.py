@@ -37,11 +37,44 @@ import llm
 import speaker_matching
 from speaker_matching import GENERIC_ALIASES
 
-# Script lines shown either side of the unresolved one. Ten is what the
-# measurement above was taken at; it is a window over resolved script lines,
-# not raw prose, so it covers considerably more of the scene than ten
-# sentences would.
-CONTEXT_LINES = 10
+# How much script is shown either side of the unresolved line, budgeted in
+# CHARACTERS rather than in lines.
+#
+# A script line is not a unit of anything: measured over one book it runs from
+# 1 word to 407, median 20, and a fixed +/-10 therefore bought a wildly varying
+# amount of evidence. Spending a budget instead spends it where the evidence is
+# thin -- many lines through rapid dialogue, fewer through dense narration --
+# and that is measurably better at the job. Share of dialogue lines whose window
+# contains at least one line naming a cast member, over 2,042 lines:
+#
+#     +/-10 lines   95.8%   median  502 words   p99 1212
+#     +/-15 lines   98.0%   median  750 words   p99 1673
+#     2400 chars    98.5%   median  857 words   p99  994
+#
+# Better coverage than +/-15 lines at 40% less at the tail, because the budget
+# stops paying for narration the moment it has enough of it.
+#
+# CHARACTERS, not words, though the measurement above was taken in words (2400
+# chars is ~450 words of this prose, at 5.38 chars/word). Words are a proxy for
+# tokens that a line with few spaces defeats -- a stat block or a run of glyphs
+# counts as one word and blows the real budget by an order of magnitude. Chars
+# per token barely moves, so the budget bounds what it is actually there to
+# bound, and MAX_PROMPT_TOKENS below stays a bug detector instead of a
+# routinely-tripped alarm.
+#
+# There is deliberately NO upper bound in lines. A ceiling of 20 lines a side
+# would bind on 32% of windows -- not a tail guard but a second, competing rule
+# that quietly reverts a third of the calls to line-bounded windows. Nothing
+# charges per line: the widest window in the book renders at ~1,750 tokens.
+CONTEXT_CHARS = 2400
+
+# Lines taken either side before the budget is consulted at all. The inverse
+# pathology to a long window: a single 400-word narration line sitting next to
+# the unresolved one would otherwise exhaust the budget by itself and leave the
+# model one or two turns of alternation to reason from. It does not bind
+# anywhere in the measured book -- every window there already reaches 10 lines a
+# side -- which is exactly why it is cheap to keep.
+MIN_CONTEXT_LINES = 4
 
 # A CEILING, not a budget: chat_with_retry clamps it to whatever the slot can
 # actually serve after this prompt (llm.resolve_max_tokens). It must be sized
@@ -58,7 +91,8 @@ RESOLVE_MAX_TOKENS = 32000
 RESOLVE_MAX_RETRIES = 2
 
 # A composed payload for ONE occurrence is the cast block (~1,500 tokens) plus a
-# window of about 21 script lines. Real ones measure 2,500-7,500. Anything far
+# window costing ~1,150 tokens at the median and ~1,750 at its widest. Real ones
+# measure 2,500-7,500. Anything far
 # above that means the window was built wrong, not that the scene is long --
 # before the call unit became a single line, "JAX" composed a ~71,700-token
 # payload from its 210 occurrences and could never have succeeded on a
@@ -119,7 +153,8 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
                                                "units": set(), "passages": []})
             entry["count"] += len(idx)
             entry["units"].add(label)
-            for start, end, marked in _merge_windows(idx, len(lines)):
+            sizes = [len((l.get("text") or "").strip()) for l in lines]
+            for start, end, marked in _merge_windows(idx, sizes):
                 entry["passages"].append({
                     "unit": label, "start": start,
                     "lines": [{"index": j,
@@ -133,14 +168,35 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
     return sorted(found.values(), key=lambda e: -e["count"])
 
 
-def _merge_windows(indices: list, n_lines: int) -> list:
-    """Collapse +/-CONTEXT_LINES windows into contiguous (start, end, marked)
+def _window(sizes: list, i: int) -> tuple:
+    """Inclusive (lo, hi) bounds of the context around line `i`.
+
+    `sizes` is the character length of every line in the same sequence. Reach
+    outward while the budget lasts, taking MIN_CONTEXT_LINES either side first
+    regardless of what they cost. The floor lines still count against the
+    budget, so a window that has already overspent on them stops immediately
+    rather than compounding.
+    """
+    n = len(sizes)
+    lo, spent = i, 0
+    while lo > 0 and ((i - lo) < MIN_CONTEXT_LINES or spent + sizes[lo - 1] <= CONTEXT_CHARS):
+        lo -= 1
+        spent += sizes[lo]
+    hi, spent = i, 0
+    while hi < n - 1 and ((hi - i) < MIN_CONTEXT_LINES or spent + sizes[hi + 1] <= CONTEXT_CHARS):
+        hi += 1
+        spent += sizes[hi]
+    return lo, hi
+
+
+def _merge_windows(indices: list, sizes: list) -> list:
+    """Collapse per-occurrence windows into contiguous (start, end, marked)
     spans. Two occurrences twenty lines apart share context; rendering both
     windows in full repeats it and invents a boundary that is not in the book.
     """
     spans = []
     for i in sorted(indices):
-        lo, hi = max(0, i - CONTEXT_LINES), min(n_lines - 1, i + CONTEXT_LINES)
+        lo, hi = _window(sizes, i)
         if spans and lo <= spans[-1][1] + 1:
             spans[-1][1] = max(spans[-1][1], hi)
             spans[-1][2].add(i)
@@ -234,14 +290,17 @@ def occurrences(entry: dict) -> list:
     out = []
     for passage in entry["passages"]:
         lines = passage["lines"]
+        # The SAME budget collect_unresolved used. This cut can only ever see
+        # what that one collected, so a narrower rule here silently clips every
+        # window back down to whatever this one is.
+        sizes = [len(l.get("text") or "") for l in lines]
         by_index = {l["index"]: n for n, l in enumerate(lines)}
         for line in lines:
             if not line["marked"]:
                 continue
             pos = by_index[line["index"]]
-            lo = max(0, pos - CONTEXT_LINES)
-            hi = min(len(lines), pos + CONTEXT_LINES + 1)
-            window = [dict(l, marked=(l["index"] == line["index"])) for l in lines[lo:hi]]
+            lo, hi = _window(sizes, pos)
+            window = [dict(l, marked=(l["index"] == line["index"])) for l in lines[lo:hi + 1]]
             out.append({"speaker": entry["speaker"], "unit": passage["unit"],
                         "index": line["index"], "lines": window})
     return out
@@ -471,7 +530,8 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
     n_workers = max(1, min(workers or 1, len(todo)))
     report(f"{len(entries)} unresolved label(s) covering {len(todo)} line(s); "
            f"one call per line across {n_workers} worker(s), full cast and "
-           f"+/-{CONTEXT_LINES} lines either side.", current=0, total=len(todo))
+           f"+/-{CONTEXT_CHARS} characters of script either side.",
+           current=0, total=len(todo))
 
     resolved = {}
     choices = []

@@ -76,11 +76,45 @@ def test_overlapping_occurrences_become_one_passage():
 
 
 def test_distant_occurrences_stay_separate():
-    """Merging must not invent a passage that is not in the book."""
-    far = 2 * sr.CONTEXT_LINES + 10
-    lines = [line("THE WISP", "one")] + [line("NARRATOR")] * far + [line("THE WISP", "two")]
+    """Merging must not invent a passage that is not in the book.
+
+    The gap is measured in the budget's own unit. Counting lines here would
+    stop testing anything the day the window stopped counting them: 30 lines of
+    "..." is 90 characters, well inside one window.
+    """
+    filler = "n" * 100
+    far = 2 * (sr.CONTEXT_CHARS // len(filler) + sr.MIN_CONTEXT_LINES) + 2
+    lines = ([line("THE WISP", "one")] + [line("NARRATOR", filler)] * far
+             + [line("THE WISP", "two")])
     e = sr.collect_unresolved(book(lines), "book", CAST)
     assert len(e[0]["passages"]) == 2, len(e[0]["passages"])
+
+
+def test_short_lines_reach_further_than_long_ones():
+    """The whole point of budgeting in characters: a window over clipped
+    dialogue should span more turns than one over dense narration, because the
+    evidence per line is thinner. A fixed line count cannot do this."""
+    def span(filler):
+        lines = ([line("NARRATOR", filler)] * 40 + [line("THE WISP", "who?")]
+                 + [line("NARRATOR", filler)] * 40)
+        e = sr.collect_unresolved(book(lines), "book", CAST)
+        return len(sr.occurrences(e[0])[0]["lines"])
+
+    assert span("Yes.") > span("d" * 300), (span("Yes."), span("d" * 300))
+
+
+def test_one_huge_neighbour_cannot_starve_the_window():
+    """The inverse pathology. A 400-word narration line next to the unresolved
+    one exhausts the budget by itself; without a floor the model would be left
+    reasoning from a single turn of alternation."""
+    wall = "w" * (sr.CONTEXT_CHARS * 2)
+    lines = ([line("Jonno", "anchor")] * 3 + [line("NARRATOR", wall)]
+             + [line("THE WISP", "who?")]
+             + [line("NARRATOR", wall)] + [line("Jonno", "anchor")] * 3)
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    got = sr.occurrences(e[0])[0]["lines"]
+    assert len(got) >= 2 * sr.MIN_CONTEXT_LINES + 1, len(got)
+    assert any(l["text"] == "anchor" for l in got), "the floor must reach past the wall"
 
 
 def test_only_the_asked_lines_are_marked():

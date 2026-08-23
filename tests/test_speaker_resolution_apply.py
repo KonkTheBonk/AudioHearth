@@ -144,8 +144,13 @@ def test_a_many_occurrence_label_does_not_compose_one_huge_payload():
              "passages": [{"unit": unit, "start": 0, "lines": lines}]}
     occ = speaker_resolution.occurrences(entry)
     assert len(occ) == 210, "one call per occurrence"
-    biggest = max(len(o["lines"]) for o in occ)
-    assert biggest <= 2 * speaker_resolution.CONTEXT_LINES + 1, biggest
+    # Bound what a window COSTS, not how many lines it holds -- the budget is
+    # in characters, and MIN_CONTEXT_LINES is taken before it applies at all.
+    longest = 200
+    cap = 2 * (speaker_resolution.CONTEXT_CHARS
+               + longest * speaker_resolution.MIN_CONTEXT_LINES) + longest
+    biggest = max(sum(len(l["text"]) for l in o["lines"]) for o in occ)
+    assert biggest <= cap, (biggest, cap)
     assert _payload_tokens(entry) < speaker_resolution.MAX_PROMPT_TOKENS
 
 
