@@ -90,12 +90,18 @@ def test_urls_and_emails_do_not_eat_each_other():
 
 
 def main() -> int:
-    for t in (test_front_matter_is_caught, test_stat_blocks_are_not_front_matter,
-              test_a_lone_chapter_heading_is_not_a_contents_list,
-              test_page_numbers_need_to_ascend, test_urls_and_emails_do_not_eat_each_other):
-        t()
-    total = 12
-    print(f"{total - len(failures)}/{total} passed")
+    # Scans globals() rather than calling a hardcoded list. The list version
+    # ran every test it named -- but silently ignored any test added
+    # afterwards, and the fabricated `total` could not notice: a deliberately
+    # failing probe appended to this file reported "30/30 passed", exit 0.
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_") or not callable(fn):
+            continue
+        try:
+            fn()
+        except AssertionError as e:
+            failures.append(f"  {name}: {e}")
+    print(f"{'FAILED' if failures else 'OK'} -- {len(failures)} failure(s)")
     for f in failures:
         print(f)
     return 1 if failures else 0

@@ -102,14 +102,18 @@ def test_json_rewrite_is_structural():
 
 
 def main() -> int:
-    tests = [test_conflict_leaves_everything_at_its_original_name,
-             test_two_phase_rename_succeeds,
-             test_label_rewrite_does_not_touch_unrelated_fields,
-             test_json_rewrite_is_structural]
-    for t in tests:
-        t()
-    total = 11
-    print(f"{total - len(failures)}/{total} passed")
+    # Scans globals() rather than calling a hardcoded list. The list version
+    # ran every test it named -- but silently ignored any test added
+    # afterwards, and the fabricated `total` could not notice: a deliberately
+    # failing probe appended to this file reported "30/30 passed", exit 0.
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_") or not callable(fn):
+            continue
+        try:
+            fn()
+        except AssertionError as e:
+            failures.append(f"  {name}: {e}")
+    print(f"{'FAILED' if failures else 'OK'} -- {len(failures)} failure(s)")
     for f in failures:
         print(f)
     return 1 if failures else 0

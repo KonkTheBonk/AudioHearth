@@ -48,12 +48,19 @@ def run(cancel_after):
             ev.set()
         return fake_chunk()
 
+    # run_phase_4 refuses to start while the TTS server has a model resident,
+    # which is correct in production and makes this test depend on whether the
+    # machine happens to be narrating. It failed for exactly that reason during
+    # a real narration run -- a red suite that said nothing about the code.
+    original_guard = sc.resource_monitor.ensure_tts_not_loaded
+    sc.resource_monitor.ensure_tts_not_loaded = lambda *a, **k: None
     sc.run_chunk = counting
     try:
         sc.run_phase_4(TEXT, CHAPTERS, [{"name": "Oracle", "aliases": []}], v, "book",
                        progress_callback=lambda e: None, cancel_event=ev, workers=1)
     finally:
         sc.run_chunk = original
+        sc.resource_monitor.ensure_tts_not_loaded = original_guard
     return v, calls["n"]
 
 

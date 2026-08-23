@@ -139,12 +139,18 @@ def test_cover_extraction():
 
 
 def main() -> int:
-    for t in (test_headings_are_cleaned, test_chapter_markers_are_cumulative,
-              test_metadata_escaping, test_tags_prefer_edited_values_over_the_ingest_title,
-              test_cover_extraction):
-        t()
-    total = 30
-    print(f"{total - len(failures)}/{total} passed")
+    # Scans globals() rather than calling a hardcoded list. The list version
+    # ran every test it named -- but silently ignored any test added
+    # afterwards, and the fabricated `total` could not notice: a deliberately
+    # failing probe appended to this file reported "30/30 passed", exit 0.
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_") or not callable(fn):
+            continue
+        try:
+            fn()
+        except AssertionError as e:
+            failures.append(f"  {name}: {e}")
+    print(f"{'FAILED' if failures else 'OK'} -- {len(failures)} failure(s)")
     for f in failures:
         print(f)
     return 1 if failures else 0
