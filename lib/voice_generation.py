@@ -72,7 +72,7 @@ def resolve_neutral_clip_path(book_name: str, category: str, character_name: str
     if it doesn't exist or the resolved path escapes VOICES_ROOT (all three
     args are user-controlled via query params on the serving endpoint --
     this is the path-traversal guard, same convention as
-    voice_samples.resolve_sample_path)."""
+    voice_paths.resolve_clip_path, which it delegates to)."""
     return voice_paths.resolve_clip_path(book_name, category, character_name, "neutral")
 
 

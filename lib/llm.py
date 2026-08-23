@@ -49,7 +49,7 @@ def _resolve(base_url: str = None) -> str:
 # (not something that varies with live VRAM once the model's already
 # loaded -- all of a model's slots are pre-allocated in one shot at load
 # time), callers should size their own parallel worker count directly off
-# this rather than resource_monitor.max_workers()'s live-free-VRAM math:
+# this rather than off live-free-VRAM math:
 # that math answers "how much *unallocated* VRAM is there", which undercounts
 # once a model's slots are already resident and paid for, and can't prevent
 # an OOM at load time either way (that's a server-config concern, not a

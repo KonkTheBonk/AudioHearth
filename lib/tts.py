@@ -251,26 +251,6 @@ def generate_voice_design(
     return _post("/v1/voice_design", payload, base_url)
 
 
-def generate_voice_design_with_retry(
-    text: str,
-    instruct: str,
-    max_retries: int = 3,
-    label: str = "line",
-    base_url: str = None,
-    **params,
-) -> Optional[Dict[str, Any]]:
-    """generate_voice_design() with retries, mirroring synthesize_with_retry's contract."""
-    for attempt in range(max_retries):
-        try:
-            return generate_voice_design(text, instruct, base_url=base_url, **params)
-        except TTSError as e:
-            message = str(e)
-            if "not downloaded" in message or "Cannot reach" in message:
-                raise
-            print(f"  {label}: TTS error on attempt {attempt + 1}/{max_retries}: {message}")
-    return None
-
-
 def list_voices(base_url: str = None) -> List[Dict[str, Any]]:
     return _get("/v1/voices", base_url)["voices"]
 
@@ -384,63 +364,6 @@ def synthesize(
 
     result = _post("/v1/voice_clone", payload, base_url)
     return result
-
-
-def synthesize_with_retry(
-    text: Union[str, List[str]],
-    voice: str,
-    output_path: Optional[str] = None,
-    max_retries: int = 3,
-    label: str = "line",
-    base_url: str = None,
-    **params,
-) -> Optional[Dict[str, Any]]:
-    """synthesize() with retries, mirroring llm.chat_with_retry's contract.
-
-    `text` may be a list -- /v1/voice_clone natively accepts a batch of texts
-    against one `voice` in a single call (see qwen3-tts's VoiceCloneRequest),
-    and synthesize() already passes it through unchanged. A batch retries as
-    a whole: there's no way to tell which specific item in a failed batch
-    call was the problem, so a failure re-submits every item in the batch
-    together, not just one. Same all-or-nothing granularity a caller gets
-    from any other single API call.
-
-    Returns None rather than raising once every attempt has failed, so one bad
-    line (or batch) degrades to a gap instead of aborting a book-length run --
-    the same tradeoff Phase A extraction settled on. A missing model or an
-    unreachable server is raised immediately instead, since retrying those
-    just burns attempts on something that will fail identically every time.
-    """
-    for attempt in range(max_retries):
-        try:
-            return synthesize(text, voice, output_path=output_path, base_url=base_url, **params)
-        except TTSError as e:
-            message = str(e)
-            if "not downloaded" in message or "Cannot reach" in message or "not registered" in message:
-                raise
-            print(f"  {label}: TTS error on attempt {attempt + 1}/{max_retries}: {message}")
-    return None
-
-
-def custom_voice_with_retry(
-    text: str,
-    speaker: str,
-    output_path: Optional[str] = None,
-    max_retries: int = 3,
-    label: str = "line",
-    base_url: str = None,
-    **params,
-) -> Optional[Dict[str, Any]]:
-    """custom_voice() with retries, mirroring synthesize_with_retry's contract."""
-    for attempt in range(max_retries):
-        try:
-            return custom_voice(text, speaker, output_path=output_path, base_url=base_url, **params)
-        except TTSError as e:
-            message = str(e)
-            if "not downloaded" in message or "Cannot reach" in message:
-                raise
-            print(f"  {label}: TTS error on attempt {attempt + 1}/{max_retries}: {message}")
-    return None
 
 
 def save_clip(result: Dict[str, Any], path: Union[str, Path], index: int = 0) -> Path:

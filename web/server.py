@@ -60,7 +60,6 @@ import voice_packs
 import voice_paths
 import watermark
 import voice_generation
-import voice_samples
 from formater import DocumentConverter
 
 # Taken at import, before anything can have edited a source file. Python loads

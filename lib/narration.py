@@ -180,7 +180,7 @@ def resolve_chapter_audio_path(vault_path: Path, book_name: str, label: str) -> 
     wav, or None if it doesn't exist or the resolved path escapes the
     narration directory -- `label` is a user-controlled query param on the
     serving endpoint, same path-traversal guard convention as
-    voice_generation.resolve_neutral_clip_path/voice_samples.resolve_sample_path.
+    voice_generation.resolve_neutral_clip_path.
     """
     root = _narration_dir(vault_path, book_name).resolve()
     candidate = (root / f"Chapter {label}.wav").resolve()
@@ -675,14 +675,14 @@ def _synthesize_batch_with_backoff(
     the whole thing -- see _generate_units_batched's docstring for why
     this exists (batch_size alone can't guarantee safety, since VRAM cost
     depends on a batch's combined text length, not just item count). Any
-    other TTSError gets the normal bounded retry at the SAME size first
-    (matching tts.synthesize_with_retry's own convention) before giving up
-    on that batch.
+    other TTSError gets a normal bounded retry at the SAME size first,
+    before giving up on that batch.
 
-    Calls tts.synthesize() directly, not synthesize_with_retry() -- this
-    function needs to see the real exception to distinguish OOM from any
-    other failure, which synthesize_with_retry's own internal handling
-    doesn't expose (it swallows the specific message and returns None).
+    Calls tts.synthesize() directly rather than wrapping it in a generic
+    retry helper: this function needs to see the real exception to tell OOM
+    from any other failure, and a helper that swallows the message and
+    returns None cannot support that. tts.py used to carry such wrappers;
+    they were removed once this became the only synthesis path.
 
     Returns [{"index", "hash", "status", "error"}, ...] for every unit in
     `batch`, via whatever split it actually took to get each one resolved.
@@ -846,9 +846,8 @@ def _generate_units_batched(
 ) -> list:
     """Generate a list of resolve_chapter_units() units via batched /v1/
     voice_clone calls -- groups by (voice_name, seed, temperature) (a batch
-    call takes exactly one voice, see tts.synthesize_with_retry's
-    docstring), splits each group into chunks of `batch_size`, one API call
-    per chunk. Narrative order doesn't matter here: every unit carries its
+    call takes exactly one voice, see tts.synthesize), splits each group
+    into chunks of `batch_size`, one API call per chunk. Narrative order doesn't matter here: every unit carries its
     own `index`, and final assembly reads by index, not generation order.
 
     `output_dir_prefix` is relative to the TTS server's own /output mount

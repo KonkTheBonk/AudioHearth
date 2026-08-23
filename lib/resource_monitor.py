@@ -5,7 +5,6 @@ import pynvml
 import llm
 import tts
 
-DEFAULT_SAFETY_BUFFER = 512 * 1024 * 1024  # 512 MiB, held back for unexpected spikes
 
 
 def query_vram(device_index: int = 0) -> dict:
@@ -23,32 +22,6 @@ def query_vram(device_index: int = 0) -> dict:
         return {"total": info.total, "used": info.used, "free": info.free}
     finally:
         pynvml.nvmlShutdown()
-
-
-def max_workers(
-    model_weights_bytes: int,
-    per_worker_kv_cache_bytes: int,
-    safety_buffer_bytes: int = DEFAULT_SAFETY_BUFFER,
-    device_index: int = 0,
-) -> int:
-    """How many parallel workers of one model fit in currently-free VRAM.
-
-    available = live_free_vram - model_weights - safety_buffer
-    max_workers = available // per_worker_kv_cache_bytes (floored at 0)
-
-    Deliberately uses live *free* VRAM (queried fresh, see query_vram) rather
-    than a fixed "headroom" guess for other apps -- the plan's original
-    formula (total - model_weights - headroom - safety_buffer) assumed a
-    static headroom estimate, but a live free-memory query already nets out
-    whatever the OS and other apps currently hold, which is more accurate
-    than guessing in advance. safety_buffer_bytes is kept as a separate,
-    deliberate margin on top for spikes that haven't happened yet.
-    """
-    if per_worker_kv_cache_bytes <= 0:
-        return 0
-    free = query_vram(device_index)["free"]
-    available = free - model_weights_bytes - safety_buffer_bytes
-    return max(0, available // per_worker_kv_cache_bytes)
 
 
 def ensure_tts_not_loaded() -> None:

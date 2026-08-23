@@ -82,8 +82,8 @@ CHUNK_RETRIES_BEFORE_SPLIT = 1
 ROLLING_TAIL_LINES = 3
 # Matches DEFAULT_MODEL's actual configured slot count (see llm.py) -- a
 # server-config fact, not something to derive from live VRAM (see llm.py's
-# comment on why resource_monitor.max_workers() gives the wrong answer once
-# a model's slots are already resident).
+# comment on why free-VRAM math gives the wrong answer once a model's slots
+# are already resident).
 MAX_CHAPTER_WORKERS = llm.DEFAULT_MODEL_PARALLEL_SLOTS
 
 

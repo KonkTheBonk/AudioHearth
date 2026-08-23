@@ -13,7 +13,7 @@ VOICES_ROOT/Brightblade-Jez Cajiao/emotion_references/Generic Male/furious.wav
 One real folder per character/archetype/identity, holding its neutral
 anchor AND its whole emotion pack together -- replaces the previous split
 across two separate flat roots (voice_generation.VOICES_ROOT for neutral,
-voice_samples.CAST_ROOT for the emotion pack), and the previous complete
+a flat cross-book CAST_ROOT for the emotion pack), and the previous complete
 lack of per-book scoping (a real, documented collision risk before this).
 
 Per explicit user decision, generic_voices/emotion_references are

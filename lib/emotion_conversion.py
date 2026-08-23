@@ -42,8 +42,9 @@ EMOTIONS = [
     "neutral", "amused", "awe", "contemptuous", "despairing", "fearful",
     "furious", "joyful", "pensive", "sad", "sensual", "surprised",
     "tender", "tense", "triumphant", "weary",
-]  # mirrors voice_samples.EMOTIONS -- kept as this module's own copy so it
-   # has no dependency on voice_samples.py's now-superseded CAST_ROOT layout.
+]  # This module's own copy, deliberately: the earlier flat cross-book
+   # CAST_ROOT layout that also defined this list has been removed, and the
+   # per-book layout in voice_paths.py replaced it.
 POOL_EMOTIONS = [e for e in EMOTIONS if e != "neutral"]  # the pool has no "neutral" -- nothing converts onto it
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
