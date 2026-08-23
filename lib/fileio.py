@@ -22,6 +22,15 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
     leaves the new file complete.
     """
     path = Path(path)
+    # The temp file is created in the destination directory (it has to be, for
+    # os.replace to be atomic), so a missing directory fails here as a
+    # FileNotFoundError naming the TEMP path -- an error that reads like a
+    # vanished scratch file rather than a directory that was never created.
+    # Live: a vault reset removed narration/, and the batch narration path
+    # (unlike the single-chapter one) never recreated it, so every chapter
+    # failed with "No such file or directory: .../narration/.Chapter Book 1
+    # 19.manifest.json._l0px7hg.tmp".
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding=encoding) as f:

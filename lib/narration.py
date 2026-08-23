@@ -1836,6 +1836,11 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
     units = resolved["units"]
     script_hash = _script_content_hash(lines)
     manifest_path = _manifest_path(vault_path, book_name, label)
+    # generate_chapter_narration creates this for the single-chapter path; the
+    # pooled batch path goes through here instead and used to skip it, so
+    # "Generate all chapters" worked only on a book some earlier run had
+    # already created the directory for.
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
 
     prior_chunks = {}
     if manifest_path.is_file():
