@@ -31,6 +31,7 @@ import resource_monitor
 import script_enhancement
 import seed_vc
 import text_chunking
+import vault
 import tts
 import voice_paths
 from speaker_matching import (FIRST_PERSON_ALIASES, build_alias_index, build_presence,
@@ -127,6 +128,30 @@ class ChapterNotReadyError(RuntimeError):
     """Raised when a chapter's script doesn't exist yet, or is still on the
     pre-`emotion`-field schema (needs a scene-chunking re-run) -- neither
     is something this stage can fix on its own."""
+
+
+def _presence(book_name: str, characters: list, script_dir: Path = None) -> dict:
+    """The presence map the speaker gate is allowed to use.
+
+    Phase A's `chapters_present` ALONE is incomplete -- measured at 9 of 46
+    characters on a real book speaking in a chapter it never recorded -- so it
+    has to be enriched with the exact speaker matches found in the script
+    itself (speaker_matching.build_presence's second argument).
+
+    Narration was the only module building it without the script. That made it
+    the strictest reader of the same data: it refused matches every other stage
+    accepted, dropped those lines silently, and -- worse -- the "Auto-assign
+    fallback voices" button could not repair them, because the reader behind
+    that button passes the script and therefore did not consider them unmatched
+    at all. Found live: 7 lines reported as skipped that auto-assign saw as 2.
+
+    Derived from the default vault when no script_dir is given, so a caller
+    that forgets gets the CORRECT map rather than the incomplete one. The
+    incomplete one is not a cheaper approximation -- it is a different answer.
+    """
+    if script_dir is None:
+        script_dir = vault.default_vault() / book_name / "script"
+    return build_presence(characters, script_dir)
 
 
 def _script_path(vault_path: Path, book_name: str, label: str) -> Path:
@@ -1060,7 +1085,8 @@ def _read_script(vault_path: Path, book_name: str, label: str) -> list:
     return lines
 
 
-def resolve_chapter_units(book_name: str, label: str, lines: list, characters: list, registered_voices: set) -> dict:
+def resolve_chapter_units(book_name: str, label: str, lines: list, characters: list,
+                          registered_voices: set, presence: dict = None) -> dict:
     """Turn one chapter's raw script lines into TTS-ready synthesis units.
 
     Speaker resolution: "NARRATOR" -> character_modeling.NARRATOR_NAME (the
@@ -1101,7 +1127,9 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
     """
     char_by_name = {c["name"]: c for c in characters}
     index = build_alias_index(characters)
-    presence = build_presence(characters)
+    # Phase A's chapters_present alone is not good enough here -- see
+    # _presence(). A whole-book loop should build it once and pass it in.
+    presence = _presence(book_name, characters) if presence is None else presence
     raw_speakers = {line["speaker"] for line in lines}
     speaker_map = {}
     unmatched = {}
@@ -1355,7 +1383,7 @@ def rendered_clip_paths(vault_path: Path, book_name: str, label: str, units: lis
 
 
 def unmatched_speakers(lines: list, characters: list, alias_index: dict = None,
-                       unit: str = None) -> dict:
+                       unit: str = None, presence: dict = None, book_name: str = None) -> dict:
     """{raw speaker label: line count} for every label that resolves to no
     character -- the lines narration will SKIP.
 
@@ -1373,7 +1401,8 @@ def unmatched_speakers(lines: list, characters: list, alias_index: dict = None,
     if alias_index is None:
         alias_index = build_alias_index(characters)
     counts = {}
-    presence = build_presence(characters)
+    if presence is None:
+        presence = _presence(book_name, characters)
     for line in lines:
         raw = line.get("speaker")
         if not raw or raw == character_modeling.NARRATOR_NAME.upper() or raw == "NARRATOR":
@@ -1386,7 +1415,8 @@ def unmatched_speakers(lines: list, characters: list, alias_index: dict = None,
 
 
 def chapter_status(vault_path: Path, book_name: str, label: str, characters: list,
-                   registered_voices: set = None, alias_index: dict = None) -> dict:
+                   registered_voices: set = None, alias_index: dict = None,
+                   presence: dict = None) -> dict:
     """Read-only per-chapter status. Never raises -- a chapter that isn't
     chunked yet or is on the older pre-emotion schema is reported as such,
     not an error.
@@ -1414,7 +1444,9 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     # path it skips -- a finished chapter is exactly the case where a
     # silently-dropped speaker is most dangerous, because nothing else on
     # screen suggests anything is missing.
-    base["unmatched"] = unmatched_speakers(lines, characters, alias_index, label)
+    if presence is None:
+        presence = _presence(book_name, characters, vault_path / book_name / "script")
+    base["unmatched"] = unmatched_speakers(lines, characters, alias_index, label, presence)
     base["stale_patch"] = _STALE_PATCHES.get((str(vault_path), book_name, label), [])
     state = accepted_state(vault_path, book_name, label, lines)
     base["accepted"] = state == ACCEPTED_YES
@@ -1513,8 +1545,12 @@ def book_narration_status(text: str, chapters: list, characters: list, vault_pat
         registered_voices = None
 
     alias_index = build_alias_index(characters)
+    # Built once for the same reason alias_index is: it globs every script in
+    # the book, so per-chapter construction is that cost squared.
+    presence = _presence(book_name, characters, vault_path / book_name / "script")
     return [
-        chapter_status(vault_path, book_name, unit["label"], characters, registered_voices, alias_index)
+        chapter_status(vault_path, book_name, unit["label"], characters, registered_voices,
+                       alias_index, presence)
         for unit in units
     ]
 

@@ -8,6 +8,7 @@ three labelling generations: 6 entries with no note, 52 notes with no entry,
 and two pairs of names differing only by a curly apostrophe.
 """
 import sys
+import json
 import tempfile
 from pathlib import Path
 
@@ -79,6 +80,41 @@ def test_helper_is_silent_before_any_cook():
     v = Path(tempfile.mkdtemp())
     (v / "book").mkdir(parents=True)
     assert cm.cast_note_issues(v, "book") == []
+
+
+def test_auto_assigned_stubs_are_not_reported_as_leftovers():
+    """resolve_orphan_speakers mints archetype-voiced stubs for walk-on labels
+    WITHOUT a note, by design -- they are never consolidated identities. The
+    report names a specific cause ("carried forward from an earlier run") that
+    is false for them: one press of Auto-assign fallback voices created 23 of
+    them in the run that was then told they predated it."""
+    v = Path(tempfile.mkdtemp())
+    book = v / "book"
+    (book / "Characters").mkdir(parents=True)
+    (book / "Characters" / "Oracle.md").write_text("x", encoding="utf-8")
+    (book / "characters.json").write_text(json.dumps([
+        {"name": "Narrator"},
+        {"name": "Oracle"},
+        {"name": "Bartender", "voice_mode": "archetype", "archetype": "generic_middleage_male_1"},
+        {"name": "Rich Kid", "voice_mode": "archetype", "archetype": "generic_kid_1"},
+    ]), encoding="utf-8")
+    assert cm.cast_note_issues(v, "book") == [], cm.cast_note_issues(v, "book")
+
+
+def test_a_real_missing_note_is_still_reported_next_to_the_stubs():
+    """The exemption must not swallow the case the check exists for. An
+    enriched, individually-voiced character with no note is real rot."""
+    v = Path(tempfile.mkdtemp())
+    book = v / "book"
+    (book / "Characters").mkdir(parents=True)
+    (book / "characters.json").write_text(json.dumps([
+        {"name": "Bartender", "voice_mode": "archetype", "archetype": "generic_middleage_male_1"},
+        {"name": "Fenir", "voice_description": "a low, gravelled voice"},
+    ]), encoding="utf-8")
+    issues = cm.cast_note_issues(v, "book")
+    joined = " | ".join(issues)
+    assert "Fenir" in joined, issues
+    assert "Bartender" not in joined, issues
 
 
 def test_entry_and_note_differing_only_by_apostrophe_pair_up():

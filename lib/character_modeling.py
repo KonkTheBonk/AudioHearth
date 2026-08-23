@@ -610,9 +610,27 @@ def cast_note_issues(vault_path: Path, book_name: str) -> list:
         return [f"characters.json holds {type(characters).__name__}, not a list"]
     notes_dir = book_dir / "Characters"
     stems = [p.stem for p in notes_dir.glob("*.md")] if notes_dir.is_dir() else []
+    # Auto-assigned fallback stubs are exempt: resolve_orphan_speakers mints
+    # them WITHOUT a note by design -- they are walk-on labels routed to a
+    # generic archetype voice, never consolidated identities. Reporting them
+    # was worse than noise, because the report names a specific cause ("carried
+    # forward from an earlier run") that is false for them: they were created
+    # by the run the user just triggered. Found live -- one press of
+    # "Auto-assign fallback voices" produced 23 of these.
+    #
+    # Identified the same way /api/characters/unresolved-speakers identifies
+    # them: archetype-voiced, never enriched, and owning no consolidated page.
+    exempt = [NARRATOR_NAME]
+    for c in characters:
+        if not isinstance(c, dict):
+            continue
+        name = c.get("name") or ""
+        if (c.get("voice_mode") == "archetype" and not c.get("voice_description")
+                and not (notes_dir / f"{_safe_filename(name)}.md").is_file()):
+            exempt.append(name)
     return validation.cast_notes(
         [c.get("name") for c in characters if isinstance(c, dict)],
-        stems, _safe_filename, exempt=(NARRATOR_NAME,))
+        stems, _safe_filename, exempt=tuple(exempt))
 
 
 def phase_b_status(vault_path: Path, book_name: str) -> dict:
