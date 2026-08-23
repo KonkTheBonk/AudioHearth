@@ -228,5 +228,39 @@ def test_two_character_labels_are_still_refused():
     assert sm.match_speaker("JO", idx, "Book 1 1", sm.build_presence(cast)) is None
 
 
+def test_presence_folds_in_the_script_not_just_phase_a():
+    """chapters_present alone is not sufficient evidence.
+
+    Measured on a real book, 9 of 46 characters speak in a chapter Phase A
+    never recorded. Hephaestus is named outright in the script of Book 1 21 and
+    his chapters_present omits it -- so a gate reading only Phase A would reject
+    the correct answer there while admitting a wrong one.
+    """
+    import json as _json, tempfile
+    cast = [{"name": "Hephaestus", "aliases": ["Heph"], "chapters_present": ["Book 1 20"]}]
+    d = Path(tempfile.mkdtemp()) / "script"
+    d.mkdir(parents=True)
+    (d / "Chapter Book 1 21.json").write_text(
+        _json.dumps([{"speaker": "HEPHAESTUS", "text": "What kinda question is that!"}]),
+        encoding="utf-8")
+    assert "Book 1 21" not in sm.build_presence(cast)["Hephaestus"]
+    assert "Book 1 21" in sm.build_presence(cast, d)["Hephaestus"]
+
+
+def test_script_evidence_counts_exact_matches_only():
+    """Not circular: only the exact tier contributes, and that tier never
+    consults the gate, so nothing here depends on the answer being checked."""
+    import json as _json, tempfile
+    cast = [{"name": "Adrian West", "aliases": ["the guard captain"],
+             "chapters_present": ["Book 1 3"]}]
+    d = Path(tempfile.mkdtemp()) / "script"
+    d.mkdir(parents=True)
+    (d / "Chapter Book 1 1.json").write_text(
+        _json.dumps([{"speaker": "GUARD", "text": "Closing time!"}]), encoding="utf-8")
+    # "GUARD" would only reach Adrian West through the inexact tier, so it must
+    # NOT put him in Book 1 1 -- otherwise the gate would validate itself.
+    assert "Book 1 1" not in sm.build_presence(cast, d)["Adrian West"]
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

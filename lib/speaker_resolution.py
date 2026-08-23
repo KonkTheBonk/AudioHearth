@@ -87,7 +87,8 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
                             "text", "marked"}]}]}], commonest label first.
     """
     index = speaker_matching.build_alias_index(characters)
-    presence = speaker_matching.build_presence(characters)
+    presence = speaker_matching.build_presence(
+        characters, vault_path / book_name / "script")
     found = {}
     script_dir = vault_path / book_name / "script"
     for path in sorted(script_dir.glob("Chapter *.json")):

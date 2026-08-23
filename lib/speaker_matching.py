@@ -321,14 +321,38 @@ def build_alias_index(characters: list) -> dict:
     return AliasIndex(index, sources, ambiguous, set(name_owners) & set(index))
 
 
-def build_presence(characters: list) -> dict:
-    """{character name: set of unit labels they were extracted in}.
+def build_presence(characters: list, script_dir: Path = None) -> dict:
+    """{character name: set of unit labels they are known to be in}.
 
-    Phase A records where it found each character, so this is evidence a match
-    can be checked against -- see match_speaker's `presence` argument.
+    Phase A's `chapters_present` alone is NOT sufficient. Measured on a real
+    book, 9 of 46 characters speak in a chapter Phase A never recorded --
+    Hephaestus is named outright in the script of Book 1 21 and his
+    chapters_present omits it. Gating on that alone would reject the correct
+    answer there while admitting a wrong one, which is worse than not gating.
+
+    So the script is folded in as well, counting only EXACT name/alias matches.
+    Exactness is what keeps this from being circular: those matches never
+    consult the gate, so nothing here depends on the answer it is used to
+    check. Inexact matches -- the ones being validated -- are ignored.
     """
-    return {c.get("name"): set(c.get("chapters_present") or [])
-            for c in characters if c.get("name")}
+    presence = {c.get("name"): set(c.get("chapters_present") or [])
+                for c in characters if c.get("name")}
+    if script_dir is None or not Path(script_dir).is_dir():
+        return presence
+
+    index = build_alias_index(characters)
+    for path in sorted(Path(script_dir).glob("Chapter *.json")):
+        label = path.stem.replace("Chapter ", "", 1)
+        try:
+            lines = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        for line in lines:
+            norm = _normalize((line.get("speaker") or ""))
+            name = index.get(norm)          # exact tier only, by construction
+            if name in presence:
+                presence[name].add(label)
+    return presence
 
 
 def match_speaker(speaker: str, index: dict, unit: str = None, presence: dict = None) -> str:
@@ -477,9 +501,9 @@ def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, lab
              "unmatched": {raw_speaker: line_count}}.
     """
     index = build_alias_index(characters)
-    presence = build_presence(characters)
-    counts, chars, chapters, unmatched = {}, {}, {}, {}
     script_dir = vault_path / book_name / "script"
+    presence = build_presence(characters, script_dir)
+    counts, chars, chapters, unmatched = {}, {}, {}, {}
     for script_path in sorted(script_dir.glob("Chapter *.json")):
         label = script_path.stem[len("Chapter "):]
         if labels is not None and label not in labels:
@@ -531,7 +555,7 @@ def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characte
     Returns {raw_speaker: {"lines": [str, ...], "chapters": [str, ...], "line_count": int}}.
     """
     index = build_alias_index(characters)
-    presence = build_presence(characters)
+    presence = build_presence(characters, vault_path / book_name / "script")
     orphans = {}
     script_dir = vault_path / book_name / "script"
     for script_path in sorted(script_dir.glob("Chapter *.json")):
