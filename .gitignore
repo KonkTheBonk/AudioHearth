@@ -8,6 +8,7 @@ __pycache__/
 # in every permission entry, so the whole directory stays out.
 .claude/
 .continue/
+CLAUDE.md
 
 # Working material kept deliberately out of version control: model-discovery
 # notes, one-off experiments, audits, scratch files. Moved here rather than
