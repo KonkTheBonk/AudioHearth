@@ -2890,6 +2890,130 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }
 
+// -- Voice pack import ---------------------------------------------------------------------------
+//
+// A pack (the neutral anchor plus its 15 emotion conversions) is addressed on
+// disk by the character's name, so a rename strands a finished one: "Jack
+// Sanguis" became "Jax Sanguis" and its 16 clips became unreachable while the
+// panel reported "no clip". This is how a character adopts one.
+//
+// The default list is packs in THIS book that no cast member owns, which is
+// where a rename leaves its orphan. Browsing to another project's voices root
+// is the cross-project case, and the path goes through the same allowlist that
+// guards the settings paths -- the app has no auth of its own.
+
+async function showImportPackModal(index, characterName) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener("click", e => { if (e.target === backdrop) backdrop.remove(); });
+
+  let browseRoot = "";
+  let selected = null;
+
+  async function render() {
+    modal.innerHTML = `<div class="ab-modal-title">Import voice pack</div><div class="ab-modal-sub">Loading…</div>`;
+    let data;
+    try {
+      data = await api(`/api/voices/packs/available${browseRoot ? `?path=${encodeURIComponent(browseRoot)}` : ""}`);
+    } catch (e) {
+      modal.innerHTML = `<div class="ab-modal-title">Import voice pack</div>
+        <div class="ab-modal-sub">Couldn't load: ${escapeHtml(e.message)}</div>
+        <div class="ab-modal-actions"><button class="btn btn-secondary" data-close data-read-only-ok>Close</button></div>`;
+      modal.querySelector("[data-close]").addEventListener("click", () => backdrop.remove());
+      return;
+    }
+
+    const rows = data.packs.map((pk, i) => `
+      <div class="ab-char-card" data-pack="${i}" style="flex-direction:column;align-items:stretch;gap:6px;cursor:pointer;${selected === i ? "outline:2px solid var(--color-accent-700)" : ""}">
+        <div style="display:flex;align-items:center;gap:8px">
+          <div style="font-weight:700;flex:1">${escapeHtml(pk.name)}</div>
+          <span class="tag ${pk.complete ? "tag-accent-2" : "tag-warn"}">${pk.clips}/${pk.total}</span>
+          ${pk.seed != null ? `<span class="tag">seed ${pk.seed}</span>` : ""}
+        </div>
+        ${pk.instruct ? `<div style="font-size:12px;color:var(--color-neutral-700)">${escapeHtml(pk.instruct)}</div>` : ""}
+        ${pk.book !== data.packs[0]?.book || browseRoot ? `<div style="font-size:11px;color:var(--color-neutral-700)">${escapeHtml(pk.book)}</div>` : ""}
+      </div>`).join("");
+
+    modal.innerHTML = `
+      <div class="ab-modal-title">Import voice pack → ${escapeHtml(characterName)}</div>
+      <div class="ab-modal-sub">
+        ${data.scope === "book"
+          ? "Packs in this project that no current cast member is using — where a renamed character leaves its finished pack behind."
+          : `Packs found under ${escapeHtml(data.root)}.`}
+        Importing copies every clip and re-registers it under ${escapeHtml(characterName)}'s name, and adopts the pack's voice seed so a later Regenerate reproduces the same voice.
+      </div>
+      <div style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin:var(--space-3) 0">
+        ${rows || `<div style="color:var(--color-neutral-700);font-size:13px">No unused packs found${browseRoot ? " under that path" : " in this project"}.</div>`}
+      </div>
+      <div class="ab-edit-row" style="border-top:1px solid var(--color-divider);padding-top:10px">
+        <span class="ab-prop-label">another project</span>
+        <div style="display:flex;gap:8px;flex:1;flex-wrap:wrap">
+          <input class="input" id="pack-browse-path" placeholder="/path/to/voices" value="${escapeHtml(browseRoot)}" style="flex:1;min-width:220px">
+          <button class="btn btn-secondary" id="pack-browse-btn" data-read-only-ok style="padding:6px 14px;font-size:13px">Browse</button>
+          ${browseRoot ? `<button class="btn btn-secondary" id="pack-browse-clear" data-read-only-ok style="padding:6px 14px;font-size:13px">Back to this project</button>` : ""}
+        </div>
+      </div>
+      <div class="ab-modal-actions">
+        <button class="btn btn-primary" id="pack-import-btn" ${selected === null ? "disabled" : ""} style="padding:6px 14px">Import pack</button>
+        <button class="btn btn-secondary" data-close data-read-only-ok style="padding:6px 14px">Cancel</button>
+      </div>`;
+
+    modal.querySelectorAll("[data-pack]").forEach(card => {
+      card.addEventListener("click", () => { selected = Number(card.dataset.pack); render(); });
+    });
+    modal.querySelector("[data-close]").addEventListener("click", () => backdrop.remove());
+    modal.querySelector("#pack-browse-btn").addEventListener("click", () => {
+      browseRoot = modal.querySelector("#pack-browse-path").value.trim();
+      selected = null;
+      render();
+    });
+    modal.querySelector("#pack-browse-clear")?.addEventListener("click", () => {
+      browseRoot = ""; selected = null; render();
+    });
+
+    modal.querySelector("#pack-import-btn").addEventListener("click", async (ev) => {
+      const pack = data.packs[selected];
+      if (!pack) return;
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Importing…";
+      try {
+        const { job_id } = await api("/api/voices/packs/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index, root: pack.root, book: pack.book, category: pack.category, name: pack.name }),
+        });
+        const payload = await attachNeutralVoiceJob(job_id);
+        if (payload.status !== "failed") {
+          backdrop.remove();
+          // Both panels move: Step 3's "no clip" badge and Step 4's "0/16".
+          // One import fills both, so refreshing only the panel the button
+          // lives on would leave the other reporting a gap that is gone.
+          //
+          // loadCharacters() is first because the import writes the pack's seed
+          // onto the character, and it NULLS both status sets rather than
+          // refetching them -- so the two explicit loads after it are what
+          // actually repopulates the cards, not a nicety.
+          await loadCharacters();
+          await loadNeutralVoices();
+          await loadEmotionPackStatus();
+        }
+      } catch (e) {
+        alert(`Import failed: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Import pack";
+      }
+    });
+  }
+
+  render();
+}
+
 function renderNeutralVoices() {
   const listEl = document.getElementById("neutral-voice-list");
   const player = document.getElementById("neutral-voice-player");
@@ -2971,6 +3095,14 @@ function renderNeutralVoices() {
     uploadToggleBtn.title = "Use an existing audio file (a recording, or a clip already processed elsewhere) as this character's neutral voice instead of generating one";
     header.appendChild(uploadToggleBtn);
 
+    const importBtn = document.createElement("button");
+    importBtn.className = "btn btn-secondary";
+    importBtn.style.cssText = "padding:6px 14px;font-size:13px";
+    importBtn.textContent = "Import pack";
+    importBtn.title = "Adopt a finished voice pack -- neutral clip and all 16 emotions -- from this project or another one, instead of generating it again";
+    importBtn.addEventListener("click", (ev) => { ev.stopPropagation(); showImportPackModal(index, c.name); });
+    header.appendChild(importBtn);
+
     const chevron = document.createElement("span");
     chevron.textContent = "▾";
     chevron.style.cssText = "font-weight:700;color:var(--color-accent-700);cursor:pointer";
@@ -3006,7 +3138,7 @@ function renderNeutralVoices() {
     card.appendChild(body);
 
     header.addEventListener("click", (ev) => {
-      if (ev.target === genBtn || ev.target === playBtn || ev.target === uploadToggleBtn) return;
+      if (ev.target === genBtn || ev.target === playBtn || ev.target === uploadToggleBtn || ev.target === importBtn) return;
       body.style.display = body.style.display === "none" ? "flex" : "none";
     });
     uploadToggleBtn.addEventListener("click", (ev) => {
@@ -3586,6 +3718,41 @@ document.getElementById("archetype-pack-generate-all-btn").addEventListener("cli
   } catch (e) {
     alert(`Batch generation failed: ${e.message}`);
   } finally {
+    btn.textContent = originalLabel;
+  }
+});
+
+document.getElementById("archetype-import-pool-btn").addEventListener("click", async (ev) => {
+  // The book-level counterpart to a character's "Import pack". Archetypes are
+  // duplicated per book by an explicit earlier decision (see voice_paths.py),
+  // so a second book in a series otherwise regenerates all 13 archetype voices
+  // and both shared emotion-reference sets from scratch.
+  const raw = prompt("Import the archetype pool from another project.\n\nGive the voices root and the book folder to copy from, as:\n\n  /path/to/voices | Book Name\n\nLeave the path empty to copy from another book under this machine's voices root:\n\n  | Book Name");
+  if (raw === null) return;
+  const [rootPart, bookPart] = raw.split("|").map(x => x.trim());
+  if (!bookPart) { alert("A book folder name is required."); return; }
+
+  const btn = ev.currentTarget;
+  const originalLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Importing…";
+  try {
+    const { job_id } = await api("/api/voices/archetypes/import-pool", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ root: rootPart || null, book: bookPart }),
+    });
+    const payload = await attachNeutralVoiceJob(job_id);
+    if (payload.status !== "failed") {
+      const failed = payload.result?.failed?.length || 0;
+      if (failed) alert(`Imported ${payload.result.imported.length} pack(s); ${failed} failed -- see the console.`);
+      state.archetypePoolLoaded = false;
+      await loadArchetypePool();
+    }
+  } catch (e) {
+    alert(`Pool import failed: ${e.message}`);
+  } finally {
+    btn.disabled = false;
     btn.textContent = originalLabel;
   }
 });

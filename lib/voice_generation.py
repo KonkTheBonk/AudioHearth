@@ -30,6 +30,7 @@ import tts
 import voice_acoustics
 import voice_enrichment
 import voice_instruct
+import voice_packs
 import voice_paths
 
 # Shared by every caller that retries a generation on an acoustic-gate
@@ -282,6 +283,12 @@ def generate_neutral_voice(
             progress_callback({"message": f"{name}: ⚠ generated clip's pitch doesn't match sex={character.get('sex')!r} -- seed {resolved_seed} marked bad."})
 
     fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
+    # Describe the pack next to its clips, so it stays legible after a rename
+    # and can be adopted by another project -- see voice_packs.py. Written on
+    # every generation rather than backfilled, because a description that only
+    # exists for packs made from now on is one a matcher cannot use on the
+    # library it was built for.
+    voice_packs.write_manifest(book_name, category, name, character, source="generated")
     if progress_callback:
         progress_callback({"message": f"{name}: neutral voice generated."})
 
@@ -343,6 +350,7 @@ def upload_neutral_voice(
     metadata["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
     seed_registry.mark_used(resolved_seed, owner=registry_name)
+    voice_packs.write_manifest(book_name, category, name, character, source="upload")
     if progress_callback:
         progress_callback({"message": f"{name}: uploaded voice registered."})
 

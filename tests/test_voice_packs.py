@@ -1,0 +1,302 @@
+"""Voice packs as portable objects -- discovery, description, adoption.
+
+    .venv/bin/python tests/test_voice_packs.py
+
+The motivating case is concrete: a character was renamed between generations
+("Jack Sanguis" -> "Jax Sanguis") and its finished 16-clip pack was stranded on
+disk under the old folder name, unreachable because voice_paths derives the TTS
+registry name from the character's name.
+
+tts.register_voice is stubbed throughout. What is under test is which clips get
+copied and what names they are registered under -- not whether the TTS server
+accepts them.
+"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+
+import emotion_conversion  # noqa: E402
+import seed_registry  # noqa: E402
+import tts  # noqa: E402
+import voice_packs  # noqa: E402
+import voice_paths  # noqa: E402
+
+BOOK = "Test Book"
+CAST = [{"name": "Jax Sanguis", "aliases": ["Jax"], "voice_seed": None},
+        {"name": "Oracle", "aliases": [], "voice_seed": 1014}]
+
+
+class Recorder:
+    """Stands in for the TTS server. Records what it was asked to register and
+    writes the .reference.txt the real one writes into the shared voices mount
+    -- that side effect is load-bearing (see _already_registered)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def register_voice(self, name, audio_path, reference_text, base_url=None):
+        self.calls.append({"name": name, "path": Path(audio_path), "text": reference_text})
+        Path(audio_path).with_suffix(".reference.txt").write_text(reference_text, encoding="utf-8")
+        return {"name": name}
+
+
+def sandbox(with_manifest=False, pack_name="Jack Sanguis", clips=None):
+    """A voices root holding one complete pack under `pack_name`."""
+    root = Path(tempfile.mkdtemp())
+    voice_paths.VOICES_ROOT = root
+    folder = root / BOOK / voice_paths.MAIN_CHARACTERS / pack_name
+    folder.mkdir(parents=True)
+    for emotion in (clips if clips is not None else emotion_conversion.EMOTIONS):
+        (folder / f"{emotion}.wav").write_bytes(b"RIFF" + emotion.encode())
+        if emotion != "neutral":
+            (folder / f"{emotion}.meta.json").write_text(json.dumps({"steps": 15}), encoding="utf-8")
+    (folder / "neutral.meta.json").write_text(json.dumps({
+        "text": "Wait -- is that truly what you saw?",
+        "instruct": "A bass, husky and deep young adult male voice, age 27 years old.",
+        "seed": 1009,
+        "instruct_inputs": {"sex": "male", "age_bucket": "young_adult", "age_number": 27},
+        "generated_at": "2026-08-10T23:25:33",
+    }), encoding="utf-8")
+    (folder / "neutral.reference.txt").write_text("Wait -- is that truly what you saw?", encoding="utf-8")
+    if with_manifest:
+        voice_packs.write_manifest(BOOK, voice_paths.MAIN_CHARACTERS, pack_name)
+    return root, folder
+
+
+def stub_tts():
+    recorder = Recorder()
+    original = (tts.register_voice, tts.list_voices, tts.is_available)
+    tts.register_voice = recorder.register_voice
+    tts.list_voices = lambda *a, **k: []
+    tts.is_available = lambda *a, **k: False
+    return recorder, original
+
+
+def restore_tts(original):
+    tts.register_voice, tts.list_voices, tts.is_available = original
+
+
+# -- description ------------------------------------------------------------
+
+def test_a_pack_with_no_manifest_is_still_described():
+    """Every pack that existed when this module was written predates
+    pack.json, the stranded one included. A reader that only understood the
+    manifest would report the whole existing library as undescribed."""
+    root, folder = sandbox()
+    manifest = voice_packs.read_manifest(folder, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis")
+    assert manifest["voice_seed"] == 1009, manifest
+    assert manifest["instruct_inputs"]["age_bucket"] == "young_adult", manifest
+    assert manifest["character"] == "Jack Sanguis"
+
+
+def test_the_manifest_carries_the_description_a_matcher_will_score_on():
+    root, folder = sandbox(with_manifest=True)
+    written = json.loads((folder / "pack.json").read_text(encoding="utf-8"))
+    assert written["instruct_inputs"]["sex"] == "male", written
+    assert written["voice_seed"] == 1009, written
+
+
+def test_a_partial_pack_is_offered_and_labelled_not_hidden():
+    """"9/16" is information a human can act on; hiding it silently drops a
+    pack that was interrupted mid-generation."""
+    root, _ = sandbox(clips=emotion_conversion.EMOTIONS[:9])
+    pack = voice_packs.packs_in(root, BOOK, voice_paths.MAIN_CHARACTERS)[0]
+    assert pack["clips"] == 9 and pack["total"] == 16, pack
+    assert pack["complete"] is False
+
+
+# -- discovery --------------------------------------------------------------
+
+def test_the_stranded_pack_from_a_rename_is_listed_as_unused():
+    root, _ = sandbox()
+    unused = voice_packs.unused_in(BOOK, CAST, root=root)
+    assert [p["name"] for p in unused] == ["Jack Sanguis"], unused
+    assert unused[0]["seed"] == 1009
+
+
+def test_a_pack_a_cast_member_owns_is_not_offered():
+    root, _ = sandbox(pack_name="Oracle")
+    assert voice_packs.unused_in(BOOK, CAST, root=root) == []
+
+
+def test_matching_is_exact_not_fuzzy():
+    """The whole point is to surface the pack left behind by a rename, and
+    "Jack Sanguis" is one edit from "Jax Sanguis". A fuzzy comparison would
+    call them the same character and hide the only pack anyone wants."""
+    root, _ = sandbox()
+    assert [p["name"] for p in voice_packs.unused_in(BOOK, CAST, root=root)] == ["Jack Sanguis"]
+
+
+def test_case_and_punctuation_still_count_as_owned():
+    root, _ = sandbox(pack_name="oracle")
+    assert voice_packs.unused_in(BOOK, CAST, root=root) == []
+
+
+# -- import -----------------------------------------------------------------
+
+def test_import_registers_every_clip_under_the_DESTINATION_name():
+    """A registry name embeds <book>/<category>/<character>, so a copied clip
+    is inert until the server is told about it under the name narration will
+    ask for."""
+    root, _ = sandbox()
+    recorder, original = stub_tts()
+    try:
+        result = voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                                         BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis",
+                                         character=CAST[0])
+    finally:
+        restore_tts(original)
+    assert len(result["imported"]) == 16, result["imported"]
+    assert len(recorder.calls) == 16, len(recorder.calls)
+    assert all("Jax Sanguis" in c["name"] for c in recorder.calls), recorder.calls[:2]
+    assert not any("Jack Sanguis" in c["name"] for c in recorder.calls)
+    dst = root / BOOK / voice_paths.MAIN_CHARACTERS / "Jax Sanguis"
+    assert len(list(dst.glob("*.wav"))) == 16
+
+
+def test_emotion_transcripts_come_from_the_shared_reference_texts():
+    """Cloning conditions on the transcript. The 15 emotion texts are fixed and
+    book-independent; only the anchor's is per-character."""
+    root, _ = sandbox()
+    recorder, original = stub_tts()
+    try:
+        voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                                BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis")
+    finally:
+        restore_tts(original)
+    expected = json.loads(emotion_conversion.REFERENCE_TEXTS_PATH.read_text(encoding="utf-8"))
+    by_emotion = {Path(c["name"]).name: c["text"] for c in recorder.calls}
+    assert by_emotion["furious"] == expected["furious"], by_emotion["furious"]
+    assert by_emotion["neutral"] == "Wait -- is that truly what you saw?"
+
+
+def test_reference_texts_are_not_copied_but_registered_into_existence():
+    """emotion_conversion._already_registered decides a pack is registered by
+    the presence of these sidecars. Copying them would make every downstream
+    check report a complete pack while the server had no such voice -- every
+    line failing to narrate, with nothing reporting why."""
+    root, _ = sandbox()
+    recorder, original = stub_tts()
+    try:
+        voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                                BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis")
+    finally:
+        restore_tts(original)
+    dst = root / BOOK / voice_paths.MAIN_CHARACTERS / "Jax Sanguis"
+    # Present because registration wrote them, and every one accounted for by a
+    # recorded call -- not because they were copied across.
+    assert len(list(dst.glob("*.reference.txt"))) == 16
+    assert len(recorder.calls) == 16
+
+
+def test_a_failed_registration_leaves_the_pack_visibly_unregistered():
+    """The half-finished state has to read as incomplete, so the existing
+    repair tier in generate_emotion_pack can finish it."""
+    root, _ = sandbox()
+    original = (tts.register_voice, tts.list_voices, tts.is_available)
+    calls = []
+
+    def flaky(name, audio_path, reference_text, base_url=None):
+        calls.append(name)
+        if len(calls) > 3:
+            raise RuntimeError("TTS server went away")
+        Path(audio_path).with_suffix(".reference.txt").write_text(reference_text, encoding="utf-8")
+
+    tts.register_voice, tts.list_voices, tts.is_available = flaky, (lambda *a, **k: []), (lambda *a, **k: False)
+    try:
+        try:
+            voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                                    BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis")
+        except RuntimeError:
+            pass
+        assert not emotion_conversion._already_registered(
+            BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis", emotion_conversion.POOL_EMOTIONS)
+    finally:
+        tts.register_voice, tts.list_voices, tts.is_available = original
+
+
+def test_importing_over_an_existing_pack_leaves_nothing_of_the_old_one():
+    """One stale clip is one line in the wrong voice -- the kind of error that
+    only shows up in the finished audio."""
+    root, _ = sandbox()
+    stale = root / BOOK / voice_paths.MAIN_CHARACTERS / "Jax Sanguis"
+    stale.mkdir(parents=True)
+    (stale / "furious.wav").write_bytes(b"STALE")
+    (stale / "ghost.wav").write_bytes(b"STALE")
+    recorder, original = stub_tts()
+    try:
+        voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                                BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis")
+    finally:
+        restore_tts(original)
+    assert (stale / "furious.wav").read_bytes() != b"STALE"
+    assert not (stale / "ghost.wav").is_file(), "a clip outside the emotion set survived"
+
+
+def test_the_seed_travels_with_the_voice():
+    """Without it a later Regenerate draws a different identity and the
+    character silently changes voice mid-book."""
+    root, _ = sandbox()
+    registry = root / ".seed_registry.json"
+    original_registry = seed_registry.REGISTRY_PATH
+    seed_registry.REGISTRY_PATH = registry
+    recorder, original = stub_tts()
+    try:
+        result = voice_packs.import_pack(root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                                         BOOK, voice_paths.MAIN_CHARACTERS, "Jax Sanguis",
+                                         character=CAST[0])
+    finally:
+        restore_tts(original)
+        seed_registry.REGISTRY_PATH = original_registry
+    assert result["seed"] == 1009, result
+    manifest = json.loads((root / BOOK / voice_paths.MAIN_CHARACTERS / "Jax Sanguis" / "pack.json")
+                          .read_text(encoding="utf-8"))
+    assert manifest["voice_seed"] == 1009, manifest
+    assert manifest["source"] == "imported"
+    assert manifest["imported_from"]["name"] == "Jack Sanguis"
+    owners = json.loads(registry.read_text(encoding="utf-8"))["1009"]["owners"]
+    assert any("Jax Sanguis" in o for o in owners), owners
+
+
+def test_emotion_reference_packs_have_no_neutral():
+    """They are the conversion SOURCES -- nothing converts onto neutral, so a
+    15-clip pack there is complete, not missing one."""
+    assert len(voice_packs.expected_clips(voice_paths.EMOTION_REFERENCES)) == 15
+    assert len(voice_packs.expected_clips(voice_paths.MAIN_CHARACTERS)) == 16
+
+
+# -- the browse gate --------------------------------------------------------
+
+def test_browsing_outside_the_allowlist_is_refused():
+    """The app has no authentication of its own, so the browse path reuses the
+    allowlist that guards PATCH /api/config rather than inventing a weaker one."""
+    sys.path.insert(0, str(ROOT / "web"))
+    import access
+    import os
+    os.environ["AUDIOBOOK_ALLOWED_ROOTS"] = str(ROOT)
+    try:
+        access.check_path("/etc", "pack folder")
+        raise AssertionError("a path outside the allowlist was accepted")
+    except ValueError:
+        pass
+    finally:
+        os.environ.pop("AUDIOBOOK_ALLOWED_ROOTS", None)
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_"):
+            continue
+        try:
+            fn()
+            print(f"  PASS {name}")
+        except AssertionError as e:
+            failures += 1
+            print(f"  FAIL {name}: {e}")
+    print(f"\n{'FAILED' if failures else 'OK'} -- {failures} failure(s)")
+    sys.exit(1 if failures else 0)

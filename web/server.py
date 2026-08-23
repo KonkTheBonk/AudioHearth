@@ -56,6 +56,7 @@ import speaker_resolution
 import text_hygiene
 import tts
 import voice_enrichment
+import voice_packs
 import voice_paths
 import watermark
 import voice_generation
@@ -2029,6 +2030,128 @@ def neutral_voice_audio(character: str):
     if path is None:
         raise HTTPException(404, "No neutral clip for that character.")
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})  # see voice_samples_audio's comment on why
+
+
+# -- voice pack import -------------------------------------------------------------------------
+
+
+@app.get("/api/voices/packs/available")
+def available_voice_packs(path: str = None):
+    """Voice packs this character could adopt.
+
+    With no `path`, the packs in THIS book's folder that no current cast
+    member owns -- which is where a rename leaves its orphan, and the
+    overwhelmingly common case. With `path`, the packs under another
+    project's voices root instead.
+
+    `path` is validated with access.check_path, the same allowlist that
+    guards PATCH /api/config. The app has no authentication of its own, so a
+    browse endpoint must reuse that gate rather than invent a second, weaker
+    one -- an unvalidated directory parameter here would let any caller
+    enumerate the filesystem.
+    """
+    name = config.book_name()
+    if path:
+        try:
+            root = Path(access.check_path(path, "pack folder"))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not root.is_dir():
+            raise HTTPException(400, f"{root} is not a directory.")
+        packs = [pk for book in sorted(p.name for p in root.iterdir() if p.is_dir())
+                 for pk in voice_packs.packs_in(root, book, voice_paths.MAIN_CHARACTERS)]
+        return {"scope": "browse", "root": str(root), "packs": packs}
+
+    characters_path = _characters_path(name)
+    characters = json.loads(characters_path.read_text(encoding="utf-8")) if characters_path.is_file() else []
+    return {"scope": "book", "root": str(voice_paths.VOICES_ROOT),
+            "packs": voice_packs.unused_in(name, characters)}
+
+
+class ImportPackRequest(BaseModel):
+    index: int              # the destination character, in characters.json order
+    root: str | None = None  # source voices root; defaults to this machine's
+    book: str
+    category: str = voice_paths.MAIN_CHARACTERS
+    name: str               # the source pack's folder name
+
+
+@app.post("/api/voices/packs/import")
+def import_voice_pack_endpoint(req: ImportPackRequest):
+    """Adopt an existing pack as this character's voice -- both the neutral
+    anchor and the whole emotion pack, in one step.
+
+    A background job: it is 16 TTS registration round trips, and the failure
+    that matters (a clip copied but never registered) is exactly what a
+    half-finished foreground request would leave behind.
+    """
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    all_characters = json.loads(path.read_text(encoding="utf-8"))
+    if not (0 <= req.index < len(all_characters)):
+        raise HTTPException(404, f"No character at index {req.index}.")
+    character = all_characters[req.index]
+    character_name = character["name"]
+
+    if req.root:
+        try:
+            root = Path(access.check_path(req.root, "pack folder"))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    else:
+        root = voice_paths.VOICES_ROOT
+
+    def run(progress_callback, cancel_event):
+        result = voice_packs.import_pack(
+            root, req.book, req.category, req.name,
+            name, voice_paths.MAIN_CHARACTERS, character_name,
+            character=character, progress_callback=progress_callback,
+        )
+        # The seed travels with the voice, so the character's own record has to
+        # follow it -- otherwise a later Regenerate draws a different identity
+        # and the character changes voice mid-book with nothing reporting it.
+        if result.get("seed") is not None and result["seed"] != character.get("voice_seed"):
+            characters_store.patch_character(
+                path, req.index, character_name, {"voice_seed": result["seed"]}, progress_callback,
+            )
+        return result
+
+    job_id = _start_job(run, name, kind="voice_import")
+    return {"job_id": job_id}
+
+
+class ImportPoolRequest(BaseModel):
+    root: str | None = None
+    book: str
+
+
+@app.post("/api/voices/archetypes/import-pool")
+def import_archetype_pool_endpoint(req: ImportPoolRequest):
+    """Import another project's whole generic-cast pool -- every archetype
+    voice and both shared emotion-reference sets -- so a new book skips
+    archetype generation entirely. Archetypes are duplicated per book by an
+    explicit earlier decision (voice_paths.py), so this is a real copy under
+    the new book's name, not a reference to the old one.
+    """
+    name = config.book_name()
+    if req.root:
+        try:
+            root = Path(access.check_path(req.root, "pack folder"))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    else:
+        root = voice_paths.VOICES_ROOT
+    if req.book == name and str(root) == str(voice_paths.VOICES_ROOT):
+        raise HTTPException(400, "That is this book's own pool -- pick another project to import from.")
+
+    def run(progress_callback, cancel_event):
+        return voice_packs.import_pool(root, req.book, name,
+                                       progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="voice_import")
+    return {"job_id": job_id}
 
 
 # -- stage 5b: shared generic emotion pool -----------------------------------------------------
