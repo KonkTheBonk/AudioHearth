@@ -534,28 +534,37 @@ async function refreshResolveSummary() {
 
 function renderResolveProposal(result) {
   const box = document.getElementById("resolve-proposal");
-  // Keyed by LINE, not by label: one label can cover two speakers in a
-  // conversation, so the proposal lists lines and each is accepted separately.
+  // Two kinds of output, kept apart. `resolved_keys` are answers the model
+  // committed to -- pre-checked. `choices` are lines it narrowed to two or
+  // three candidates but would not decide; nothing is selected until a human
+  // picks, because an unpicked line keeps its generic voice, which is visible,
+  // while a wrong pick is silent.
   const rows = (result && result.resolved_keys) || [];
+  const choices = (result && result.choices) || [];
   const stillOpen = (result && result.unresolved) || [];
-  if (!rows.length) {
+
+  if (!rows.length && !choices.length) {
     box.innerHTML = `<div style="font-size:13px">Nothing could be identified with confidence. ` +
       `${stillOpen.length} label(s) stay on the generic-voice path, which is the intended outcome ` +
       `when the passage does not actually say who is speaking.</div>`;
     return;
   }
-  // Group by label for reading, while keeping each line individually checkable.
+
   const byLabel = new Map();
   for (const [unit, line, name, label] of rows) {
     if (!byLabel.has(label)) byLabel.set(label, []);
-    byLabel.get(label).push({ unit, line, name, label });
+    byLabel.get(label).push({ unit, line, name });
   }
-  const targets = new Set(rows.map(r => r[2]));
+
+  const pct = (c) => (c === null || c === undefined) ? "" : ` <span style="opacity:.65">${c}%</span>`;
+
   box.innerHTML =
-    `<div style="font-size:13px;margin-bottom:8px"><strong>${rows.length} line(s) identified</strong>` +
-    (targets.size > 1 ? ` across ${targets.size} characters` : "") +
-    `, ${stillOpen.length} label(s) left unidentified. Uncheck anything you disagree with &mdash; ` +
-    `nothing has been written yet.</div>` +
+    `<div style="font-size:13px;margin-bottom:8px">` +
+    `<strong>${rows.length} line(s) identified</strong>` +
+    (choices.length ? `, <strong>${choices.length}</strong> narrowed to a shortlist` : "") +
+    `, ${stillOpen.length} label(s) left unidentified. ` +
+    `Uncheck anything you disagree with &mdash; nothing has been written yet.</div>` +
+
     [...byLabel.entries()].map(([label, items]) => `
       <div style="margin-bottom:10px">
         ${items.map(({ unit, line, name }) => `
@@ -566,11 +575,47 @@ function renderResolveProposal(result) {
             <span style="opacity:.6">on line #${line} of ${escapeHtml(unit)}</span>
           </label>`).join("")}
       </div>`).join("") +
-    `<button class="btn btn-primary" id="resolve-apply-btn" style="margin-top:10px">Apply selected</button>`;
+
+    (choices.length ? `
+      <div style="margin-top:14px;border-top:1px solid var(--color-divider);padding-top:10px">
+        <div style="font-size:13px;margin-bottom:8px"><strong>Undecided &mdash; pick one, or leave all
+        unpicked to keep the generic voice.</strong></div>
+        ${choices.map((c, n) => `
+          <div style="padding:5px 0;font-size:13px" data-choice="${n}">
+            <code>${escapeHtml(c.label)}</code>
+            <span style="opacity:.6">on line #${c.index} of ${escapeHtml(c.unit)}</span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+              ${c.options.map(o => `
+                <button type="button" class="btn btn-secondary resolve-option"
+                        data-choice="${n}" data-unit="${escapeHtml(c.unit)}"
+                        data-line="${c.index}" data-name="${escapeHtml(o.name)}"
+                        style="padding:4px 10px;font-size:12px">
+                  ${escapeHtml(o.name)}${pct(o.confidence)}
+                </button>`).join("")}
+            </div>
+            ${c.why ? `<div style="opacity:.6;font-size:12px;margin-top:3px">${escapeHtml(c.why)}</div>` : ""}
+          </div>`).join("")}
+      </div>` : "") +
+
+    `<button class="btn btn-primary" id="resolve-apply-btn" style="margin-top:12px">Apply selected</button>`;
+
+  // One option per choice: clicking a second deselects the first, and clicking
+  // the selected one clears it, so "none of these" stays reachable.
+  box.querySelectorAll(".resolve-option").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const group = box.querySelectorAll(`.resolve-option[data-choice="${btn.dataset.choice}"]`);
+      const wasOn = btn.classList.contains("ab-option-on");
+      group.forEach(b => b.classList.remove("ab-option-on"));
+      if (!wasOn) btn.classList.add("ab-option-on");
+    });
+  });
 
   document.getElementById("resolve-apply-btn").addEventListener("click", async (ev) => {
-    const picks = [...document.querySelectorAll(".resolve-pick:checked")]
+    const picks = [...box.querySelectorAll(".resolve-pick:checked")]
       .map(cb => [cb.dataset.unit, Number(cb.dataset.line), cb.dataset.name]);
+    box.querySelectorAll(".resolve-option.ab-option-on").forEach(b => {
+      picks.push([b.dataset.unit, Number(b.dataset.line), b.dataset.name]);
+    });
     if (!picks.length) return alert("Nothing selected.");
     ev.target.disabled = true;
     try {

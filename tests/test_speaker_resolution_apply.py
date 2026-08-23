@@ -165,7 +165,8 @@ def test_every_label_gets_its_own_call_and_no_answer_is_lost():
         with lock:
             calls.append(len(mine))
         # answer for whichever single label this call is about
-        return [{"line": e["passages"][0]["start"], "name": "Oracle", "why": "t"} for e in mine]
+        return [{"line": e["passages"][0]["start"], "name": "Oracle",
+                 "confidence": 95, "why": "t"} for e in mine]
 
     original = speaker_resolution.llm.chat_with_retry
     orig_collect = speaker_resolution.collect_unresolved

@@ -133,7 +133,7 @@ def test_a_label_can_resolve_to_two_speakers():
     for o, answer in zip(occ, [("Oracle", "a"), ("Jonno", "b")]):
         original = stub([{"line": o["index"], "name": answer[0], "why": answer[1]}])
         try:
-            got.update(sr.resolve_occurrence(o, CAST))
+            got.update(sr.resolve_occurrence(o, CAST)["resolved"])
         finally:
             sr.llm.chat_with_retry = original
     assert got == {("Book 1 1", 0): ("Oracle", "THE STAFF MEMBER"),
@@ -166,7 +166,7 @@ def test_a_declined_line_is_left_alone():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": None, "why": "two wisps fit"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)["resolved"] == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -176,7 +176,7 @@ def test_a_name_not_in_the_cast_is_rejected():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": "Gandalf", "why": "invented"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)["resolved"] == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -186,7 +186,7 @@ def test_a_line_nobody_asked_about_is_rejected():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 1, "name": "Jonno", "why": "unasked"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)["resolved"] == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -202,7 +202,7 @@ def test_rejects_a_character_who_is_not_in_that_chapter():
     e = sr.collect_unresolved(book(lines, "Book 1 4"), "book", cast)
     original = stub([{"line": 0, "name": "Jenny", "why": "the redhead must be Jenny"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], cast) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], cast)["resolved"] == {}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -214,22 +214,24 @@ def test_empty_chapters_present_is_not_treated_as_absence():
     e = sr.collect_unresolved(book(lines), "book", cast)
     original = stub([{"line": 0, "name": "Ghost", "why": "named next line"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], cast) == {("Book 1 1", 0): ("Ghost", "SOMEONE")}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], cast)["resolved"] == {("Book 1 1", 0): ("Ghost", "SOMEONE")}
     finally:
         sr.llm.chat_with_retry = original
 
 
-def test_a_low_confidence_answer_is_declined():
-    """An answer the model itself scores low is one it would rather not have
-    given. Declining is visible in the review panel; accepting a shaky guess is
-    silent until someone hears the wrong voice."""
+def test_a_low_confidence_answer_becomes_a_choice_not_an_answer():
+    """An answer the model scores low must not be applied on its own -- but it
+    is still a narrowing worth showing, so it goes to the human as an option
+    rather than being thrown away."""
     lines = [line("THE WISP", "?")]
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": "Oracle", "confidence": 40, "why": "might be"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+        out = sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)
     finally:
         sr.llm.chat_with_retry = original
+    assert out["resolved"] == {}, out["resolved"]
+    assert out["choice"] and [o["name"] for o in out["choice"]["options"]] == ["Oracle"], out["choice"]
 
 
 def test_a_confident_answer_is_accepted():
@@ -237,7 +239,7 @@ def test_a_confident_answer_is_accepted():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": "Oracle", "confidence": 90, "why": "named next line"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {("Book 1 1", 0): ("Oracle", "THE WISP")}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)["resolved"] == {("Book 1 1", 0): ("Oracle", "THE WISP")}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -248,7 +250,7 @@ def test_an_answer_without_confidence_still_works():
     e = sr.collect_unresolved(book(lines), "book", CAST)
     original = stub([{"line": 0, "name": "Oracle", "why": "named next line"}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {("Book 1 1", 0): ("Oracle", "THE WISP")}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)["resolved"] == {("Book 1 1", 0): ("Oracle", "THE WISP")}
     finally:
         sr.llm.chat_with_retry = original
 
@@ -261,7 +263,7 @@ def test_alternatives_do_not_become_an_answer():
                       "alternatives": [{"name": "Oracle", "confidence": 55},
                                        {"name": "Jonno", "confidence": 40}]}])
     try:
-        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST)["resolved"] == {}
     finally:
         sr.llm.chat_with_retry = original
 

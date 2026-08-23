@@ -329,13 +329,19 @@ def _validate(response: str):
 def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
                        reasoning_effort: str = "low", progress_callback=None,
                        presence: dict = None) -> dict:
-    """Ask about ONE line. Returns {(unit, index): (name, label)} or {}.
+    """Ask about ONE line.
 
-    One line per call, not a batch and not a whole label. Batching labels
-    spliced unrelated scenes into one context and made each question's context
-    contain the other questions; batching a label's occurrences made the payload
-    unbounded and asked for hundreds of decisions at once. Both were introduced
-    to save round-trips on the cheapest stage in the project.
+    Returns {"resolved": {(unit, index): (name, label)}, "choice": {...}|None}.
+
+    Two outcomes, deliberately separated. A confident answer is a `resolved`
+    entry, pre-checked in the review panel. Anything the model would not commit
+    to -- several candidates, or one it scores low -- becomes a `choice`: the
+    options with their confidences, for a human to pick from or ignore. Neither
+    is written without approval, but only the first is proposed as an answer.
+
+    Discarding the undecided case entirely, as this used to, threw away the
+    model's most useful output: "it is one of these two" is a real narrowing of
+    a problem a human can finish in a second.
     """
     label, unit, index = occurrence["speaker"], occurrence["unit"], occurrence["index"]
     prompt = (_USER_TEMPLATE
@@ -360,49 +366,65 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
         system=_SYSTEM_PROMPT, reasoning_effort=reasoning_effort, progress_callback=progress_callback,
         **({"model": model} if model else {}),
     )
+    empty = {"resolved": {}, "choice": None}
     if not answers:
-        return {}
+        return empty
 
     known = {c.get("name") for c in characters}
     where = presence or {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
+
+    def admissible(name):
+        """Same two checks a confident answer faces, applied to every option --
+        an alternative offered to a human must not name someone who does not
+        exist, or place them in a chapter they never appear in."""
+        if name not in known:
+            return False
+        seen = where.get(name) or set()
+        return not seen or unit in seen
+
+    def report(msg):
+        if progress_callback:
+            progress_callback({"message": msg})
+
     for item in answers:
         if item.get("line") != index:
             continue                      # an answer about a line we did not ask
         name, why = item.get("name"), (item.get("why") or "").strip()
         conf = item.get("confidence")
-        alts = [a for a in (item.get("alternatives") or [])
-                if isinstance(a, dict) and str(a.get("name") or "").strip()]
-        if not name:
-            note = ""
-            if alts:
-                note = "  candidates: " + ", ".join(
-                    f"{a['name']} ({a.get('confidence', '?')}%)" for a in alts[:3])
-            if progress_callback:
-                progress_callback({"message": f"  {label} -> (unresolved) on line #{index}  -- "
-                                              f"{why or 'no decision'}{note}"})
-            return {}
-        if name not in known:
-            if progress_callback:
-                progress_callback({"message": f"  {label} -> REJECTED {name!r} on line #{index}  -- not in the cast"})
-            return {}
-        seen_in = where.get(name) or set()
-        if seen_in and unit not in seen_in:
-            if progress_callback:
-                progress_callback({"message": f"  {label} -> REJECTED {name!r} on line #{index}  -- "
-                                              f"they do not appear in {unit}"})
-            return {}
-        # An answer the model itself scores low is one it would rather not have
-        # given. Declining is visible; a low-confidence acceptance is not.
-        if isinstance(conf, (int, float)) and conf < MIN_CONFIDENCE:
-            if progress_callback:
-                progress_callback({"message": f"  {label} -> declined {name!r} on line #{index}  -- "
-                                              f"only {conf}% confident ({why})"})
-            return {}
-        if progress_callback:
-            shown = f" [{conf}%]" if isinstance(conf, (int, float)) else ""
-            progress_callback({"message": f"  {label} -> {name} on line #{index}{shown}  ({why})"})
-        return {(unit, index): (name, label)}
-    return {}
+        options = []
+        if name:
+            options.append({"name": name, "confidence": conf if isinstance(conf, (int, float)) else None})
+        for alt in (item.get("alternatives") or []):
+            if isinstance(alt, dict) and str(alt.get("name") or "").strip():
+                c = alt.get("confidence")
+                options.append({"name": str(alt["name"]).strip(),
+                                "confidence": c if isinstance(c, (int, float)) else None})
+
+        rejected = [o["name"] for o in options if not admissible(o["name"])]
+        options = [o for o in options if admissible(o["name"])]
+        for bad in rejected:
+            report(f"  {label} -> REJECTED {bad!r} on line #{index}  -- not in the cast, "
+                   f"or absent from {unit}")
+
+        if not options:
+            report(f"  {label} -> (unresolved) on line #{index}  -- {why or 'no decision'}")
+            return empty
+
+        # One option the model committed to is an answer. Anything else -- a
+        # low score, or two candidates -- is a narrowing for a human to finish.
+        top = options[0]
+        if len(options) == 1 and (top["confidence"] is None or top["confidence"] >= MIN_CONFIDENCE):
+            shown = f" [{top['confidence']}%]" if top["confidence"] is not None else ""
+            report(f"  {label} -> {top['name']} on line #{index}{shown}  ({why})")
+            return {"resolved": {(unit, index): (top["name"], label)}, "choice": None}
+
+        listed = ", ".join(f"{o['name']} ({o['confidence']}%)" if o["confidence"] is not None
+                           else o["name"] for o in options)
+        report(f"  {label} -> undecided on line #{index}  -- {listed}  ({why})")
+        return {"resolved": {},
+                "choice": {"unit": unit, "index": index, "label": label,
+                           "why": why, "options": options}}
+    return empty
 
 
 def run_pass(vault_path: Path, book_name: str, characters: list, model: str = None,
@@ -430,7 +452,7 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
     todo = [o for e in entries for o in occurrences(e)]
     if not todo:
         report("No unresolved speakers -- nothing to do.")
-        return {"resolved": {}, "resolved_keys": [], "unresolved": [],
+        return {"resolved": {}, "resolved_keys": [], "choices": [], "unresolved": [],
                 "changed": {"lines": 0, "units": []}}
 
     n_workers = max(1, min(workers or 1, len(todo)))
@@ -439,6 +461,7 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
            f"+/-{CONTEXT_LINES} lines either side.", current=0, total=len(todo))
 
     resolved = {}
+    choices = []
     lock = threading.Lock()
     done = 0
 
@@ -458,9 +481,11 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
                 answer = future.result()
             except Exception as e:
                 report(f"{o['speaker']} line #{o['index']}: failed -- {type(e).__name__}: {e}")
-                answer = {}
+                answer = {"resolved": {}, "choice": None}
             with lock:
-                resolved.update(answer)
+                resolved.update(answer.get("resolved") or {})
+                if answer.get("choice"):
+                    choices.append(answer["choice"])
                 done += 1
                 seen = done
             report(f"{seen}/{len(todo)} line(s) considered", current=seen, total=len(todo))
@@ -468,9 +493,11 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
     # A label counts as still unresolved only if NO occurrence of it was
     # answered -- a label split between two speakers is partly resolved, and
     # reporting it as untouched would hide exactly the case worth seeing.
-    answered = {lbl for (_u, _i), (_n, lbl) in resolved.items()}
+    answered = {lbl for (_u, _i), (_n, lbl) in resolved.items()} | {c["label"] for c in choices}
     still = [e["speaker"] for e in entries if e["speaker"] not in answered]
-    report(f"Identified {len(resolved)} line(s) across {len(answered)} of {len(entries)} label(s). "
+    report(f"Identified {len(resolved)} line(s) outright"
+           + (f", {len(choices)} more narrowed to a shortlist" if choices else "")
+           + f", across {len(answered)} of {len(entries)} label(s). "
            f"{len(still)} label(s) left for the generic-voice path.")
 
     changed = ({"lines": 0, "units": []} if dry_run else
@@ -479,4 +506,5 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
                                  progress_callback, labels=labels))
     return {"resolved": {f"{u}#{i}": n for (u, i), (n, _lbl) in resolved.items()},
             "resolved_keys": [[u, i, n, lbl] for (u, i), (n, lbl) in resolved.items()],
+            "choices": sorted(choices, key=lambda c: (c["label"], c["index"])),
             "unresolved": still, "changed": changed}
