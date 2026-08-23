@@ -219,6 +219,64 @@ def test_empty_chapters_present_is_not_treated_as_absence():
         sr.llm.chat_with_retry = original
 
 
+def test_a_low_confidence_answer_is_declined():
+    """An answer the model itself scores low is one it would rather not have
+    given. Declining is visible in the review panel; accepting a shaky guess is
+    silent until someone hears the wrong voice."""
+    lines = [line("THE WISP", "?")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 0, "name": "Oracle", "confidence": 40, "why": "might be"}])
+    try:
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+    finally:
+        sr.llm.chat_with_retry = original
+
+
+def test_a_confident_answer_is_accepted():
+    lines = [line("THE WISP", "?")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 0, "name": "Oracle", "confidence": 90, "why": "named next line"}])
+    try:
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {("Book 1 1", 0): ("Oracle", "THE WISP")}
+    finally:
+        sr.llm.chat_with_retry = original
+
+
+def test_an_answer_without_confidence_still_works():
+    """The field is optional -- an older or terser reply must not be discarded."""
+    lines = [line("THE WISP", "?")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 0, "name": "Oracle", "why": "named next line"}])
+    try:
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {("Book 1 1", 0): ("Oracle", "THE WISP")}
+    finally:
+        sr.llm.chat_with_retry = original
+
+
+def test_alternatives_do_not_become_an_answer():
+    """Offering two candidates is a way of declining, not of picking one."""
+    lines = [line("THE WISP", "?")]
+    e = sr.collect_unresolved(book(lines), "book", CAST)
+    original = stub([{"line": 0, "name": None, "confidence": 0, "why": "either wisp",
+                      "alternatives": [{"name": "Oracle", "confidence": 55},
+                                       {"name": "Jonno", "confidence": 40}]}])
+    try:
+        assert sr.resolve_occurrence(sr.occurrences(e[0])[0], CAST) == {}
+    finally:
+        sr.llm.chat_with_retry = original
+
+
+def test_the_cast_block_lists_chapters_and_marks_this_one():
+    """"appears in 4 chapter(s)" is not actionable -- it says a character is
+    minor, not whether they could be in THIS scene."""
+    cast = [{"name": "Oracle", "chapters_present": ["Book 1 1", "Book 1 9"]}]
+    block = sr.cast_block(cast, here="Book 1 9")
+    assert "Book 1 1, Book 1 9" in block, block
+    assert "ALSO IN THIS CHAPTER" in block, block
+    assert "chapter(s)" not in block, block
+    assert "ALSO IN THIS CHAPTER" not in sr.cast_block(cast, here="Book 1 4")
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

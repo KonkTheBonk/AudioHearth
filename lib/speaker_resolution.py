@@ -162,12 +162,30 @@ def _render(line: dict) -> str:
             else f'    {line["index"]:>5}  {body}')
 
 
-def cast_block(characters: list) -> str:
-    """The whole cast, names and descriptors kept apart.
+def cast_block(characters: list, here: str = None, presence: dict = None) -> str:
+    """The whole cast, names and descriptors kept apart, with WHERE each appears.
 
     Descriptors are included precisely because a label like "the tiny form" is
     one -- the point of this pass is to intersect several of them with the
     scene, which is impossible if they are hidden or presented as names.
+
+    The chapter list is spelled out rather than counted. "appears in 4
+    chapter(s)" is not actionable: it says a character is minor, not whether
+    they could be in THIS scene. The labels themselves let the model narrow
+    candidates to those present nearby -- with the caveat, stated in the
+    prompt, that presence narrows and never decides, since a character can be
+    named for the first time chapters after they first speak.
+
+    `here` marks the chapter being corrected, so "also in this chapter" is
+    visible at a glance instead of requiring a cross-reference.
+
+    `presence` should be the script-enriched map from
+    speaker_matching.build_presence, NOT raw chapters_present. Phase A's list is
+    incomplete -- 9 of 46 characters on a real book speak in a chapter it never
+    recorded -- and showing the incomplete version argues against correct
+    answers: Hephaestus is named outright in Book 1 21 while his
+    chapters_present omits it, so the cast block was telling the model he could
+    not be there.
     """
     split = speaker_matching.classify_aliases(characters)
     out = []
@@ -178,9 +196,10 @@ def cast_block(characters: list) -> str:
             row += f" (also called: {', '.join(buckets['names'])})"
         if buckets["descriptors"]:
             row += f" [described as: {', '.join(buckets['descriptors'])}]"
-        where = c.get("chapters_present") or []
+        where = sorted((presence or {}).get(c.get("name")) or c.get("chapters_present") or [])
         if where:
-            row += f" (appears in {len(where)} chapter(s))"
+            mark = "  <-- ALSO IN THIS CHAPTER" if here and here in where else ""
+            row += f" (in: {', '.join(where)}){mark}"
         out.append(row)
     return "\n".join(out)
 
@@ -279,6 +298,14 @@ _SYSTEM_PROMPT, _USER_TEMPLATE = (
 )
 
 
+# Below this, a named answer is treated as undecided. The model is asked for a
+# 0-100 confidence, and an answer it scores low is one it would rather not have
+# given -- accepting those is how a guess becomes a permanent misattribution.
+# 60 rather than 50: the cost is asymmetric, since a declined label is visible
+# in the review panel while a wrong one is silent until someone hears it.
+MIN_CONFIDENCE = 60
+
+
 def _validate(response: str):
     """Parse and check the answer before it is allowed to rename anything."""
     payload = llm.parse_json_array(response)
@@ -290,11 +317,18 @@ def _validate(response: str):
         name = item.get("name")
         if name is not None and not str(name).strip():
             return None
+        conf = item.get("confidence")
+        if conf is not None and not isinstance(conf, (int, float)):
+            return None
+        alts = item.get("alternatives")
+        if alts is not None and not isinstance(alts, list):
+            return None
     return payload
 
 
 def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
-                       reasoning_effort: str = "low", progress_callback=None) -> dict:
+                       reasoning_effort: str = "low", progress_callback=None,
+                       presence: dict = None) -> dict:
     """Ask about ONE line. Returns {(unit, index): (name, label)} or {}.
 
     One line per call, not a batch and not a whole label. Batching labels
@@ -305,8 +339,9 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
     """
     label, unit, index = occurrence["speaker"], occurrence["unit"], occurrence["index"]
     prompt = (_USER_TEMPLATE
-              .replace("{cast}", cast_block(characters))
+              .replace("{cast}", cast_block(characters, here=unit, presence=presence))
               .replace("{label}", label)
+              .replace("{chapter}", unit)
               .replace("{count}", "1")
               .replace("{passages}", build_question(occurrence)))
 
@@ -329,14 +364,22 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
         return {}
 
     known = {c.get("name") for c in characters}
-    where = {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
+    where = presence or {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
     for item in answers:
         if item.get("line") != index:
             continue                      # an answer about a line we did not ask
         name, why = item.get("name"), (item.get("why") or "").strip()
+        conf = item.get("confidence")
+        alts = [a for a in (item.get("alternatives") or [])
+                if isinstance(a, dict) and str(a.get("name") or "").strip()]
         if not name:
+            note = ""
+            if alts:
+                note = "  candidates: " + ", ".join(
+                    f"{a['name']} ({a.get('confidence', '?')}%)" for a in alts[:3])
             if progress_callback:
-                progress_callback({"message": f"  {label} -> (unresolved) on line #{index}  -- {why or 'no decision'}"})
+                progress_callback({"message": f"  {label} -> (unresolved) on line #{index}  -- "
+                                              f"{why or 'no decision'}{note}"})
             return {}
         if name not in known:
             if progress_callback:
@@ -348,8 +391,16 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
                 progress_callback({"message": f"  {label} -> REJECTED {name!r} on line #{index}  -- "
                                               f"they do not appear in {unit}"})
             return {}
+        # An answer the model itself scores low is one it would rather not have
+        # given. Declining is visible; a low-confidence acceptance is not.
+        if isinstance(conf, (int, float)) and conf < MIN_CONFIDENCE:
+            if progress_callback:
+                progress_callback({"message": f"  {label} -> declined {name!r} on line #{index}  -- "
+                                              f"only {conf}% confident ({why})"})
+            return {}
         if progress_callback:
-            progress_callback({"message": f"  {label} -> {name} on line #{index}  ({why})"})
+            shown = f" [{conf}%]" if isinstance(conf, (int, float)) else ""
+            progress_callback({"message": f"  {label} -> {name} on line #{index}{shown}  ({why})"})
         return {(unit, index): (name, label)}
     return {}
 
@@ -373,6 +424,9 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
             progress_callback({"message": message, **extra})
 
     entries = collect_unresolved(vault_path, book_name, characters, labels=labels)
+    # Built once, from Phase A plus the script -- see cast_block on why the raw
+    # chapters_present is not good enough to show the model.
+    presence = speaker_matching.build_presence(characters, vault_path / book_name / "script")
     todo = [o for e in entries for o in occurrences(e)]
     if not todo:
         report("No unresolved speakers -- nothing to do.")
@@ -393,7 +447,8 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
             return {}
         return resolve_occurrence(occurrence, characters, model=model,
                                   reasoning_effort=reasoning_effort,
-                                  progress_callback=progress_callback)
+                                  progress_callback=progress_callback,
+                                  presence=presence)
 
     with ThreadPoolExecutor(max_workers=n_workers) as pool:
         futures = {pool.submit(run_one, o): o for o in todo}
