@@ -1220,6 +1220,62 @@ wireThinkingToggle("toggle-thinking-enrich", "thinkingEnrich", true);
 wireThinkingToggle("toggle-thinking-chunk", "thinkingChunk", false);
 wireThinkingToggle("toggle-thinking-resolve", "thinkingResolve", true);
 
+// Which control belongs to which recorded stage. One table so restoring and
+// displaying cannot disagree about it.
+const STAGE_CONTROLS = {
+  verify:  { toggle: "toggle-thinking-verify",  key: "thinkingVerify" },
+  cook:    { toggle: "toggle-thinking-cook",    key: "thinkingCook",    select: "cook-model" },
+  enrich:  { toggle: "toggle-thinking-enrich",  key: "thinkingEnrich",  select: "enrich-model" },
+  chunk:   { toggle: "toggle-thinking-chunk",   key: "thinkingChunk",   select: "chunk-model" },
+  resolve: { toggle: "toggle-thinking-resolve", key: "thinkingResolve", select: "resolve-model" },
+  // Wired separately below, with its own id -- listed here so restoring it
+  // is not forgotten.
+  enhance: { toggle: "enhance-thinking", key: "thinkingEnhance", select: "enhance-model" },
+};
+
+// Put the controls back to what actually produced this project's artifacts.
+// Recorded per stage when the stage RUNS, so a series reopened a year later
+// generates volume 4 the way volumes 1-3 were generated rather than with
+// whatever the shipped defaults have become. Called after loadModelPresets,
+// which rebuilds the <option> lists and would otherwise overwrite this.
+async function restoreProjectSettings() {
+  let settings;
+  try {
+    settings = await api("/api/projects/settings");
+  } catch (e) {
+    return null;
+  }
+  state.projectSettings = settings;
+  if (!settings.project) return settings;
+
+  for (const [stage, ctl] of Object.entries(STAGE_CONTROLS)) {
+    const stored = settings.stages[stage];
+    if (!stored) continue;
+    if (stored.reasoning_effort !== undefined && ctl.toggle) {
+      const on = stored.reasoning_effort !== "none";
+      state[ctl.key] = on;
+      const btn = document.getElementById(ctl.toggle);
+      if (btn) btn.classList.toggle("on", on);
+    }
+    if (stored.model && ctl.select) {
+      const sel = document.getElementById(ctl.select);
+      // Only if the preset still exists -- a model renamed or removed since
+      // must not silently select nothing and send null.
+      if (sel && [...sel.options].some(o => o.value === stored.model)) sel.value = stored.model;
+    }
+  }
+
+  const tiering = settings.cast_tiering || {};
+  for (const [id, value] of [["cast-tier-min-chars", tiering.min_chars],
+                             ["cast-tier-min-chapters", tiering.min_chapters]]) {
+    const el = document.getElementById(id);
+    if (el && value !== undefined) el.value = value;
+  }
+  return settings;
+}
+
+
+
 // -- Step 1: ingest + chapters ------------------------------------------------------------
 
 function setDropLoaded(bookName, wordCount) {
@@ -5537,7 +5593,11 @@ document.getElementById("chunk-btn").addEventListener("click", async () => {
 
 (async () => {
   const cfg = await refreshConfig();
-  loadModelPresets();
+  // Awaited, then the project's recorded settings on top: loadModelPresets
+  // rebuilds every <option> list and selects the server default, so restoring
+  // before it would be silently overwritten.
+  await loadModelPresets();
+  await restoreProjectSettings();
   refreshEndpointsSummary();
   if (cfg.book_name) {
     document.getElementById("detect-chapters-btn").disabled = false;

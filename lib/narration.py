@@ -27,6 +27,7 @@ import character_modeling
 import fileio
 import pacing
 import generic_cast
+import projects
 import resource_monitor
 import script_enhancement
 import seed_vc
@@ -396,7 +397,33 @@ def _is_oom_error(message: str) -> bool:
 # Set to 0 for a run that must reproduce book 1's existing boundaries:
 #
 #     AUDIOBOOK_MIN_CHUNK_CHARS=0 uvicorn ...
-MIN_CHUNK_CHARS = int(os.environ.get("AUDIOBOOK_MIN_CHUNK_CHARS", "50"))
+DEFAULT_MIN_CHUNK_CHARS = 50
+
+
+def min_chunk_chars() -> int:
+    """The floor in force right now: env -> the loaded project -> 50.
+
+    Resolved at CALL time and stored per project, because it is the single
+    setting that silently invalidates a finished render -- move it and every
+    chunk hash moves with it. A project reopened a year later has to narrate
+    at the width that produced it, and a module constant read at import
+    cannot know which project that is.
+
+    Env still wins, so a deliberate one-off experiment is not quietly
+    overridden by what the project remembers.
+    """
+    override = (os.environ.get("AUDIOBOOK_MIN_CHUNK_CHARS") or "").strip()
+    if override:
+        try:
+            return int(override)
+        except ValueError:
+            pass
+    project = projects.active_project()
+    if project is not None:
+        stored = projects.load(project)["narration"].get("min_chunk_chars")
+        if isinstance(stored, int):
+            return stored
+    return DEFAULT_MIN_CHUNK_CHARS
 
 _CAP_BASE_SECONDS = 6.0
 _CAP_SECONDS_PER_CHAR = 0.11
@@ -1155,7 +1182,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
         else:
             speaker_map[raw] = canonical
 
-    merged = text_chunking.chunk_script_lines(lines, min_chars=MIN_CHUNK_CHARS)
+    merged = text_chunking.chunk_script_lines(lines, min_chars=min_chunk_chars())
 
     blocked = {}
     units = []

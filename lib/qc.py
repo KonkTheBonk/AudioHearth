@@ -196,7 +196,8 @@ def _check_stale_clips(ctx: dict) -> dict | None:
     return {"detail": f"{missing} of {len(ctx['units'])} chunk(s) would be re-synthesized if this "
                       f"chapter is regenerated -- their current text has no matching clip, usually "
                       f"because the chapter was rendered under a different chunk window "
-                      f"(AUDIOBOOK_MIN_CHUNK_CHARS)",
+                      f"(the narration chunk floor -- AUDIOBOOK_MIN_CHUNK_CHARS, or the "
+                      f"project's stored value)",
             "count": missing}
 
 

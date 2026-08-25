@@ -646,6 +646,60 @@ def project_migrate(root: str | None = None):
     return {"job_id": job_id}
 
 
+class ProjectSettings(BaseModel):
+    cast_tiering: dict | None = None
+    narration: dict | None = None
+
+
+@app.get("/api/projects/settings")
+def get_project_settings():
+    """What produced this project's artifacts.
+
+    The half of #8 that makes a dormant project reproducible: open a series a
+    year later and volume 4 is generated the way volumes 1-3 were, rather
+    than with whatever the shipped defaults happen to be by then.
+
+    `stages` is recorded when a stage RUNS, not when a dropdown moves, so it
+    describes the artifacts on disk rather than somebody's last click.
+    """
+    project = projects.active_project()
+    if project is None:
+        return {"project": None, "stages": {}, "cast_tiering": {}, "narration": {}}
+    settings = projects.load(project)
+    return {"project": str(project), "stages": settings["stages"],
+            "cast_tiering": settings["cast_tiering"],
+            "narration": {**settings["narration"], "effective_min_chunk_chars": narration.min_chunk_chars()}}
+
+
+@app.patch("/api/projects/settings")
+def patch_project_settings(req: ProjectSettings):
+    """Edit the settings a stage does not record for itself.
+
+    Only the two that are chosen rather than run: the tiering thresholds and
+    the narration chunk floor. Per-stage model and effort are deliberately
+    not editable here -- they are a record of what ran, and letting them be
+    typed in would turn that record back into a claim.
+    """
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "No project loaded.")
+    updates = {}
+    if req.cast_tiering:
+        updates["cast_tiering"] = {k: int(v) for k, v in req.cast_tiering.items()
+                                   if k in ("min_chars", "min_chapters")}
+    if req.narration:
+        floor = req.narration.get("min_chunk_chars")
+        if floor is not None:
+            # Loud, because it is the one setting that invalidates a finished
+            # render: the chunk hash is text|voice|seed|temperature, and a
+            # different floor produces different text for the same lines.
+            updates["narration"] = {"min_chunk_chars": max(0, int(floor))}
+    if not updates:
+        raise HTTPException(400, "Nothing to update.")
+    saved = projects.save(project, updates)
+    return {"cast_tiering": saved["cast_tiering"], "narration": saved["narration"]}
+
+
 class ArchiveProject(BaseModel):
     dest: str
     path: str | None = None
@@ -1891,6 +1945,8 @@ def get_chapters():
 
 @app.post("/api/chapters/detect")
 def detect_chapters(verify: bool = False, reasoning_effort: str = "low"):
+    projects.record_stage(projects.active_project(), "verify",
+                          reasoning_effort=reasoning_effort if verify else None)
     name = config.book_name()
 
     # Detection runs over the WHOLE book text and replaces chapters.json
@@ -1939,6 +1995,8 @@ class ExtractRequest(BaseModel):
 @app.post("/api/characters/extract")
 def extract_characters(req: ExtractRequest = ExtractRequest()):
     name = config.book_name()
+    projects.record_stage(projects.active_project(), "cook",
+                          model=req.model, reasoning_effort=req.reasoning_effort)
     text = _book_text_path(name).read_text(encoding="utf-8")
     detected = _read_chapters(name)
     vault = config.vault_path()
@@ -3172,6 +3230,8 @@ def reset_characters():
 def enrich_characters(reasoning_effort: str = "low", model: str | None = None):
     vault = config.vault_path()
     name = config.book_name()
+    projects.record_stage(projects.active_project(), "enrich",
+                          model=model, reasoning_effort=reasoning_effort)
 
     # Sized from the chosen preset's slot count, same as Phase A and the
     # rewrite pass. Enrichment is many small independent calls -- one per
@@ -3531,6 +3591,8 @@ def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
             reasoning_effort=req.reasoning_effort, model=req.model, workers=workers,
         )
 
+    projects.record_stage(projects.active_project(), "enhance",
+                          model=req.model, reasoning_effort=req.reasoning_effort)
     return {"job_id": _start_job(run, name, kind="enhance")}
 
 
@@ -3538,8 +3600,12 @@ class ClassifyCastRequest(BaseModel):
     # BOTH are required to stay main cast: at least `min_chars` spoken
     # characters AND at least `min_chapters` distinct chapters. Failing
     # either one demotes. See classify_cast.
-    min_chars: int = 3000
-    min_chapters: int = 2
+    #
+    # None means "whatever this project last used" -- these are tuned by ear
+    # against a live cast, and before they were stored anywhere a reload
+    # silently reverted 2000/2 to the defaults and re-tiered the book.
+    min_chars: int | None = None
+    min_chapters: int | None = None
     # Legacy line-count gate, retired as the primary signal (see classify_cast)
     # but kept so an older client / saved request still classifies the same way.
     # 0 = no line gate, which is the shipped behaviour.
@@ -3591,6 +3657,16 @@ def classify_cast(req: ClassifyCastRequest):
         )
 
     characters = json.loads(path.read_text(encoding="utf-8"))
+    # Resolve the thresholds against the project, then store what was used --
+    # these are tuned by ear, and every value the UI does not send back would
+    # otherwise revert to the shipped defaults and re-tier the book.
+    project = projects.active_project()
+    stored = projects.load(project)["cast_tiering"] if project else {"min_chars": 3000, "min_chapters": 2}
+    min_chars = req.min_chars if req.min_chars is not None else stored["min_chars"]
+    min_chapters = req.min_chapters if req.min_chapters is not None else stored["min_chapters"]
+    if project is not None:
+        projects.save(project, {"cast_tiering": {"min_chars": min_chars, "min_chapters": min_chapters}})
+
     tally = speaker_matching.tally_speaking_lines(vault, name, characters,
                                                  labels=set(_chunked_labels(name)))
     counts = tally["counts"]
@@ -3619,8 +3695,8 @@ def classify_cast(req: ClassifyCastRequest):
         # chapters however much is said there. An OR would let a character
         # ride on spread alone -- live example, Cam speaks 290 characters
         # total but across 4 chapters, which is not a voice worth minting.
-        walk_on = (char_counts.get(name, 0) < req.min_chars
-                   or chapter_counts.get(name, 0) < req.min_chapters)
+        walk_on = (char_counts.get(name, 0) < min_chars
+                   or chapter_counts.get(name, 0) < min_chapters)
         if line_count >= req.threshold and not walk_on:
             fields = {"voice_mode": "individual", "archetype": None}
         else:
@@ -3645,7 +3721,7 @@ def classify_cast(req: ClassifyCastRequest):
                         "chapter_count": chapter_counts.get(name, 0),
                         "walk_on": walk_on, **fields})
     return {"applied": applied, "threshold": req.threshold,
-            "min_chars": req.min_chars, "min_chapters": req.min_chapters,
+            "min_chars": min_chars, "min_chapters": min_chapters,
             "walk_ons": sorted(a["name"] for a in applied if a["walk_on"])}
 
 
@@ -3793,6 +3869,8 @@ def generate_one_archetype(req: ArchetypeGenerateRequest):
 @app.post("/api/chunking/run")
 def run_chunking(reasoning_effort: str = "none", model: str | None = None):
     name = config.book_name()
+    projects.record_stage(projects.active_project(), "chunk",
+                          model=model, reasoning_effort=reasoning_effort)
     text = _book_text_path(name).read_text(encoding="utf-8")
     detected = _read_chapters(name)
     vault = config.vault_path()
@@ -3882,6 +3960,8 @@ def resolve_speakers(reasoning_effort: str = "low", model: str | None = None, dr
     live = set(_chunked_labels(name))
     if not live:
         raise HTTPException(400, "Nothing is chunked yet -- this pass reads finished scripts.")
+    projects.record_stage(projects.active_project(), "resolve",
+                          model=model, reasoning_effort=reasoning_effort)
 
     # Sized from the chosen preset, same as extract / enrich / chunk. Batches
     # here are independent, so this is straightforward parallelism -- without

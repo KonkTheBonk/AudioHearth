@@ -19,6 +19,41 @@ A project is **one self-contained folder**. Everything about a book lives inside
 
 Managed from **Step 1 → Project**: *New project*, *Load project*, *Archive*, *Restore*. There is no save button — every stage writes through to disk as it goes.
 
+### What the manifest records
+
+Enough to reproduce a render, which is the point of the whole file: open a
+series a year later and generate volume 4 the way volumes 1–3 were generated,
+rather than with whatever the shipped defaults have become.
+
+- **`stages`** — the model and reasoning effort each stage ran with (`verify`,
+  `cook`, `enrich`, `chunk`, `resolve`, `enhance`). Written when a stage
+  **runs**, not when a dropdown moves, so it describes the artifacts on disk
+  rather than somebody's last click. Step 1–5's controls are restored from it
+  on load. Model *names* only — endpoint addresses are machine-level
+  (`endpoints.json`), and a project restored on another machine must not drag
+  the old one's URLs along.
+- **`cast_tiering`** — `min_chars` / `min_chapters`. These are tuned by ear
+  against a live cast, and before they were stored anywhere a page reload
+  silently reverted them to the shipped 3000/2 and re-tiered the book.
+- **`narration.min_chunk_chars`** — the chunk floor. The one setting that
+  invalidates a finished render: the chunk hash is
+  `text|voice|seed|temperature`, so a different floor produces different text
+  for the same lines and re-synthesizes the book.
+  `AUDIOBOOK_MIN_CHUNK_CHARS` still wins, so a deliberate experiment is not
+  overridden by what the project remembers.
+- **`used_seeds`**, **`source`**, schema version and timestamps.
+
+Pacing (`pacing.json`) and the rewrite prompts (`enhancement_prompts.json`)
+stay as their own files at the project root. They are already inside the
+project and travel with it; duplicating them into the manifest would give each
+of them two homes.
+
+`GET /api/projects/settings` returns all of it; `PATCH` edits the two that are
+*chosen* rather than run — the tiering thresholds and the chunk floor.
+Per-stage model and effort are deliberately not editable there: they are a
+record of what ran, and letting them be typed in turns that record back into a
+claim.
+
 `.absp` is ordinary JSON; the extension exists so a file picker can filter for it and so it is never confused with the dozen other `.json` files a project carries. Discovery globs `*.absp` one level under the projects root, and the canonical name comes from **inside** the file, so renaming the folder or the manifest breaks nothing.
 
 **Loading a project restarts the TTS containers.** `ai-tts/voices` and `ai-tts/output` are symlinks into the loaded project, and podman resolves a bind-mount source when the container is *created* — so a running container keeps the old one until it is recreated. That is why switching is refused (409) while any job is running: the restart would kill it mid-render.

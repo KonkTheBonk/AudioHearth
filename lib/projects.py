@@ -74,9 +74,21 @@ def defaults() -> dict:
         "updated": "",
         "source": {"filename": "", "sha256": "", "imported": ""},
         "cast_tiering": {"min_chars": 3000, "min_chapters": 2},
-        "pacing": {},
-        "conversion": {},
-        "enhancement": {},
+        # What the narration chunker's floor was. Env still wins, so a
+        # deliberate experiment is not overridden by a stored value, but a
+        # restored project narrates at the width that produced it -- change it
+        # and every chunk hash changes, which re-synthesizes the book.
+        "narration": {"min_chunk_chars": 50},
+        # Per stage, recorded when the stage RUNS rather than when a dropdown
+        # moves: what actually produced the artifacts on disk, not what
+        # someone selected and never used. This is the half of issue #8 that
+        # makes a dormant project reproducible -- open it a year later and
+        # volume 4 is generated the way volumes 1-3 were.
+        #
+        # Model NAMES, not endpoint addresses. Addresses are machine-level
+        # (endpoints.json) and a project restored on another machine must not
+        # drag the old one's URLs along.
+        "stages": {},
         # {str(seed): owner}. Conflict prevention only has to hold within one
         # cast, and voices are namespaced per project now, so two projects may
         # safely reuse a seed. The machine-wide half of the old registry --
@@ -114,6 +126,12 @@ def _merge(stored: dict, base: dict) -> dict:
             continue
         if key == "used_seeds":
             out[key] = {str(k): v for k, v in (value or {}).items()} if isinstance(value, dict) else {}
+        elif key == "stages":
+            # Merged per stage, so recording one does not erase the others.
+            merged = dict(out.get(key) or {})
+            for stage, settings in (value or {}).items():
+                merged[stage] = {**(merged.get(stage) or {}), **(settings or {})}
+            out[key] = merged
         elif isinstance(base[key], dict) and isinstance(value, dict):
             out[key] = {**base[key], **value}
         else:
@@ -224,6 +242,31 @@ def discover(root) -> list:
             "updated": settings["updated"],
         })
     return sorted(found, key=lambda p: p["updated"] or "", reverse=True)
+
+
+# -- stage settings ----------------------------------------------------------
+# Recorded on use. The alternative -- a settings screen the user maintains --
+# drifts from what actually ran the moment anyone overrides a dropdown for one
+# run, and the drift is invisible.
+
+STAGES = ("verify", "cook", "enrich", "chunk", "resolve", "enhance")
+
+
+def record_stage(project_dir, stage: str, **values) -> None:
+    """Store what `stage` is running with. Silently does nothing when no
+    project is loaded, so every call site can be one unguarded line."""
+    if project_dir is None or stage not in STAGES:
+        return
+    kept = {k: v for k, v in values.items() if v is not None}
+    if not kept:
+        return
+    kept["last_run"] = _now()
+    save(project_dir, {"stages": {stage: kept}})
+
+
+def stage_settings(project_dir, stage: str = None) -> dict:
+    stages = load(project_dir)["stages"] if project_dir is not None else {}
+    return stages if stage is None else (stages.get(stage) or {})
 
 
 # -- used seeds --------------------------------------------------------------

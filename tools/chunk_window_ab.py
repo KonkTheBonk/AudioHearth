@@ -47,13 +47,14 @@ def clear(label):
 
 
 def run(label, min_chars, tag):
-    # narration reads MIN_CHUNK_CHARS at import, so set it before importing
-    # and re-import cleanly for the second run.
+    # The floor is resolved per call now (env -> loaded project -> 50), so
+    # setting the env var is enough and the re-import is only to drop
+    # text_chunking's own state between runs.
     os.environ["AUDIOBOOK_MIN_CHUNK_CHARS"] = str(min_chars)
     for mod in ("narration", "text_chunking"):
         sys.modules.pop(mod, None)
     import narration  # noqa: E402
-    assert narration.MIN_CHUNK_CHARS == min_chars, "env var did not take effect"
+    assert narration.min_chunk_chars() == min_chars, "env var did not take effect"
 
     characters = json.loads((VAULT / BOOK / "characters.json").read_text(encoding="utf-8"))
     clear(label)

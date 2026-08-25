@@ -123,6 +123,119 @@ def test_discover_is_one_level_deep_and_skips_plain_folders():
     assert names == {"One", "Two"}, names
 
 
+# -- reproducibility ---------------------------------------------------------
+
+def test_recording_one_stage_does_not_erase_the_others():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.record_stage(project, "cook", model="big-ctx", reasoning_effort="low")
+    projects.record_stage(project, "chunk", model="fast", reasoning_effort="none")
+    projects.record_stage(project, "cook", reasoning_effort="none")
+    stages = projects.load(project)["stages"]
+    assert set(stages) == {"cook", "chunk"}, stages
+    # The model survived a call that only changed the effort.
+    assert stages["cook"]["model"] == "big-ctx"
+    assert stages["cook"]["reasoning_effort"] == "none"
+    assert stages["chunk"] == {**stages["chunk"], "model": "fast", "reasoning_effort": "none"}
+
+
+def test_recording_a_stage_is_a_no_op_without_a_project():
+    """Every call site is one unguarded line, so this has to be safe on an
+    install that has not migrated."""
+    projects.record_stage(None, "cook", model="x")
+
+
+def test_an_unknown_stage_is_refused_rather_than_stored():
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.record_stage(project, "nonsense", model="x")
+    assert projects.load(project)["stages"] == {}
+
+
+def test_a_stage_records_nothing_when_every_value_is_absent():
+    """A stage with no model chosen must not write an entry that says only
+    "this ran at 10:04" and implies a setting was captured."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.record_stage(project, "verify", reasoning_effort=None)
+    assert projects.load(project)["stages"] == {}
+
+
+def test_the_chunk_floor_comes_from_the_project_and_env_still_wins():
+    """The one setting that invalidates a finished render: the chunk hash is
+    text|voice|seed|temperature, and a different floor produces different
+    text for the same lines. A project reopened later has to narrate at the
+    width that produced it."""
+    import os
+    import narration
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    projects.save(project, {"narration": {"min_chunk_chars": 0}})
+    previous_project = os.environ.get("AUDIOBOOK_PROJECT")
+    previous_floor = os.environ.pop("AUDIOBOOK_MIN_CHUNK_CHARS", None)
+    os.environ["AUDIOBOOK_PROJECT"] = str(project)
+    try:
+        assert narration.min_chunk_chars() == 0
+        os.environ["AUDIOBOOK_MIN_CHUNK_CHARS"] = "120"
+        assert narration.min_chunk_chars() == 120, "an explicit override must still win"
+        os.environ["AUDIOBOOK_MIN_CHUNK_CHARS"] = "not a number"
+        assert narration.min_chunk_chars() == 0, "a junk override falls through, never crashes"
+    finally:
+        os.environ.pop("AUDIOBOOK_MIN_CHUNK_CHARS", None)
+        if previous_floor is not None:
+            os.environ["AUDIOBOOK_MIN_CHUNK_CHARS"] = previous_floor
+        if previous_project is None:
+            os.environ.pop("AUDIOBOOK_PROJECT", None)
+        else:
+            os.environ["AUDIOBOOK_PROJECT"] = previous_project
+
+
+def test_the_chunk_floor_falls_back_with_no_project():
+    import os
+    import narration
+    previous = os.environ.pop("AUDIOBOOK_MIN_CHUNK_CHARS", None)
+    saved = projects.CONFIG_PATH
+    projects.CONFIG_PATH = _tmp() / "config.json"
+    try:
+        assert narration.min_chunk_chars() == narration.DEFAULT_MIN_CHUNK_CHARS
+    finally:
+        projects.CONFIG_PATH = saved
+        if previous is not None:
+            os.environ["AUDIOBOOK_MIN_CHUNK_CHARS"] = previous
+
+
+def test_cast_tiering_thresholds_survive_a_reload():
+    """Tuned by ear against a live cast. Before they were stored anywhere,
+    reopening the page silently reverted 2000/2 to the shipped 3000/2 and
+    re-tiered the book."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    assert projects.load(project)["cast_tiering"] == {"min_chars": 3000, "min_chapters": 2}
+    projects.save(project, {"cast_tiering": {"min_chars": 2000}})
+    assert projects.load(project)["cast_tiering"] == {"min_chars": 2000, "min_chapters": 2}
+
+
+def test_settings_survive_an_archive_round_trip():
+    """The whole point of #8: open a year-dormant series and generate volume
+    4 the way volumes 1-3 were generated."""
+    root = _tmp()
+    project = projects.create(root, "Dormant Series")
+    projects.record_stage(project, "cook", model="big-ctx", reasoning_effort="low")
+    projects.record_stage(project, "chunk", model="fast", reasoning_effort="none")
+    projects.save(project, {"cast_tiering": {"min_chars": 2000},
+                            "narration": {"min_chunk_chars": 0}})
+    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+
+    out, restored_root = _tmp(), _tmp()
+    archive.archive(project, out / "d.tar", workers=2)
+    restored = Path(archive.restore(out / "d.tar", restored_root, workers=2)["project_dir"])
+    settings = projects.load(restored)
+    assert settings["stages"]["cook"]["model"] == "big-ctx"
+    assert settings["stages"]["chunk"]["reasoning_effort"] == "none"
+    assert settings["cast_tiering"] == {"min_chars": 2000, "min_chapters": 2}
+    assert settings["narration"]["min_chunk_chars"] == 0
+
+
 # -- seeds -------------------------------------------------------------------
 
 def test_used_seeds_live_in_the_manifest():
