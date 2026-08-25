@@ -354,6 +354,76 @@ def test_the_allowlist_does_not_repeat_a_root():
     assert len(roots) == len(set(roots)), roots
 
 
+def test_a_book_ingested_into_a_differently_named_project_keeps_the_folder():
+    """`vault_path() / book_name` has to BE the project folder. Found live: a
+    project created as "SpaceCrusade" was given a book whose file was
+    "The_High_Crusade", and split itself in half -- chapters and scripts to a
+    sibling directory, book text and voices into the project. Both halves
+    were written exactly where each was told to go, so nothing reported it."""
+    import config as web_config
+    root = _tmp()
+    project = projects.create(root / "projects", "SpaceCrusade")
+    saved, saved_web = projects.CONFIG_PATH, web_config.CONFIG_PATH
+    projects.CONFIG_PATH = web_config.CONFIG_PATH = root / "config.json"
+    try:
+        web_config.save({"projects_root": str(root / "projects"), "current_project": str(project)})
+        web_config.set_book("The_High_Crusade")
+        assert web_config.load()["book_name"] == "SpaceCrusade"
+        # ...and the book's own title is not lost, just moved to metadata.
+        assert projects.load(project)["source"]["title"] == "The_High_Crusade"
+    finally:
+        projects.CONFIG_PATH, web_config.CONFIG_PATH = saved, saved_web
+
+
+def test_without_a_project_the_ingested_name_still_wins():
+    import config as web_config
+    root = _tmp()
+    saved, saved_web = projects.CONFIG_PATH, web_config.CONFIG_PATH
+    projects.CONFIG_PATH = web_config.CONFIG_PATH = root / "config.json"
+    try:
+        web_config.save({"current_project": None})
+        web_config.set_book("A Book")
+        assert web_config.load()["book_name"] == "A Book"
+    finally:
+        projects.CONFIG_PATH, web_config.CONFIG_PATH = saved, saved_web
+
+
+def test_a_split_notes_directory_is_detected_and_absorbed():
+    root = _tmp()
+    project = projects.create(root, "SpaceCrusade")
+    stray = root / "The_High_Crusade"
+    (stray / "script").mkdir(parents=True)
+    (stray / "script" / "Chapter 1.json").write_text("[]", encoding="utf-8")
+    (stray / "characters.json").write_text("[]", encoding="utf-8")
+
+    assert projects.split_notes_dir(project, "SpaceCrusade") is None, "no split when they agree"
+    assert projects.split_notes_dir(project, "The_High_Crusade") == stray
+
+    result = projects.absorb_split_notes(project, "The_High_Crusade")
+    assert sorted(result["moved"]) == ["characters.json", "script"]
+    assert (project / "script" / "Chapter 1.json").is_file()
+    assert not stray.exists()
+
+
+def test_absorbing_refuses_rather_than_merging_over_existing_output():
+    """Two copies of a stage's output, and nothing here can tell which is
+    current -- picking wrong is silent."""
+    root = _tmp()
+    project = projects.create(root, "SpaceCrusade")
+    (project / "script").mkdir()
+    (project / "script" / "Chapter 1.json").write_text("keep me", encoding="utf-8")
+    stray = root / "The_High_Crusade"
+    (stray / "script").mkdir(parents=True)
+    (stray / "script" / "Chapter 1.json").write_text("other", encoding="utf-8")
+    try:
+        projects.absorb_split_notes(project, "The_High_Crusade")
+    except FileExistsError as e:
+        assert "script" in str(e)
+        assert (project / "script" / "Chapter 1.json").read_text(encoding="utf-8") == "keep me"
+        return
+    raise AssertionError("merging over existing output should refuse")
+
+
 # -- mounts ------------------------------------------------------------------
 
 def test_repoint_links_both_mounts_at_the_project():

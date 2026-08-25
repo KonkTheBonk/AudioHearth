@@ -3207,9 +3207,9 @@ async function showImportPackModal(index, characterName) {
       </div>
       <div class="ab-edit-row" style="border-top:1px solid var(--color-divider);padding-top:10px">
         <span class="ab-prop-label">another project</span>
-        <div style="display:flex;gap:8px;flex:1;flex-wrap:wrap">
-          <input class="input" id="pack-browse-path" placeholder="/path/to/voices" value="${escapeHtml(browseRoot)}" style="flex:1;min-width:220px">
-          <button class="btn btn-secondary" id="pack-browse-btn" data-read-only-ok style="padding:6px 14px;font-size:13px">Browse</button>
+        <div style="display:flex;gap:8px;flex:1;flex-wrap:wrap;align-items:center">
+          <button class="btn btn-secondary" id="pack-browse-btn" data-read-only-ok style="padding:6px 14px;font-size:13px">Browse…</button>
+          <span style="font-size:12px;color:var(--color-neutral-700);font-family:var(--font-mono,monospace);word-break:break-all;flex:1;min-width:0">${escapeHtml(browseRoot || "")}</span>
           ${browseRoot ? `<button class="btn btn-secondary" id="pack-browse-clear" data-read-only-ok style="padding:6px 14px;font-size:13px">Back to this project</button>` : ""}
         </div>
       </div>
@@ -3222,8 +3222,19 @@ async function showImportPackModal(index, characterName) {
       card.addEventListener("click", () => { selected = Number(card.dataset.pack); render(); });
     });
     modal.querySelector("[data-close]").addEventListener("click", () => backdrop.remove());
-    modal.querySelector("#pack-browse-btn").addEventListener("click", () => {
-      browseRoot = modal.querySelector("#pack-browse-path").value.trim();
+    modal.querySelector("#pack-browse-btn").addEventListener("click", async () => {
+      // A directory picker rather than a text field. The source is a path on
+      // the machine running the backend, which a browser's own file dialog
+      // cannot produce -- it hands over file content, not a location.
+      const chosen = await pickFolder({
+        title: "Browse for voice packs",
+        hint: "Pick a project. Its voices folder is used automatically; pick a voices folder directly if this is a pre-project install.",
+        start: browseRoot || null,
+      });
+      if (!chosen) return;
+      // Accept either the project or its voices/ directly, so neither choice
+      // is wrong.
+      browseRoot = chosen.endsWith("/voices") ? chosen : `${chosen}/voices`;
       selected = null;
       render();
     });
@@ -3978,16 +3989,108 @@ document.getElementById("archetype-pack-generate-all-btn").addEventListener("cli
   }
 });
 
-document.getElementById("archetype-import-pool-btn").addEventListener("click", async (ev) => {
-  // The book-level counterpart to a character's "Import pack". Archetypes are
-  // duplicated per book by an explicit earlier decision (see voice_paths.py),
-  // so a second book in a series otherwise regenerates all 13 archetype voices
-  // and both shared emotion-reference sets from scratch.
-  const raw = prompt("Import the archetype pool from another project.\n\nGive the voices root and the book folder to copy from, as:\n\n  /path/to/voices | Book Name\n\nLeave the path empty to copy from another book under this machine's voices root:\n\n  | Book Name");
-  if (raw === null) return;
-  const [rootPart, bookPart] = raw.split("|").map(x => x.trim());
-  if (!bookPart) { alert("A book folder name is required."); return; }
+// -- folder picker -------------------------------------------------------------
+// Replaces the typed-path prompts. A browser's own file dialog cannot help
+// here: it returns file CONTENT, not a path the server can read, and these
+// pickers exist to name a directory on the machine running the backend. So
+// the server lists directories (GET /api/browse, allowlist-gated, names only)
+// and this walks them.
+//
+// Resolves to a { root, book } pair -- the shape every voice import wants --
+// or null if cancelled. Since a project keeps its clips in <project>/voices/,
+// picking the project itself is the common case and is what "Use this folder"
+// does; the two-level form is still reachable by walking into voices/.
 
+function pickFolder({ title, hint, start = null, chooseLabel = "Use this folder" }) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ab-modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "ab-modal";
+    modal.style.maxWidth = "640px";
+    modal.innerHTML = `
+      <div style="font-weight:700;font-size:16px">${title}</div>
+      <div style="font-size:13px;color:var(--color-neutral-700);margin-top:4px">${hint || ""}</div>
+      <div id="fp-crumb" style="margin-top:var(--space-3);font-family:var(--font-mono,monospace);font-size:12px;word-break:break-all;color:var(--color-neutral-700)"></div>
+      <div id="fp-list" style="margin-top:var(--space-2);max-height:320px;overflow:auto;border:1px solid var(--color-neutral-200);border-radius:6px"></div>
+      <div id="fp-error" style="margin-top:8px;font-size:13px;color:var(--color-warn,#c76a00)"></div>
+      <div style="margin-top:var(--space-4);display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-secondary" id="fp-cancel">Cancel</button>
+        <button class="btn btn-primary" id="fp-choose">${chooseLabel}</button>
+      </div>`;
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+
+    let current = null;
+    const close = (value) => { backdrop.remove(); resolve(value); };
+
+    async function show(path) {
+      const err = modal.querySelector("#fp-error");
+      err.textContent = "";
+      let data;
+      try {
+        data = await api(`/api/browse${path ? `?path=${encodeURIComponent(path)}` : ""}`);
+      } catch (e) {
+        err.textContent = e.message;
+        return;
+      }
+      current = data.path;
+      modal.querySelector("#fp-crumb").textContent = data.path;
+      const rows = [];
+      if (data.parent) {
+        rows.push(`<div class="fp-row" data-path="${data.parent}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--color-neutral-200)">../</div>`);
+      }
+      for (const e of data.entries) {
+        // A project is what these pickers are usually looking for, so say so
+        // rather than making someone recognise it by name.
+        const tag = e.is_project ? ` <span class="tag tag-neutral" style="font-size:11px">project</span>` : "";
+        rows.push(`<div class="fp-row" data-path="${e.path}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--color-neutral-200)">${e.name}/${tag}</div>`);
+      }
+      if (!data.entries.length && !data.parent) {
+        rows.push(`<div style="padding:12px;font-size:13px;color:var(--color-neutral-700)">Nothing to open here.</div>`);
+      }
+      const list = modal.querySelector("#fp-list");
+      list.innerHTML = rows.join("");
+      list.querySelectorAll(".fp-row").forEach((row) => {
+        row.addEventListener("click", () => show(row.dataset.path));
+      });
+    }
+
+    modal.querySelector("#fp-cancel").addEventListener("click", () => close(null));
+    modal.querySelector("#fp-choose").addEventListener("click", () => close(current));
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(null); });
+    show(start);
+  });
+}
+
+// A voice import addresses a source as (voices root, book folder). Under the
+// project layout those are <project>/voices and the book segment inside it,
+// so picking the project resolves both -- and picking a bare voices root
+// still works for a pre-project install.
+async function pickVoiceSource(title) {
+  const chosen = await pickFolder({
+    title,
+    hint: "Pick the project to copy from. Its voices folder is found automatically.",
+  });
+  if (!chosen) return null;
+  try {
+    const probe = await api(`/api/voices/packs/available?root=${encodeURIComponent(`${chosen}/voices`)}`);
+    const books = [...new Set(probe.packs.map(p => p.book))];
+    if (books.length === 1) return { root: `${chosen}/voices`, book: books[0] };
+    if (books.length > 1) {
+      const which = prompt(`That project holds more than one book:\n\n${books.join("\n")}\n\nWhich one?`, books[0]);
+      return which ? { root: `${chosen}/voices`, book: which } : null;
+    }
+  } catch (e) { /* not a project layout -- fall through */ }
+  // Pre-project layout, or the folder IS a voices root: the last path segment
+  // is then the book folder itself.
+  const parts = chosen.split("/").filter(Boolean);
+  return { root: parts.slice(0, -1).join("/").replace(/^/, "/"), book: parts[parts.length - 1] };
+}
+
+async function runPoolImport(ev, { categories, title, onDone }) {
+  const source = await pickVoiceSource(title);
+  if (!source) return;
   const btn = ev.currentTarget;
   const originalLabel = btn.textContent;
   btn.disabled = true;
@@ -3996,14 +4099,13 @@ document.getElementById("archetype-import-pool-btn").addEventListener("click", a
     const { job_id } = await api("/api/voices/archetypes/import-pool", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ root: rootPart || null, book: bookPart }),
+      body: JSON.stringify({ root: source.root, book: source.book, categories }),
     });
     const payload = await attachNeutralVoiceJob(job_id);
     if (payload.status !== "failed") {
       const failed = payload.result?.failed?.length || 0;
       if (failed) alert(`Imported ${payload.result.imported.length} pack(s); ${failed} failed -- see the console.`);
-      state.archetypePoolLoaded = false;
-      await loadArchetypePool();
+      await onDone();
     }
   } catch (e) {
     alert(`Pool import failed: ${e.message}`);
@@ -4011,7 +4113,29 @@ document.getElementById("archetype-import-pool-btn").addEventListener("click", a
     btn.disabled = false;
     btn.textContent = originalLabel;
   }
-});
+}
+
+document.getElementById("pool-import-btn").addEventListener("click", (ev) =>
+  // Emotion references only. A book that just wants the conversion sources
+  // should not also inherit 13 archetype voices it may tier differently.
+  runPoolImport(ev, {
+    categories: ["emotion_references"],
+    title: "Import the generic emotion pool",
+    onDone: async () => { state.poolLoaded = false; await loadEmotionPool(); },
+  }));
+
+document.getElementById("archetype-import-pool-btn").addEventListener("click", (ev) =>
+  // The book-level counterpart to a character's "Import pack". Archetypes are
+  // duplicated per book by an explicit earlier decision (see voice_paths.py),
+  // so a second book in a series otherwise regenerates all 13 archetype voices
+  // and both shared emotion-reference sets from scratch. Takes both halves;
+  // the emotion-pool button above takes only its own.
+  runPoolImport(ev, {
+    categories: null,
+    title: "Import the archetype pool",
+    onDone: async () => { state.archetypePoolLoaded = false; await loadArchetypePool(); },
+  }));
+
 
 // -- Cast tiering (main vs. supporting cast) ------------------------------------------------------------
 

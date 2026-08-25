@@ -46,9 +46,30 @@ def save(config: dict) -> None:
 
 
 def set_book(book_name: str) -> dict:
-    """Called once /api/ingest has extracted a book -- makes it "the" active book."""
+    """Called once /api/ingest has extracted a book -- makes it "the" active book.
+
+    With a project loaded, the FOLDER wins and the ingested title becomes
+    metadata instead. The layout requires the two to agree: `vault_path()` is
+    the projects root, so `vault_path() / book_name` has to BE the project
+    folder or the notes, cast and scripts are written to a sibling directory
+    while the book text, voices and audio go into the project.
+
+    Found live. A project created as "SpaceCrusade", then given a book whose
+    file was "The_High_Crusade", ingested cleanly and split itself in half --
+    chapters and scripts under /mnt/SteamSSD/The_High_Crusade/, everything
+    else under /mnt/SteamSSD/SpaceCrusade/. Nothing reported it, because both
+    halves were being written exactly where each was told to go.
+    """
     config = load()
-    config["book_name"] = book_name
+    project = projects.active_project()
+    if project is not None:
+        if book_name and book_name != project.name:
+            # Keep the title -- it is what the user will recognise, and export
+            # metadata should use it rather than the folder name.
+            projects.save(project, {"source": {"title": book_name}})
+        config["book_name"] = project.name
+    else:
+        config["book_name"] = book_name
     save(config)
     return config
 

@@ -359,19 +359,27 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
                        "category": src_category, "name": src_name}}
 
 
-def import_pool(src_root: Path, src_book: str, dst_book: str, *,
-                progress_callback=None, cancel_event=None) -> dict:
-    """Import a whole project's generic-cast pool -- every archetype voice and
-    both shared emotion-reference sets.
+# The two halves of a project's shared, non-book-specific voice material.
+# Separately importable because they are separately useful: the emotion
+# references are two identities x 15 emotions that every book converts from
+# and are the most reusable thing in the pipeline, while the archetypes are 13
+# full narration-ready voices that only matter once a cast has been tiered.
+POOL_CATEGORIES = (voice_paths.GENERIC_VOICES, voice_paths.EMOTION_REFERENCES)
 
-    This is what lets a new book skip archetype generation entirely. The
-    archetypes are duplicated per book by an explicit earlier decision (see
+
+def import_pool(src_root: Path, src_book: str, dst_book: str, *, categories=None,
+                progress_callback=None, cancel_event=None) -> dict:
+    """Import another project's shared voice pool.
+
+    `categories` selects which halves to take, defaulting to both -- see
+    POOL_CATEGORIES. This is what lets a new book skip generation entirely.
+    The pool is duplicated per book by an explicit earlier decision (see
     voice_paths.py) rather than shared globally, so "reuse" here means a real
     copy under the new book's name, not a reference.
     """
     src_root = Path(src_root)
     done, failed = [], []
-    for category in (voice_paths.GENERIC_VOICES, voice_paths.EMOTION_REFERENCES):
+    for category in (categories or POOL_CATEGORIES):
         base = src_root / src_book / category
         if not base.is_dir():
             continue

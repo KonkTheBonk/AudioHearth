@@ -29,6 +29,7 @@ written by an older schema is missing whole sections rather than single keys.
 """
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -72,7 +73,11 @@ def defaults() -> dict:
         "name": "",
         "created": "",
         "updated": "",
-        "source": {"filename": "", "sha256": "", "imported": ""},
+        # `title` is the book's own name, which need not match the folder --
+        # the folder is the project's identity and what book_name must equal,
+        # so a book ingested into a differently-named project keeps its title
+        # here rather than overwriting that. See web/config.set_book.
+        "source": {"filename": "", "sha256": "", "imported": "", "title": ""},
         "cast_tiering": {"min_chars": 3000, "min_chapters": 2},
         # What the narration chunker's floor was. Env still wins, so a
         # deliberate experiment is not overridden by a stored value, but a
@@ -242,6 +247,53 @@ def discover(root) -> list:
             "updated": settings["updated"],
         })
     return sorted(found, key=lambda p: p["updated"] or "", reverse=True)
+
+
+def split_notes_dir(project_dir, book_name: str, vault_root=None) -> Path | None:
+    """Where this project's notes are landing if they are NOT landing inside
+    it, or None when the layout is intact.
+
+    `vault_path() / book_name` has to BE the project folder. When it is not,
+    both halves are written exactly where each was told to go and neither
+    reports anything -- the book text, voices and audio go into the project
+    while the chapters, cast and scripts go to a sibling directory named
+    after the book. See web/config.set_book for how that arises.
+    """
+    if project_dir is None or not book_name:
+        return None
+    root = Path(vault_root) if vault_root else Path(project_dir).parent
+    landing = root / book_name
+    if landing.resolve() == Path(project_dir).resolve():
+        return None
+    return landing
+
+
+def absorb_split_notes(project_dir, book_name: str, vault_root=None) -> dict:
+    """Move a split-off notes directory back into the project.
+
+    Same-device rename per entry, so this is fast and does not duplicate
+    gigabytes. Refuses to merge over anything that already exists rather than
+    guessing which copy is current -- two versions of a script is exactly the
+    situation where picking wrong is silent.
+    """
+    landing = split_notes_dir(project_dir, book_name, vault_root)
+    if landing is None or not landing.is_dir():
+        return {"moved": [], "from": str(landing) if landing else None}
+    project_dir = Path(project_dir)
+    moved, clashes = [], []
+    for entry in sorted(landing.iterdir()):
+        target = project_dir / entry.name
+        if target.exists():
+            clashes.append(entry.name)
+            continue
+        shutil.move(str(entry), str(target))
+        moved.append(entry.name)
+    if clashes:
+        raise FileExistsError(
+            f"{', '.join(clashes)} already exist in {project_dir} -- two copies of the same "
+            f"stage's output, and nothing here can tell which is current. Resolve by hand.")
+    landing.rmdir()
+    return {"moved": moved, "from": str(landing)}
 
 
 # -- stage settings ----------------------------------------------------------

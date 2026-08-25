@@ -539,9 +539,21 @@ def list_projects(root: str | None = None):
     except ValueError as e:
         raise HTTPException(400, str(e))
     active = projects.active_project()
+    split = None
+    if active is not None:
+        try:
+            landing = projects.split_notes_dir(active, config.load().get("book_name"))
+        except (OSError, ValueError):
+            landing = None
+        if landing is not None and landing.is_dir():
+            split = str(landing)
     return {"root": chosen, "projects": projects.discover(chosen),
             "current": str(active) if active else None,
-            "mounts": tts_mounts.current_targets()}
+            "mounts": tts_mounts.current_targets(),
+            # Not an error, because both halves are valid data written exactly
+            # where each was told to go -- but it has to be said, since the
+            # project is not self-contained until it is repaired.
+            "split_notes": split}
 
 
 @app.post("/api/projects")
@@ -644,6 +656,86 @@ def project_migrate(root: str | None = None):
 
     job_id = _start_job(run, name, kind="migrate")
     return {"job_id": job_id}
+
+
+@app.post("/api/projects/absorb-split-notes")
+def absorb_split_notes_endpoint():
+    """Move a split-off notes directory back into the loaded project.
+
+    Refused while any job is running: the split half is exactly what a
+    chunking or extraction run is writing into, and moving it mid-run leaves
+    the job writing to a directory that no longer exists.
+    """
+    active_jobs = jobs.list_active()
+    if active_jobs:
+        kinds = ", ".join(sorted({j.get("kind") or "job" for j in active_jobs}))
+        raise HTTPException(409, f"Something is still running ({kinds}) and is writing into that "
+                                 f"directory. Wait for it to finish.")
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "No project loaded.")
+    name = config.load().get("book_name")
+    try:
+        result = projects.absorb_split_notes(project, name)
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    if not result["moved"]:
+        raise HTTPException(400, "Nothing to move -- this project's notes are already inside it.")
+    # The folder name is the project's identity; re-point book_name at it so
+    # the next stage writes to the right place.
+    config.set_book(project.name)
+    return result
+
+
+@app.get("/api/browse")
+def browse_directories(path: str | None = None):
+    """List the subdirectories of `path`, for the folder pickers.
+
+    Directories only, and never file contents: this exists so somebody can
+    point at a project or a voices folder without typing an absolute path,
+    not to expose the filesystem. Gated by the same allowlist as the settings
+    paths, so a link-holder cannot walk the disk with it -- and it reports
+    the allowed roots so the picker can offer them as starting points instead
+    of dead-ending on a refusal.
+
+    `path` omitted starts at the projects root, because "import from another
+    project" is what these pickers are almost always for.
+    """
+    roots = [str(r) for r in access.allowed_roots()]
+    target = path or str(projects.projects_root())
+    try:
+        resolved = Path(access.check_path(target, "path"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not resolved.is_dir():
+        raise HTTPException(400, f"{resolved} is not a directory.")
+
+    entries = []
+    try:
+        for child in sorted(resolved.iterdir()):
+            # Hidden directories are ours (.orphaned-notes-…, .Trash) or the
+            # OS's, and listing them invites clicking into one.
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            entries.append({"name": child.name, "path": str(child),
+                            "is_project": projects.is_project(child)})
+    except OSError as e:
+        raise HTTPException(400, str(e))
+
+    parent = str(resolved.parent)
+    return {"path": str(resolved), "entries": entries, "roots": roots,
+            "is_project": projects.is_project(resolved),
+            # None when stepping up would leave the allowlist, so the picker
+            # can hide the control rather than offer a click that 400s.
+            "parent": parent if _within_allowed(parent) else None}
+
+
+def _within_allowed(candidate: str) -> bool:
+    try:
+        access.check_path(candidate, "path")
+    except ValueError:
+        return False
+    return True
 
 
 class ProjectSettings(BaseModel):
@@ -2427,6 +2519,11 @@ def import_voice_pack_endpoint(req: ImportPackRequest):
 class ImportPoolRequest(BaseModel):
     root: str | None = None
     book: str
+    # Which halves of the shared pool to take. None = both, which is what the
+    # archetype button sends; the emotion-pool button sends just its own, so
+    # a book that only wants the conversion sources does not also inherit 13
+    # archetype voices it may tier differently.
+    categories: list[str] | None = None
 
 
 @app.post("/api/voices/archetypes/import-pool")
@@ -2442,8 +2539,15 @@ def import_archetype_pool_endpoint(req: ImportPoolRequest):
     if req.book == name and str(root) == str(voice_paths.VOICES_ROOT):
         raise HTTPException(400, "That is this book's own pool -- pick another project to import from.")
 
+    categories = req.categories
+    if categories:
+        unknown = [c for c in categories if c not in voice_packs.POOL_CATEGORIES]
+        if unknown:
+            raise HTTPException(400, f"Not a shared pool: {', '.join(unknown)}. "
+                                     f"Expected one of {', '.join(voice_packs.POOL_CATEGORIES)}.")
+
     def run(progress_callback, cancel_event):
-        return voice_packs.import_pool(root, req.book, name,
+        return voice_packs.import_pool(root, req.book, name, categories=categories,
                                        progress_callback=progress_callback, cancel_event=cancel_event)
 
     job_id = _start_job(run, name, kind="voice_import")
