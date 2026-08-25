@@ -93,8 +93,41 @@ def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
                           capture_output=True, timeout=timeout)
 
 
+def compose_project() -> str:
+    """Compose names its project after the directory holding the file."""
+    return TTS_ROOT.name
+
+
+def project_containers(running_only: bool = False, timeout: int = 20) -> list | None:
+    """Containers compose created for this project, found by LABEL.
+
+    By label and not by name, because podman-compose's naming convention
+    changed and BOTH forms can exist at once. Found live: an
+    `ai-tts-seed-vc-1` (dashes) created by one version sat holding port 8091
+    while an `ai-tts_seed-vc_1` (underscores) created by another could never
+    start. `podman-compose down` saw only its own convention, so the stale
+    one survived every restart -- still bind-mounted to the pre-migration
+    voices directory, two days after the migration.
+
+    Returns None when podman itself could not be asked, which is different
+    from "there are none": podman deadlocks under exactly the conditions this
+    is used to diagnose, and reporting an empty list then would be a lie.
+    """
+    args = ["podman", "ps", "--format", "{{.Names}}",
+            "--filter", f"label=com.docker.compose.project={compose_project()}"]
+    if not running_only:
+        args.insert(2, "-a")
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    return [line for line in result.stdout.decode(errors="replace").split("\n") if line.strip()]
+
+
 def stop_containers(timeout: int = 90) -> None:
-    """Take both services down.
+    """Take every container in this compose project down.
 
     Call this BEFORE moving anything they have mounted. Renaming a live
     bind-mount source out from under a running container wedged podman on a
@@ -103,12 +136,33 @@ def stop_containers(timeout: int = 90) -> None:
     on the machine hung too. The containers kept serving the OLD directory
     and nothing said so.
 
-    A failure here is fatal on purpose. The alternative is proceeding to move
-    gigabytes out from under something still holding them.
+    `compose down` alone is not enough -- see project_containers. Anything it
+    leaves running is stopped by name, and still being up after that is
+    fatal: the alternative is moving gigabytes out from under something that
+    still holds them.
     """
     result = _compose("down", timeout=timeout)
-    if result.returncode != 0:
-        raise RuntimeError("Could not stop the TTS containers: "
+    compose_failed = result.returncode != 0
+
+    stray = project_containers(running_only=True)
+    if stray:
+        for name in stray:
+            try:
+                subprocess.run(["podman", "stop", "-t", "10", name],
+                               capture_output=True, timeout=timeout)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        stray = project_containers(running_only=True)
+    if stray:
+        raise RuntimeError(
+            f"These containers are still running after compose down: {', '.join(stray)}. "
+            f"They are in the {compose_project()} compose project but compose does not see "
+            f"them -- usually two podman-compose naming conventions in one project. Remove "
+            f"the stale one (`podman rm -f <name>`) before switching projects."
+        )
+    if compose_failed and stray is None:
+        raise RuntimeError("Could not stop the TTS containers, and podman could not be asked "
+                           "what is still running: "
                            + result.stderr.decode(errors="replace").strip())
 
 
@@ -145,11 +199,25 @@ def verify_bound(project_dir, expected: int = None) -> dict:
         serving = len(tts.list_voices())
     except Exception as e:                     # unreachable is a different problem
         return {"bound": None, "on_disk": on_disk, "serving": None, "error": str(e)}
-    return {"bound": serving == on_disk, "on_disk": on_disk, "serving": serving,
-            "detail": None if serving == on_disk else
-                      f"the TTS server is serving {serving} voice(s) but this project has "
-                      f"{on_disk} -- the containers are still bound to the previous project. "
-                      f"Load the project again to recreate them."}
+    result = {"bound": serving == on_disk, "on_disk": on_disk, "serving": serving,
+              "detail": None if serving == on_disk else
+                        f"the TTS server is serving {serving} voice(s) but this project has "
+                        f"{on_disk} -- the containers are still bound to the previous project. "
+                        f"Load the project again to recreate them."}
+    # seed-vc has no voice-list API to count, so the count above cannot speak
+    # for it -- and seed-vc is exactly where the stale container was found.
+    # What CAN be checked is that the project holds no more containers than
+    # its services: a duplicate means one of them predates the current mounts.
+    containers = project_containers()
+    if containers is not None and len(containers) > len(COMPOSE_SERVICES):
+        result["stray"] = containers
+        result["detail"] = ((result["detail"] + " ") if result["detail"] else "") + (
+            f"the {compose_project()} compose project has {len(containers)} containers for "
+            f"{len(COMPOSE_SERVICES)} services ({', '.join(containers)}) -- a duplicate under "
+            f"the other podman-compose naming convention, which compose cannot see. The older "
+            f"one still holds its original mounts.")
+        result["bound"] = False
+    return result
 
 
 def switch_to(project_dir, restart: bool = True) -> dict:

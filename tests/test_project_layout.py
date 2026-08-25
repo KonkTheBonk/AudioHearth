@@ -257,6 +257,55 @@ def test_verify_bound_reports_a_container_still_on_the_old_project():
         tts.list_voices = original
 
 
+def test_a_duplicate_container_is_reported_as_not_bound():
+    """Found live, two days after the migration: podman-compose's naming
+    convention changed, so `ai-tts-seed-vc-1` (dashes) and `ai-tts_seed-vc_1`
+    (underscores) both existed in one project. The older one held port 8091
+    and its pre-migration mounts; the newer could never start; and
+    `compose down` saw only its own convention, so restarting fixed nothing.
+
+    The voice count alone cannot catch this -- seed-vc has no voice list, and
+    qwen3-tts was bound correctly the whole time."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+
+    import tts
+    original_list, original_containers = tts.list_voices, tts_mounts.project_containers
+    try:
+        tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
+        tts_mounts.project_containers = lambda **kw: [
+            "ai-tts_qwen3-tts_1", "ai-tts_seed-vc_1", "ai-tts-seed-vc-1"]
+        result = tts_mounts.verify_bound(project)
+        assert result["bound"] is False, result
+        assert "ai-tts-seed-vc-1" in result["stray"]
+        assert "naming convention" in result["detail"]
+
+        # The healthy case: one container per service.
+        tts_mounts.project_containers = lambda **kw: ["ai-tts_qwen3-tts_1", "ai-tts_seed-vc_1"]
+        assert tts_mounts.verify_bound(project)["bound"] is True
+    finally:
+        tts.list_voices, tts_mounts.project_containers = original_list, original_containers
+
+
+def test_an_unaskable_podman_is_not_read_as_no_containers():
+    """podman deadlocks under exactly the conditions this diagnoses -- it did
+    during the first migration -- so an empty list there would be a lie."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    import tts
+    original_list, original_containers = tts.list_voices, tts_mounts.project_containers
+    try:
+        tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
+        tts_mounts.project_containers = lambda **kw: None
+        result = tts_mounts.verify_bound(project)
+        assert result["bound"] is True, result      # the count still answered
+        assert "stray" not in result, result
+    finally:
+        tts.list_voices, tts_mounts.project_containers = original_list, original_containers
+
+
 def test_verify_bound_separates_unreachable_from_wrong():
     """An unreachable TTS server is a different problem from a stale mount,
     and answering "not bound" for it would send someone restarting

@@ -275,7 +275,14 @@ LLAMA_CPP_COMPOSE_SERVICE = "llama-cpp"
 # (COMPOSE_PROFILES=vc) in that compose file, so `up -d` needs that env var
 # set or it silently no-ops on seed-vc specifically (confirmed live during
 # this session's voice-path migration work).
-TTS_CONTAINERS = ["ai-tts_qwen3-tts_1", "ai-tts_seed-vc_1"]
+# Deliberately NOT a hardcoded list of names. podman-compose's naming
+# convention changed (ai-tts_seed-vc_1 vs ai-tts-seed-vc-1) and both forms can
+# exist in one project at once -- a hardcoded name then either misses the
+# container that is actually running or 500s on one that does not exist.
+# tts_mounts.project_containers() asks by compose LABEL instead.
+def _tts_containers() -> list:
+    found = tts_mounts.project_containers()
+    return found if found else list(tts_mounts.COMPOSE_SERVICES)
 TTS_COMPOSE_DIR = str(tts_mounts.TTS_ROOT)
 TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 
@@ -1370,14 +1377,15 @@ def force_stop_tts():
     in-flight seed-vc batch call, which is the slower/more failure-prone
     half of the voice pipeline in practice.
     """
+    containers = _tts_containers()
     try:
-        for container in TTS_CONTAINERS:
+        for container in containers:
             subprocess.run(["podman", "restart", container], check=True, capture_output=True, timeout=60)
     except subprocess.CalledProcessError as e:
         raise HTTPException(500, f"Failed to restart TTS containers: {e.stderr.decode(errors='replace')}")
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Restarting TTS containers timed out after 60s.")
-    return {"restarted": TTS_CONTAINERS}
+    return {"restarted": containers}
 
 
 @app.post("/api/tts/start")
@@ -1398,7 +1406,7 @@ def start_tts():
         raise HTTPException(500, f"Failed to start TTS containers: {e.stderr.decode(errors='replace')}")
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Starting TTS containers timed out after 90s.")
-    return {"started": TTS_CONTAINERS}
+    return {"started": _tts_containers()}
 
 
 @app.post("/api/emergency-stop")
