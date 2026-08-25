@@ -664,9 +664,12 @@ def get_project_settings():
     """
     project = projects.active_project()
     if project is None:
-        return {"project": None, "stages": {}, "cast_tiering": {}, "narration": {}}
+        return {"project": None, "manifest": None, "stages": {},
+                "cast_tiering": {}, "narration": {}}
     settings = projects.load(project)
-    return {"project": str(project), "stages": settings["stages"],
+    manifest = projects.manifest_path(project)
+    return {"project": str(project), "manifest": str(manifest) if manifest else None,
+            "stages": settings["stages"],
             "cast_tiering": settings["cast_tiering"],
             "narration": {**settings["narration"], "effective_min_chunk_chars": narration.min_chunk_chars()}}
 

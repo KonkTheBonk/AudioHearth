@@ -249,7 +249,14 @@ def _configured_roots() -> list[Path]:
 
     roots = [_REPO_DIR]
     cfg = config.load()
-    for key in ("vault_path", "output_dir", "current_project"):
+    # `vault_path` and `output_dir` are the PRE-PROJECT paths. Once a project
+    # is loaded they are inert -- config.vault_path()/output_dir() both come
+    # from the project instead -- so leaving them here keeps whatever old
+    # location the install used to point at permanently writable, long after
+    # anything reads it. On this machine that was an Obsidian vault under
+    # $HOME, still an allowed root for every path field with nothing using it.
+    keys = ("current_project",) if cfg.get("current_project") else ("vault_path", "output_dir")
+    for key in keys:
         value = cfg.get(key)
         if not value:
             continue
@@ -268,7 +275,10 @@ def _configured_roots() -> list[Path]:
             roots.append(Path(projects_root).expanduser().resolve())
         except OSError:
             pass
-    return roots
+    # Deduplicated while keeping order: the projects root and the loaded
+    # project's parent are usually the same path, and listing it twice in the
+    # "must be inside one of" error message reads like a bug.
+    return list(dict.fromkeys(roots))
 
 
 def allowed_roots() -> list[Path]:

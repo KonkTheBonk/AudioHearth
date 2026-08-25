@@ -1265,6 +1265,31 @@ async function restoreProjectSettings() {
     }
   }
 
+  // The pre-project path fields are inert once a project is loaded -- both
+  // config.vault_path() and config.output_dir() come from the project. Show
+  // where things actually are instead of an editable control that does
+  // nothing. The fields stay in the DOM: save-paths-btn's handler and
+  // refreshConfig both address them, and the migration still reads the
+  // stored output_dir to find the book.
+  const legacy = document.getElementById("legacy-paths");
+  const shown = document.getElementById("project-paths");
+  const dir = settings.project;
+  if (legacy && shown) {
+    legacy.style.display = "none";
+    shown.style.display = "block";
+    const rows = [
+      ["source text &amp; upload", `${dir}/book/`],
+      ["notes, cast, scripts", `${dir}/`],
+      ["reference clips", `${dir}/voices/`],
+      ["rendered audio", `${dir}/audio/`],
+      ["assembled chapters", `${dir}/narration/`],
+      ["settings", settings.manifest || `${dir}/`],
+    ];
+    document.getElementById("project-paths-list").innerHTML = rows
+      .map(([what, where]) => `<div><span style="display:inline-block;min-width:170px;color:var(--color-neutral-700);font-family:inherit">${what}</span>${where}</div>`)
+      .join("");
+  }
+
   const tiering = settings.cast_tiering || {};
   for (const [id, value] of [["cast-tier-min-chars", tiering.min_chars],
                              ["cast-tier-min-chapters", tiering.min_chapters]]) {

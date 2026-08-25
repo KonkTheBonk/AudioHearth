@@ -77,12 +77,19 @@ Nothing is regenerated and nothing is deleted. The two TTS trees are shared betw
 
 ## Paths
 
-Set from **Step 1 → Paths**, or from the environment. These are the pre-project settings; once a project is loaded it supplies both, and these fields become the fallback for an install that has not migrated yet.
+**With a project loaded there is nothing to set.** The project supplies every path, and Step 1 → Paths shows where each thing actually lives rather than offering fields that would do nothing.
 
-- **Vault** — where character notes, scripts and audio are written. Resolved as `$AUDIOBOOK_VAULT` → the loaded project's parent → the vault saved in the UI → `~/AudioBookVault` (`lib/vault.py`). Setting it in the UI is enough; the CLI scripts read the same source.
+The two editable fields are the **pre-project** setting, and they appear only while no project is loaded. They still matter in exactly two places:
+
+- an install that has not migrated yet runs entirely off them;
+- the migration reads the stored **output directory** to find the book text in `web/data/`.
+
+- **Vault** — where character notes, scripts and audio are written. Resolved as `$AUDIOBOOK_VAULT` → the loaded project's parent → the vault saved in the UI → `~/AudioBookVault` (`lib/vault.py`).
 - **Output directory** — converted book text, chapter maps and uploads. `<project>/book/` when a project is loaded, otherwise `web/data/`.
 
-Both are validated against an allowlist of roots before being saved, as are the project endpoints' paths. The default allows the repo, the parents of whatever is already configured, and the configured projects root itself; `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) changes it. This matters because the vault path is the tree that "reset this book" deletes under — an unvalidated value there turns a settings field into arbitrary deletion.
+Both are validated against an allowlist of roots before being saved, as are the project endpoints' paths. The default allows the repo, the configured projects root, and the parent of whichever location is currently in force — the loaded project's, or the pre-project pair when there is none. It deliberately does **not** keep the pre-project paths once a project is loaded: they are inert then, and leaving them in would keep whatever location the install used to point at permanently writable with nothing reading it. `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) replaces the whole list.
+
+This matters because the vault path is the tree that "reset this book" deletes under — an unvalidated value there turns a settings field into arbitrary deletion.
 
 ## Seeds
 

@@ -140,7 +140,23 @@
 
       <div style="margin-top:var(--space-6)">
         <div class="card-kicker">Paths</div>
-        <div style="display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-2)">
+
+        <!-- Shown once a project is loaded, which supplies both paths. The
+             editable fields below are the PRE-PROJECT setting and are inert
+             then -- leaving them editable meant the app offered a control
+             that silently did nothing. -->
+        <div id="project-paths" style="display:none;margin-top:var(--space-2);font-size:13px">
+          <div style="color:var(--color-neutral-700);margin-bottom:var(--space-2)">
+            This project supplies its own paths. Everything below lives inside its folder.
+          </div>
+          <div id="project-paths-list" style="display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono,monospace)"></div>
+        </div>
+
+        <div id="legacy-paths" style="display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-2)">
+          <div style="font-size:13px;color:var(--color-neutral-700)">
+            Where this install kept its data before projects existed. Still used to find the book
+            when migrating, and by an install that has not migrated yet.
+          </div>
           <div class="field"><label>Output directory</label><input class="input" id="path-output"></div>
           <div class="field"><label>Obsidian vault path</label><input class="input" id="path-vault"></div>
           <button class="btn btn-secondary" id="save-paths-btn" style="align-self:flex-start">Save paths</button>

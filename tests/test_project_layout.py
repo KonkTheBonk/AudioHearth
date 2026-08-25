@@ -312,6 +312,48 @@ def test_a_bad_seed_stays_bad_once_something_claims_it():
         seed_registry.SHIPPED_BAD_PATH, seed_registry.LOCAL_BAD_PATH = shipped, local
 
 
+def test_the_pre_project_paths_leave_the_allowlist_once_a_project_loads():
+    """They are inert then -- config.vault_path()/output_dir() both come from
+    the project -- so leaving them in keeps whatever location the install used
+    to point at permanently writable with nothing reading it. On the machine
+    this was found on, an Obsidian vault under $HOME stayed an allowed root
+    for every path field, and that allowlist gates the tree "reset this book"
+    deletes under."""
+    import access
+    root = _tmp()
+    project = projects.create(root / "projects", "A Book")
+    old_vault = _tmp() / "obsidian" / "vault"
+    old_vault.mkdir(parents=True)
+
+    saved = projects.CONFIG_PATH
+    projects.CONFIG_PATH = root / "config.json"
+    import config as web_config
+    saved_config = web_config.CONFIG_PATH
+    web_config.CONFIG_PATH = projects.CONFIG_PATH
+    try:
+        base = {"vault_path": str(old_vault), "output_dir": str(root / "data"),
+                "projects_root": str(root / "projects")}
+        web_config.save({**base, "current_project": None})
+        before = {str(r) for r in access.allowed_roots()}
+        assert str(old_vault.parent) in before, before
+
+        web_config.save({**base, "current_project": str(project)})
+        after = {str(r) for r in access.allowed_roots()}
+        assert str(old_vault.parent) not in after, after
+        assert str(root / "projects") in after, after
+    finally:
+        projects.CONFIG_PATH = saved
+        web_config.CONFIG_PATH = saved_config
+
+
+def test_the_allowlist_does_not_repeat_a_root():
+    """The projects root and the loaded project's parent are usually the same
+    path; listing it twice in "must be inside one of" reads like a bug."""
+    import access
+    roots = [str(r) for r in access.allowed_roots()]
+    assert len(roots) == len(set(roots)), roots
+
+
 # -- mounts ------------------------------------------------------------------
 
 def test_repoint_links_both_mounts_at_the_project():
