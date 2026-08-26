@@ -2516,6 +2516,45 @@ def import_voice_pack_endpoint(req: ImportPackRequest):
     return {"job_id": job_id}
 
 
+@app.get("/api/voices/pool-source")
+def pool_source(path: str):
+    """What shared voice material a picked folder actually holds.
+
+    The pickers hand back a folder; an import needs a (voices root, book
+    folder) pair. Resolving that here rather than in the browser is not a
+    tidiness preference -- the first version split the path in JavaScript,
+    guessed one level too high, and the import then reported success having
+    copied nothing.
+
+    Accepts either a project (whose clips are in `<project>/voices`) or a
+    voices root directly, so neither choice is wrong.
+    """
+    try:
+        base = Path(_resolve_pack_root(path))
+    except HTTPException:
+        raise
+    candidates = [base / projects.VOICES_DIR, base]
+    for root in candidates:
+        if not root.is_dir():
+            continue
+        books = []
+        try:
+            entries = sorted(p for p in root.iterdir() if p.is_dir())
+        except OSError:
+            continue
+        for book in entries:
+            counts = {c: len([d for d in (book / c).iterdir() if d.is_dir()])
+                      for c in voice_packs.POOL_CATEGORIES if (book / c).is_dir()}
+            characters = (book / voice_paths.MAIN_CHARACTERS)
+            n_chars = len([d for d in characters.iterdir() if d.is_dir()]) if characters.is_dir() else 0
+            if counts or n_chars:
+                books.append({"book": book.name, "counts": counts, "characters": n_chars})
+        if books:
+            return {"root": str(root), "books": books}
+    raise HTTPException(400, f"No voice packs under {base}. Pick a project, or the voices "
+                             f"folder of one.")
+
+
 class ImportPoolRequest(BaseModel):
     root: str | None = None
     book: str
@@ -2545,6 +2584,10 @@ def import_archetype_pool_endpoint(req: ImportPoolRequest):
         if unknown:
             raise HTTPException(400, f"Not a shared pool: {', '.join(unknown)}. "
                                      f"Expected one of {', '.join(voice_packs.POOL_CATEGORIES)}.")
+
+    if not (root / req.book).is_dir():
+        raise HTTPException(400, f"{root / req.book} does not exist. `root` is the VOICES root "
+                                 f"-- inside a project that is <project>/voices.")
 
     def run(progress_callback, cancel_event):
         return voice_packs.import_pool(root, req.book, name, categories=categories,

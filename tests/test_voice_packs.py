@@ -273,6 +273,48 @@ def test_the_seed_travels_with_the_voice():
     assert any("Jax Sanguis" in o for o in owners), owners
 
 
+def test_importing_a_pool_from_the_wrong_level_refuses_instead_of_reporting_success():
+    """The failure this exists for: a picker handed back <project> instead of
+    <project>/voices, import_pool found neither category, and returned
+    {"imported": [], "failed": []} -- which the UI showed as a finished
+    import. Nothing was wrong except that nothing had happened."""
+    root, _ = sandbox()
+    try:
+        voice_packs.import_pool(root.parent, BOOK, "Destination")
+    except FileNotFoundError as e:
+        assert "voices root" in str(e), e
+        return
+    raise AssertionError("an empty source should refuse, not report success")
+
+
+def test_a_pool_import_can_take_one_category_on_its_own():
+    """The generic emotion pool is two identities x 15 emotions and is the
+    most reusable thing in the pipeline; a book that wants only those should
+    not also inherit archetype voices it may tier differently."""
+    root, _ = sandbox()
+    for category, name in ((voice_paths.EMOTION_REFERENCES, "Generic Male"),
+                           (voice_paths.GENERIC_VOICES, "generic_young_male_1")):
+        folder = root / BOOK / category / name
+        folder.mkdir(parents=True, exist_ok=True)
+        # Per category, not a fixed list: an emotion-reference pack has no
+        # neutral at all -- it is the 15 performances everything else
+        # converts FROM -- so a neutral-only fixture is an empty pack.
+        for slug in voice_packs.expected_clips(category):
+            (folder / f"{slug}.wav").write_bytes(b"RIFF")
+            (folder / f"{slug}.meta.json").write_text('{"voice_seed": 42}', encoding="utf-8")
+
+    recorder, original = stub_tts()
+    try:
+        result = voice_packs.import_pool(root, BOOK, "Destination",
+                                         categories=[voice_paths.EMOTION_REFERENCES])
+    finally:
+        restore_tts(original)
+    taken = {r["category"] for r in result["imported"]}
+    assert taken == {voice_paths.EMOTION_REFERENCES}, result
+    assert not (root / "Destination" / voice_paths.GENERIC_VOICES).exists(), \
+        "the archetypes came along uninvited"
+
+
 def test_emotion_reference_packs_have_no_neutral():
     """They are the conversion SOURCES -- nothing converts onto neutral, so a
     15-clip pack there is complete, not missing one."""

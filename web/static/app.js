@@ -4063,33 +4063,51 @@ function pickFolder({ title, hint, start = null, chooseLabel = "Use this folder"
   });
 }
 
-// A voice import addresses a source as (voices root, book folder). Under the
-// project layout those are <project>/voices and the book segment inside it,
-// so picking the project resolves both -- and picking a bare voices root
-// still works for a pre-project install.
-async function pickVoiceSource(title) {
+// A voice import addresses a source as (voices root, book folder). The picker
+// hands back one folder, so the server resolves the pair -- see
+// /api/voices/pool-source. Deliberately NOT worked out here: the first
+// version split the path in JavaScript, landed one level above the voices
+// root, and the import then reported success having copied nothing.
+async function pickVoiceSource(title, needs) {
   const chosen = await pickFolder({
     title,
     hint: "Pick the project to copy from. Its voices folder is found automatically.",
   });
   if (!chosen) return null;
+
+  let info;
   try {
-    const probe = await api(`/api/voices/packs/available?root=${encodeURIComponent(`${chosen}/voices`)}`);
-    const books = [...new Set(probe.packs.map(p => p.book))];
-    if (books.length === 1) return { root: `${chosen}/voices`, book: books[0] };
-    if (books.length > 1) {
-      const which = prompt(`That project holds more than one book:\n\n${books.join("\n")}\n\nWhich one?`, books[0]);
-      return which ? { root: `${chosen}/voices`, book: which } : null;
-    }
-  } catch (e) { /* not a project layout -- fall through */ }
-  // Pre-project layout, or the folder IS a voices root: the last path segment
-  // is then the book folder itself.
-  const parts = chosen.split("/").filter(Boolean);
-  return { root: parts.slice(0, -1).join("/").replace(/^/, "/"), book: parts[parts.length - 1] };
+    info = await api(`/api/voices/pool-source?path=${encodeURIComponent(chosen)}`);
+  } catch (e) {
+    alert(e.message);
+    return null;
+  }
+
+  // Say what is actually there before copying it, and refuse a source that
+  // does not hold what this button imports rather than starting a job that
+  // can only come back empty.
+  const usable = info.books.filter(b => !needs || needs.some(c => (b.counts[c] || 0) > 0));
+  if (!usable.length) {
+    alert(`Nothing to import from ${chosen}.\n\n` +
+          info.books.map(b => `${b.book}: ${Object.entries(b.counts).map(([k, v]) => `${v} ${k}`).join(", ") || "no shared pool"}`).join("\n"));
+    return null;
+  }
+  let book = usable[0];
+  if (usable.length > 1) {
+    const which = prompt(`That folder holds more than one book:\n\n${usable.map(b => b.book).join("\n")}\n\nWhich one?`, usable[0].book);
+    if (!which) return null;
+    book = usable.find(b => b.book === which);
+    if (!book) { alert(`${which} is not one of them.`); return null; }
+  }
+  const summary = Object.entries(book.counts)
+    .filter(([c]) => !needs || needs.includes(c))
+    .map(([c, n]) => `${n} ${c.replace("_", " ")}`).join(" and ");
+  if (!confirm(`Copy ${summary} from ${book.book}?`)) return null;
+  return { root: info.root, book: book.book };
 }
 
 async function runPoolImport(ev, { categories, title, onDone }) {
-  const source = await pickVoiceSource(title);
+  const source = await pickVoiceSource(title, categories);
   if (!source) return;
   const btn = ev.currentTarget;
   const originalLabel = btn.textContent;
@@ -4103,8 +4121,13 @@ async function runPoolImport(ev, { categories, title, onDone }) {
     });
     const payload = await attachNeutralVoiceJob(job_id);
     if (payload.status !== "failed") {
+      const imported = payload.result?.imported?.length || 0;
       const failed = payload.result?.failed?.length || 0;
-      if (failed) alert(`Imported ${payload.result.imported.length} pack(s); ${failed} failed -- see the console.`);
+      // Always says what happened. "Finished" with nothing copied is the
+      // failure this whole path was rebuilt around, so a zero has to be as
+      // visible as an error.
+      if (failed) alert(`Imported ${imported} pack(s); ${failed} failed -- see the console.`);
+      else alert(`Imported ${imported} pack(s).`);
       await onDone();
     }
   } catch (e) {

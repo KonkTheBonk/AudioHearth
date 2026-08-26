@@ -378,11 +378,21 @@ def import_pool(src_root: Path, src_book: str, dst_book: str, *, categories=None
     copy under the new book's name, not a reference.
     """
     src_root = Path(src_root)
+    wanted = list(categories or POOL_CATEGORIES)
+    # Refuse an empty source rather than reporting a successful import of
+    # nothing. The first real use of this pointed one directory too high --
+    # <project> instead of <project>/voices -- and got back
+    # {"imported": [], "failed": []}, which the UI showed as "done". Nothing
+    # was wrong except that nothing had happened.
+    present = [c for c in wanted if (src_root / src_book / c).is_dir()]
+    if not present:
+        raise FileNotFoundError(
+            f"No {' or '.join(wanted)} under {src_root / src_book}. Expected a voices root "
+            f"holding <book>/<category>/<name>/ -- inside a project that is "
+            f"<project>/voices, not the project folder itself.")
     done, failed = [], []
-    for category in (categories or POOL_CATEGORIES):
+    for category in present:
         base = src_root / src_book / category
-        if not base.is_dir():
-            continue
         for folder in sorted(p for p in base.iterdir() if p.is_dir()):
             if cancel_event is not None and cancel_event.is_set():
                 if progress_callback:
