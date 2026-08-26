@@ -4106,11 +4106,29 @@ async function pickVoiceSource(title, needs) {
   return { root: info.root, book: book.book };
 }
 
+// Nothing awaits an event listener's promise, so a throw inside an async one
+// is swallowed and the click simply does nothing. Every async handler that
+// can fail should hand its promise here instead of dropping it.
+function reportFailure(promise) {
+  return promise.catch((e) => {
+    console.error(e);
+    alert(`That didn't work: ${e.message}`);
+  });
+}
+
 async function runPoolImport(ev, { categories, title, onDone }) {
-  const source = await pickVoiceSource(title, categories);
-  if (!source) return;
+  // Captured BEFORE the first await. `currentTarget` is only set while the
+  // event is being dispatched -- the moment a handler yields, the browser
+  // resets it to null. Reading it after picking a folder threw
+  // "Cannot read properties of null", and because nothing awaits a listener's
+  // promise the rejection went nowhere: the dialog appeared, OK did nothing,
+  // and no error was shown. The prompt() this replaced was synchronous, which
+  // is why the same line was safe there.
   const btn = ev.currentTarget;
   const originalLabel = btn.textContent;
+
+  const source = await pickVoiceSource(title, categories);
+  if (!source) return;
   btn.disabled = true;
   btn.textContent = "Importing…";
   try {
@@ -4141,11 +4159,11 @@ async function runPoolImport(ev, { categories, title, onDone }) {
 document.getElementById("pool-import-btn").addEventListener("click", (ev) =>
   // Emotion references only. A book that just wants the conversion sources
   // should not also inherit 13 archetype voices it may tier differently.
-  runPoolImport(ev, {
+  reportFailure(runPoolImport(ev, {
     categories: ["emotion_references"],
     title: "Import the generic emotion pool",
     onDone: async () => { state.poolLoaded = false; await loadEmotionPool(); },
-  }));
+  })));
 
 document.getElementById("archetype-import-pool-btn").addEventListener("click", (ev) =>
   // The book-level counterpart to a character's "Import pack". Archetypes are
@@ -4153,11 +4171,11 @@ document.getElementById("archetype-import-pool-btn").addEventListener("click", (
   // so a second book in a series otherwise regenerates all 13 archetype voices
   // and both shared emotion-reference sets from scratch. Takes both halves;
   // the emotion-pool button above takes only its own.
-  runPoolImport(ev, {
+  reportFailure(runPoolImport(ev, {
     categories: null,
     title: "Import the archetype pool",
     onDone: async () => { state.archetypePoolLoaded = false; await loadArchetypePool(); },
-  }));
+  })));
 
 
 // -- Cast tiering (main vs. supporting cast) ------------------------------------------------------------
