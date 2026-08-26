@@ -4116,7 +4116,7 @@ function reportFailure(promise) {
   });
 }
 
-async function runPoolImport(ev, { categories, title, onDone }) {
+async function runPoolImport(ev, { categories, title, onDone, progressWrap, progress, summary }) {
   // Captured BEFORE the first await. `currentTarget` is only set while the
   // event is being dispatched -- the moment a handler yields, the browser
   // resets it to null. Reading it after picking a folder threw
@@ -4131,28 +4131,72 @@ async function runPoolImport(ev, { categories, title, onDone }) {
   if (!source) return;
   btn.disabled = true;
   btn.textContent = "Importing…";
+
+  const summaryEl = document.getElementById(summary);
+  summaryEl.innerHTML = `<div class="ab-summary">Starting…</div>`;
   try {
     const { job_id } = await api("/api/voices/archetypes/import-pool", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ root: source.root, book: source.book, categories }),
     });
-    const payload = await attachNeutralVoiceJob(job_id);
-    if (payload.status !== "failed") {
-      const imported = payload.result?.imported?.length || 0;
-      const failed = payload.result?.failed?.length || 0;
-      // Always says what happened. "Finished" with nothing copied is the
-      // failure this whole path was rebuilt around, so a zero has to be as
-      // visible as an error.
-      if (failed) alert(`Imported ${imported} pack(s); ${failed} failed -- see the console.`);
-      else alert(`Imported ${imported} pack(s).`);
-      await onDone();
-    }
+    // runJob, not attachNeutralVoiceJob: that one only writes to the bottom
+    // console, which is collapsed by default. A 13-archetype pool is 208
+    // registrations -- one HTTP round trip each -- so with no visible
+    // progress the page looks hung, and the only way to tell it was working
+    // was to hard-reload and watch packs appear.
+    await new Promise((resolve) => runJob(job_id, {
+      progressWrapEl: document.getElementById(progressWrap),
+      progressEl: document.getElementById(progress),
+      summaryEl,
+      onEvent: (event) => {
+        // runJob sends `message` to the bottom console, which is collapsed by
+        // default -- so the line that says WHICH clip is being registered has
+        // to be surfaced here or the card shows only a moving bar.
+        if (event.message) {
+          summaryEl.innerHTML = `<div class="ab-summary">${escapeHtml(event.message)}</div>`;
+        }
+        // Fill the panel in as packs land, rather than leaving it empty
+        // until the whole pool finishes.
+        if (event.imported_pack) refreshAfterImport(event.imported_pack.category);
+      },
+      onDone: async (payload) => {
+        if (payload.status !== "failed") {
+          const imported = payload.result?.imported?.length || 0;
+          const failed = payload.result?.failed?.length || 0;
+          // "Finished" having copied nothing is the failure this path was
+          // rebuilt around, so a zero has to be as visible as an error.
+          summaryEl.innerHTML = `<div class="ab-summary">${
+            failed ? `\u26a0\ufe0f Imported ${imported} pack(s); ${failed} failed -- see the console.`
+                   : `\u2705 Imported ${imported} pack(s).`}</div>`;
+          await onDone();
+        }
+        resolve();
+      },
+    }));
   } catch (e) {
-    alert(`Pool import failed: ${e.message}`);
+    summaryEl.innerHTML = `<div class="ab-summary">Failed: ${escapeHtml(e.message)}</div>`;
+    throw e;
   } finally {
     btn.disabled = false;
     btn.textContent = originalLabel;
+  }
+}
+
+// Both pools live in the same folder tree, and an archetype import writes to
+// both -- so refresh whichever panel the pack landed in, throttled because a
+// pool emits one of these per pack.
+let _importRefreshAt = 0;
+function refreshAfterImport(category) {
+  const now = Date.now();
+  if (now - _importRefreshAt < 1500) return;
+  _importRefreshAt = now;
+  if (category === "emotion_references") {
+    state.poolLoaded = false;
+    loadEmotionPool();
+  } else {
+    state.archetypePoolLoaded = false;
+    loadArchetypePool();
   }
 }
 
@@ -4162,6 +4206,9 @@ document.getElementById("pool-import-btn").addEventListener("click", (ev) =>
   reportFailure(runPoolImport(ev, {
     categories: ["emotion_references"],
     title: "Import the generic emotion pool",
+    progressWrap: "pool-import-progress-wrap",
+    progress: "pool-import-progress",
+    summary: "pool-import-summary",
     onDone: async () => { state.poolLoaded = false; await loadEmotionPool(); },
   })));
 
@@ -4174,7 +4221,17 @@ document.getElementById("archetype-import-pool-btn").addEventListener("click", (
   reportFailure(runPoolImport(ev, {
     categories: null,
     title: "Import the archetype pool",
-    onDone: async () => { state.archetypePoolLoaded = false; await loadArchetypePool(); },
+    progressWrap: "archetype-import-progress-wrap",
+    progress: "archetype-import-progress",
+    summary: "archetype-import-summary",
+    // An archetype import brings the emotion references too, so both panels
+    // are stale at the end, not just this one.
+    onDone: async () => {
+      state.archetypePoolLoaded = false;
+      state.poolLoaded = false;
+      await loadArchetypePool();
+      await loadEmotionPool();
+    },
   })));
 
 

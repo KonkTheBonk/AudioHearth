@@ -315,6 +315,59 @@ def test_a_pool_import_can_take_one_category_on_its_own():
         "the archetypes came along uninvited"
 
 
+def test_a_pool_import_reports_progress_per_clip_not_per_pack():
+    """Registration is one HTTP round trip per clip and a 13-archetype pool is
+    ~208 of them, so a bar that steps once per pack sits still for a minute at
+    a time. Reported live as the import looking like it had hung."""
+    root, _ = sandbox()
+    for name in ("Generic Male", "Generic Female"):
+        folder = root / BOOK / voice_paths.EMOTION_REFERENCES / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for slug in voice_packs.expected_clips(voice_paths.EMOTION_REFERENCES):
+            (folder / f"{slug}.wav").write_bytes(b"RIFF")
+
+    events = []
+    recorder, original = stub_tts()
+    try:
+        voice_packs.import_pool(root, BOOK, "Destination",
+                                categories=[voice_paths.EMOTION_REFERENCES],
+                                progress_callback=events.append)
+    finally:
+        restore_tts(original)
+
+    steps = [e["current"] for e in events if "total" in e]
+    total = next(e["total"] for e in events if "total" in e)
+    assert total == 30, total                      # 2 identities x 15 emotions
+    assert steps[0] == 0 and steps[-1] == 30, steps
+    # Every clip moves it, so no single step is a long stall.
+    assert len(set(steps)) == 31, sorted(set(steps))
+    # ...and the panel is told which packs landed, so it can fill in as it goes.
+    assert [e["imported_pack"]["name"] for e in events if "imported_pack" in e] == \
+        ["Generic Female", "Generic Male"]
+
+
+def test_the_clip_total_counts_what_is_there_not_what_is_expected():
+    """An incomplete source pack would otherwise overstate the total and leave
+    the bar stranded short of the end."""
+    root, _ = sandbox()
+    folder = root / BOOK / voice_paths.EMOTION_REFERENCES / "Generic Male"
+    folder.mkdir(parents=True, exist_ok=True)
+    for slug in voice_packs.expected_clips(voice_paths.EMOTION_REFERENCES)[:4]:
+        (folder / f"{slug}.wav").write_bytes(b"RIFF")
+
+    events = []
+    recorder, original = stub_tts()
+    try:
+        voice_packs.import_pool(root, BOOK, "Destination",
+                                categories=[voice_paths.EMOTION_REFERENCES],
+                                progress_callback=events.append)
+    finally:
+        restore_tts(original)
+    bar = [e for e in events if "total" in e]
+    assert bar[0]["total"] == 4, bar[0]
+    assert bar[-1]["current"] == 4, bar[-1]
+
+
 def test_emotion_reference_packs_have_no_neutral():
     """They are the conversion SOURCES -- nothing converts onto neutral, so a
     15-clip pack there is complete, not missing one."""

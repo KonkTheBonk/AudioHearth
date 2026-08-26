@@ -462,6 +462,10 @@
           <button class="btn btn-primary" id="pool-generate-all-btn" style="padding:8px 16px" disabled>Generate all missing</button>
           <button class="btn btn-secondary" id="pool-import-btn" style="padding:8px 16px" title="Copy another project's finished Generic Male/Female emotion references into this book. They are not book-specific, so this is the most reusable thing in the pipeline -- 30 clips that never need generating twice.">Import pool from another project</button>
         </div>
+        <div id="pool-import-progress-wrap" style="display:none;margin-top:var(--space-3)">
+          <progress class="ab-progress" id="pool-import-progress" value="0" max="100"></progress>
+        </div>
+        <div id="pool-import-summary"></div>
         <audio id="pool-clip-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
         <div class="ab-collapse-header" id="pool-clip-list-toggle" style="margin-top:var(--space-4)">
           <span class="card-kicker" style="margin:0">Clips (<span id="pool-clip-count">0</span>)</span>
@@ -478,6 +482,12 @@
           <button class="btn btn-primary" id="archetype-neutral-generate-all-btn" style="padding:8px 16px">Generate all missing neutral voices</button>
           <button class="btn btn-primary" id="archetype-pack-generate-all-btn" style="padding:8px 16px">Generate all missing emotion packs</button>
           <button class="btn btn-secondary" id="archetype-import-pool-btn" style="padding:8px 16px" title="Copy another project's finished archetype voices and shared emotion references into this book, instead of generating them again">Import pool from another project</button>
+        </div>
+        <div id="archetype-import-progress-wrap" style="display:none;margin-top:var(--space-3)">
+          <progress class="ab-progress" id="archetype-import-progress" value="0" max="100"></progress>
+        </div>
+        <div id="archetype-import-summary"></div>
+        <div style="display:none">
         </div>
         <audio id="archetype-player" controls style="width:100%;margin-top:var(--space-4);display:none"></audio>
         <div class="ab-collapse-header" id="archetype-list-toggle" style="margin-top:var(--space-4)">

@@ -291,9 +291,9 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
     if not available:
         raise FileNotFoundError(f"{src} holds no clips for category {dst_category!r}")
 
-    def report(message):
+    def report(message, **extra):
         if progress_callback:
-            progress_callback({"message": message})
+            progress_callback({"message": message, **extra})
 
     dst = voice_paths.folder(dst_book, dst_category, dst_name)
     # Clear whatever is there first, registrations included, so an import over
@@ -329,11 +329,17 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
 
     reference_texts = _reference_texts()
     registered = []
+    # Registration is the slow half -- one HTTP round trip per clip, and the
+    # server transcodes and writes a sidecar for each. A 13-archetype pool is
+    # 208 of them, which is long enough that a caller with no per-clip signal
+    # looks like it has hung.
     for emotion in available:
         text = transcript if emotion == "neutral" else reference_texts.get(emotion, "")
         voice_name = voice_paths.registry_name(dst_book, dst_category, dst_name, emotion)
         tts.register_voice(name=voice_name, audio_path=dst / f"{emotion}.wav", reference_text=text)
         registered.append(voice_name)
+        report(f"{dst_name}: registered {emotion} ({len(registered)}/{len(available)})",
+               clip=len(registered), clip_total=len(available), pack=dst_name)
     report(f"{dst_name}: registered {len(registered)} clip(s).")
 
     source_manifest = read_manifest(src, src_book, src_category, src_name)
@@ -391,6 +397,32 @@ def import_pool(src_root: Path, src_book: str, dst_book: str, *, categories=None
             f"holding <book>/<category>/<name>/ -- inside a project that is "
             f"<project>/voices, not the project folder itself.")
     done, failed = [], []
+    folders = [(c, f) for c in present
+               for f in sorted(p for p in (src_root / src_book / c).iterdir() if p.is_dir())]
+    # The bar counts CLIPS, not packs. Registration is one HTTP round trip per
+    # clip and a 13-archetype pool is ~208 of them, so a per-pack bar sits
+    # still for a minute at a time -- which reads as hung, and was reported as
+    # exactly that. Counting what is actually on disk rather than the expected
+    # set, because an incomplete source pack would otherwise overstate the total.
+    total = sum(len([e for e in expected_clips(c) if (f / f"{e}.wav").is_file()])
+                for c, f in folders) or len(folders)
+    seen = 0
+
+    def pool_progress(event):
+        """Translate a pack's per-clip event into pool-level progress."""
+        nonlocal seen
+        if progress_callback is None:
+            return
+        if event.get("clip") is not None:
+            seen += 1
+            progress_callback({**event, "current": seen, "total": total})
+        else:
+            progress_callback(event)
+
+    if progress_callback:
+        progress_callback({"message": f"Importing {len(folders)} pack(s) "
+                                      f"({total} clip(s)) from {src_book}...",
+                           "current": 0, "total": total})
     for category in present:
         base = src_root / src_book / category
         for folder in sorted(p for p in base.iterdir() if p.is_dir()):
@@ -401,11 +433,20 @@ def import_pool(src_root: Path, src_book: str, dst_book: str, *, categories=None
             try:
                 result = import_pack(src_root, src_book, category, folder.name,
                                      dst_book, category, folder.name,
-                                     progress_callback=progress_callback)
+                                     progress_callback=pool_progress)
                 done.append({"category": category, "name": folder.name,
                              "clips": len(result["imported"])})
+                if progress_callback:
+                    progress_callback({
+                        "message": f"{folder.name}: {len(result['imported'])} clip(s) imported.",
+                        "current": seen, "total": total,
+                        # So the panel can fill in as packs land, instead of
+                        # staying empty until the whole pool is finished.
+                        "imported_pack": {"category": category, "name": folder.name},
+                    })
             except Exception as e:
                 failed.append({"category": category, "name": folder.name, "error": repr(e)})
                 if progress_callback:
-                    progress_callback({"message": f"{folder.name}: failed ({e!r})"})
+                    progress_callback({"message": f"{folder.name}: failed ({e!r})",
+                                       "current": seen, "total": total})
     return {"imported": done, "failed": failed, "cancelled": False}
