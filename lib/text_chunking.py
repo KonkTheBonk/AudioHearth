@@ -173,6 +173,14 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
         current_chapter = None
 
     for sentence, speaker, emotion, opens_paragraph, opens_chapter in units:
+        # Both flags are CONSUMED by the first chunk that takes them, not
+        # re-read for every piece. A sentence long enough to split spans
+        # several chunks, and re-applying the same flag to each one stamped
+        # the marker repeatedly: a chapter-opening line that split produced
+        # two "Chapter I" markers in the m4b, the first an 11-second sliver
+        # ending where the real one began. Same shape for the paragraph flag,
+        # where the cost is a 650 ms pause inserted twice mid-sentence.
+        pending_chapter, pending_break = opens_chapter, opens_paragraph
         for piece in _split_long_sentence(sentence, max_chars):
             boundary_changed = speaker != current_speaker or emotion != current_emotion
             if boundary_changed:
@@ -180,8 +188,9 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
                 current_text = piece
                 current_speaker = speaker
                 current_emotion = emotion
-                current_break = opens_paragraph
-                current_chapter = current_chapter or opens_chapter
+                current_break, pending_break = pending_break, False
+                if current_chapter is None:
+                    current_chapter, pending_chapter = pending_chapter, None
             else:
                 candidate = f"{current_text} {piece}".strip()
                 if len(candidate) > max_chars:
@@ -189,11 +198,13 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
                     current_text = piece
                     current_speaker = speaker
                     current_emotion = emotion
-                    current_break = opens_paragraph
-                    current_chapter = current_chapter or opens_chapter
+                    current_break, pending_break = pending_break, False
+                    if current_chapter is None:
+                        current_chapter, pending_chapter = pending_chapter, None
                 else:
                     current_text = candidate
-                    current_chapter = current_chapter or opens_chapter
+                    if current_chapter is None:
+                        current_chapter, pending_chapter = pending_chapter, None
             if len(current_text) >= target_chars:
                 flush()
     flush()

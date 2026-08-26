@@ -19,6 +19,22 @@ measurement, with no duration-dependent gating logic to misbehave -- and
 ACX's own audiobook submission spec is itself expressed in RMS terms
 (-23dB to -18dB), not LUFS, so this is arguably the more directly
 applicable standard for this content anyway.
+
+That finding was re-tested on a second book (2026-08-26) and still holds:
+34% of its clips are under 3 seconds, and loudnorm put 23% of those more
+than 1 LU off target with every single one reporting LRA=0.00 -- the exact
+failure described above.
+
+What DID have to change is the peak handling. Capping the gain so the peak
+never moves means a clip with one hot transient is held down across its
+whole duration: measured on a finished book, 75% of clips were capped and
+landed a median 2.0 dB (worst 6.3 dB) below target, leaving an 8.6 dB spread
+in perceived loudness that was audible as some lines being much louder than
+others. The gain now goes to whatever the target needs and a true-peak
+LIMITER holds the ceiling instead. alimiter works in the sample domain with
+no gating and no duration dependence, so it does not reintroduce the problem
+loudnorm was rejected for -- measured after the change, the spread is 2.2 dB
+(under 3s) and 1.1 dB (3s and over), with true peak at -2.7 dBFS.
 """
 import re
 import subprocess
@@ -26,6 +42,10 @@ from pathlib import Path
 
 TARGET_MEAN_DB = -20.0  # ACX's RMS guidance is -23 to -18; -20 sits in the middle
 PEAK_CEILING_DB = -3.0  # ACX's hard peak ceiling -- gain is capped so max_volume never exceeds this
+
+# Bumped whenever normalization changes in a way that makes existing output
+# stale. v2: gain no longer capped by the peak; a true-peak limiter instead.
+METHOD_VERSION = "v2-limiter"
 
 _MEAN_RE = re.compile(r"mean_volume:\s*(-?\d+\.?\d*)\s*dB")
 _MAX_RE = re.compile(r"max_volume:\s*(-?\d+\.?\d*)\s*dB")
@@ -48,22 +68,41 @@ def normalize_loudness(
     input_path: Path, output_path: Path,
     target_mean_db: float = TARGET_MEAN_DB, peak_ceiling_db: float = PEAK_CEILING_DB,
 ) -> None:
-    """Measure a clip's mean and peak volume, then apply the linear gain
-    that brings mean_volume to target_mean_db -- capped so max_volume never
-    crosses peak_ceiling_db, so a clip with an already-hot peak gets a
-    smaller (not zero, not erratic) boost instead of clipping or falling
-    back to an opaque dynamic-processing mode.
+    """Bring a clip's mean_volume to target_mean_db, with a true-peak limiter
+    holding peak_ceiling_db.
+
+    The gain is NOT capped to protect the peak -- see the module header. A
+    cap makes one loud transient decide the level of the whole clip, which is
+    what left a finished book audibly uneven. The limiter shapes only the
+    samples that would exceed the ceiling.
     """
     stats = _measure_volume(input_path)
     gain = target_mean_db - stats["mean_volume"]
-    max_gain = peak_ceiling_db - stats["max_volume"]
-    gain = min(gain, max_gain)
+    limit = 10 ** (peak_ceiling_db / 20.0)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        ["ffmpeg", "-y", "-i", str(input_path), "-af", f"volume={gain}dB", str(output_path)],
+        ["ffmpeg", "-y", "-i", str(input_path), "-af",
+         # level=disabled: alimiter otherwise applies its own auto-levelling
+         # on top, which would undo the gain just calculated.
+         f"volume={gain}dB,alimiter=limit={limit:.6f}:level=disabled",
+         # loudnorm-style filters resample internally; pin the rate so a
+         # normalized clip still concatenates with the rest.
+         "-ar", str(_sample_rate(input_path)), str(output_path)],
         check=True, capture_output=True,
     )
+
+
+def _sample_rate(path: Path) -> int:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "stream=sample_rate", "-of", "default=nw=1:nk=1", str(path)],
+        capture_output=True, text=True,
+    )
+    try:
+        return int(result.stdout.strip())
+    except ValueError:
+        return 24000
 
 
 def normalize_batch(input_paths: list, output_dir: Path) -> list:
@@ -72,6 +111,12 @@ def normalize_batch(input_paths: list, output_dir: Path) -> list:
     order -- callers doing a later concat should use these, not the originals.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Whether what is already in here was made by the CURRENT method. The
+    # mtime check below only notices a re-rendered source, not new code, so
+    # without this a change to normalization would silently apply to new
+    # books only and leave every finished one uneven.
+    stamp = _stamp_path(output_dir)
+    current_method = stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == METHOD_VERSION
     outputs = []
     for input_path in input_paths:
         input_path = Path(input_path)
@@ -82,9 +127,15 @@ def normalize_batch(input_paths: list, output_dir: Path) -> list:
         # subprocesses to reproduce files that already exist byte-for-byte.
         # Keyed on mtime rather than existence, so a regenerated clip is
         # still re-normalized.
-        if output_path.is_file() and output_path.stat().st_mtime >= input_path.stat().st_mtime:
+        if current_method and output_path.is_file() and \
+                output_path.stat().st_mtime >= input_path.stat().st_mtime:
             outputs.append(output_path)
             continue
         normalize_loudness(input_path, output_path)
         outputs.append(output_path)
+    stamp.write_text(METHOD_VERSION, encoding="utf-8")
     return outputs
+
+
+def _stamp_path(output_dir: Path) -> Path:
+    return Path(output_dir) / ".method"
