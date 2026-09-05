@@ -9,6 +9,7 @@ __pycache__/
 .claude/
 .continue/
 CLAUDE.md
+AGENTS.md
 
 # Working material kept deliberately out of version control: model-discovery
 # notes, one-off experiments, audits, scratch files. Moved here rather than
