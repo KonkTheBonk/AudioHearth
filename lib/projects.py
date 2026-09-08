@@ -45,16 +45,27 @@ MANIFEST_SUFFIX = ".absp"
 # constant left in this module; see issue #11.
 DEFAULT_PROJECTS_ROOT = Path("/mnt/SteamSSD")
 
-BOOK_DIR = "book"
 VOICES_DIR = "voices"
 AUDIO_DIR = "audio"
 
-# No notes/ subfolder, deliberately. Phase A notes, Characters/, script/ and
-# narration/ sit at the project ROOT, because that is what lets
-# vault.default_vault() return the projects root and leaves every existing
-# `vault_path / book_name / ...` call site landing inside the project
-# unchanged. An empty notes/ here would just look like somewhere they belong.
-SUBDIRS = (BOOK_DIR, VOICES_DIR, AUDIO_DIR)
+# Only the two bind-mount points are created up front. Everything else lives
+# in a folder named after the BOOK, which is not known until one is ingested:
+#
+#   <projects root>/<project>/          <- the name typed at New Project
+#       <project>.absp
+#       <book>/                         <- derived from the book itself
+#           <book>.txt, .chapters.json, _uploads/
+#           Chapter .../, Characters/, script/, narration/, export/
+#       voices/   -> mounted at /voices
+#       audio/    -> mounted at /output
+#
+# The project name and the book name are deliberately independent. Tying them
+# together is what tore a project in half: `vault_path() / book_name` has to
+# resolve inside the project, so when vault_path() was the projects ROOT the
+# two names were forced to match, and ingesting a book whose file was named
+# differently sent its notes to a sibling directory. vault_path() is the
+# PROJECT now, so the book names its own subfolder and nothing has to agree.
+SUBDIRS = (VOICES_DIR, AUDIO_DIR)
 
 
 def _now() -> str:
@@ -73,10 +84,10 @@ def defaults() -> dict:
         "name": "",
         "created": "",
         "updated": "",
-        # `title` is the book's own name, which need not match the folder --
-        # the folder is the project's identity and what book_name must equal,
-        # so a book ingested into a differently-named project keeps its title
-        # here rather than overwriting that. See web/config.set_book.
+        # `title` is the book's own name. It names the book's folder inside
+        # the project and need not match the project's own name -- recorded
+        # here so a project can say which book it holds without a directory
+        # listing. See web/config.set_book.
         "source": {"filename": "", "sha256": "", "imported": "", "title": ""},
         "cast_tiering": {"min_chars": 3000, "min_chapters": 2},
         # What the narration chunker's floor was. Env still wins, so a
@@ -183,8 +194,16 @@ def save(project_dir, values: dict) -> dict:
 
 # -- layout ------------------------------------------------------------------
 
-def book_dir(project_dir) -> Path:
-    return Path(project_dir) / BOOK_DIR
+def book_dir(project_dir, book_name: str) -> Path:
+    """Everything about one book: its text, upload, notes, cast, script,
+    narration and export.
+
+    Takes the book name rather than reading it from config, so a caller
+    asking about a book that is not the loaded one -- the resumability
+    inventory does exactly that -- gets the right folder instead of the
+    active book's.
+    """
+    return Path(project_dir) / book_name
 
 
 def voices_dir(project_dir) -> Path:
@@ -249,51 +268,74 @@ def discover(root) -> list:
     return sorted(found, key=lambda p: p["updated"] or "", reverse=True)
 
 
-def split_notes_dir(project_dir, book_name: str, vault_root=None) -> Path | None:
-    """Where this project's notes are landing if they are NOT landing inside
-    it, or None when the layout is intact.
+# Artifacts that identify a book's notes tree. A project made before the book
+# named its own folder has these directly at the project root.
+_NOTE_MARKERS = ("characters.json", ".clusters.json", "script", "narration", "Characters")
 
-    `vault_path() / book_name` has to BE the project folder. When it is not,
-    both halves are written exactly where each was told to go and neither
-    reports anything -- the book text, voices and audio go into the project
-    while the chapters, cast and scripts go to a sibling directory named
-    after the book. See web/config.set_book for how that arises.
+
+def notes_at_project_root(project_dir) -> bool:
+    """Whether this project predates the book-named subfolder.
+
+    Projects created by the original migration put notes, cast and scripts
+    directly at the project root, because vault_path() was the projects ROOT
+    then and `vault_path / book_name` had to resolve to the project itself.
+    It resolves to `<project>/<book>/` now, so those projects need their
+    notes moved down one level before anything can find them.
     """
-    if project_dir is None or not book_name:
-        return None
-    root = Path(vault_root) if vault_root else Path(project_dir).parent
-    landing = root / book_name
-    if landing.resolve() == Path(project_dir).resolve():
-        return None
-    return landing
-
-
-def absorb_split_notes(project_dir, book_name: str, vault_root=None) -> dict:
-    """Move a split-off notes directory back into the project.
-
-    Same-device rename per entry, so this is fast and does not duplicate
-    gigabytes. Refuses to merge over anything that already exists rather than
-    guessing which copy is current -- two versions of a script is exactly the
-    situation where picking wrong is silent.
-    """
-    landing = split_notes_dir(project_dir, book_name, vault_root)
-    if landing is None or not landing.is_dir():
-        return {"moved": [], "from": str(landing) if landing else None}
     project_dir = Path(project_dir)
+    return any((project_dir / marker).exists() for marker in _NOTE_MARKERS)
+
+
+def relocate_notes(project_dir, book_name: str, progress_callback=None) -> dict:
+    """Move a pre-existing project's notes into `<project>/<book name>/`.
+
+    Everything at the project root that is not the manifest or one of the two
+    bind-mount points belongs to the book. Same-device renames, so this is
+    fast and duplicates nothing.
+
+    Refuses rather than merges if the destination already holds an entry of
+    the same name: two copies of a stage's output, and nothing here can tell
+    which is current.
+    """
+    project_dir = Path(project_dir)
+    if not book_name:
+        raise ValueError("Which book these notes belong to has to be known to move them.")
+    keep = {VOICES_DIR, AUDIO_DIR, book_name}
+    dst = book_dir(project_dir, book_name)
     moved, clashes = [], []
-    for entry in sorted(landing.iterdir()):
-        target = project_dir / entry.name
+    entries = [e for e in sorted(project_dir.iterdir())
+               if e.name not in keep and e.suffix != MANIFEST_SUFFIX]
+    if not entries:
+        return {"moved": [], "into": str(dst)}
+    dst.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        target = dst / entry.name
         if target.exists():
             clashes.append(entry.name)
             continue
         shutil.move(str(entry), str(target))
         moved.append(entry.name)
+        if progress_callback:
+            progress_callback({"message": f"moved {entry.name}"})
     if clashes:
         raise FileExistsError(
-            f"{', '.join(clashes)} already exist in {project_dir} -- two copies of the same "
-            f"stage's output, and nothing here can tell which is current. Resolve by hand.")
-    landing.rmdir()
-    return {"moved": moved, "from": str(landing)}
+            f"{', '.join(clashes)} already exist in {dst} -- two copies of the same stage's "
+            f"output, and nothing here can tell which is current. Resolve by hand.")
+
+    # The old layout kept the source text in a `book/` subfolder, separate
+    # from the notes because the two used to live on different filesystems.
+    # They are one folder now, so flatten it rather than leaving the text one
+    # level deeper than everything that reads it.
+    nested = dst / "book"
+    if nested.is_dir():
+        for entry in sorted(nested.iterdir()):
+            target = dst / entry.name
+            if target.exists():
+                raise FileExistsError(f"{target} already exists; cannot flatten {nested}.")
+            shutil.move(str(entry), str(target))
+            moved.append(f"book/{entry.name}")
+        nested.rmdir()
+    return {"moved": moved, "into": str(dst)}
 
 
 # -- stage settings ----------------------------------------------------------
@@ -378,24 +420,26 @@ def projects_root() -> Path:
     return DEFAULT_PROJECTS_ROOT
 
 
-def set_active(project_dir) -> dict:
+def set_active(project_dir, book_name: str = None) -> dict:
     """Make `project_dir` the loaded project, machine-wide.
 
     Writes `web/config.json` directly rather than going through web/config,
     so nothing under lib/ depends on the web app -- the CLI scripts and the
     migration have to be able to do this with only lib/ on the path.
 
-    `book_name` is set from the FOLDER, which the layout requires to agree:
-    `vault.default_vault() / book_name` IS the project folder, so a mismatch
-    silently writes notes beside the project instead of into it.
+    Leaves `book_name` alone unless one is given. The book names its own
+    folder INSIDE the project, so the two are independent -- forcing them to
+    match is what used to split a project across two directories. A caller
+    that genuinely knows which book it just put there (the migration does)
+    passes it; merely switching projects does not.
     """
     data = _config()
     if project_dir is None:
         data["current_project"] = None
     else:
-        resolved = Path(project_dir).expanduser().resolve()
-        data["current_project"] = str(resolved)
-        data["book_name"] = resolved.name
+        data["current_project"] = str(Path(project_dir).expanduser().resolve())
+    if book_name:
+        data["book_name"] = book_name
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     fileio.atomic_write_text(CONFIG_PATH, json.dumps(data, indent=2, ensure_ascii=False))
     return data

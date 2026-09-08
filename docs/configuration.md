@@ -8,16 +8,20 @@ A project is **one self-contained folder**. Everything about a book lives inside
 <projects root>/
   <project>/
     <project>.absp        settings, used seeds, source metadata (JSON)
-    book/                 source text, chapter/volume maps, the original epub or pdf
-    Chapter …/            Phase A notes
-    Characters/           consolidated cast pages
-    script/               chunked scripts and accepted rewrite patches
-    narration/            manifests and assembled chapter audio
+    <book>/               everything about one book, named after the book itself
+        <book>.txt        source text, chapter/volume maps, the original epub or pdf
+        Chapter …/        Phase A notes
+        Characters/       consolidated cast pages
+        script/           chunked scripts and accepted rewrite patches
+        narration/        manifests and assembled chapter audio
+        export/           the finished .m4b
     voices/               reference clips     — bind-mounted into the TTS containers at /voices
     audio/                rendered chunks     — bind-mounted into the TTS containers at /output
 ```
 
 Managed from **Step 1 → Project**: *New project*, *Load project*, *Archive*, *Restore*. There is no save button — every stage writes through to disk as it goes.
+
+**The name you give at New Project names the folder on disk, and nothing else.** Everything inside is named after the book you import, so the two need not match — a project called `SpaceCrusade` holding *The High Crusade* is fine, and a second book added later becomes a sibling folder rather than a collision.
 
 ### What the manifest records
 
@@ -85,7 +89,7 @@ The two editable fields are the **pre-project** setting, and they appear only wh
 - the migration reads the stored **output directory** to find the book text in `web/data/`.
 
 - **Vault** — where character notes, scripts and audio are written. Resolved as `$AUDIOBOOK_VAULT` → the loaded project's parent → the vault saved in the UI → `~/AudioBookVault` (`lib/vault.py`).
-- **Output directory** — converted book text, chapter maps and uploads. `<project>/book/` when a project is loaded, otherwise `web/data/`.
+- **Output directory** — the project folder when one is loaded, otherwise `web/data/`. A book's own text, chapter maps and upload live one level in, under `<project>/<book>/`.
 
 Both are validated against an allowlist of roots before being saved, as are the project endpoints' paths. The default allows the repo, the configured projects root, and the parent of whichever location is currently in force — the loaded project's, or the pre-project pair when there is none. It deliberately does **not** keep the pre-project paths once a project is loaded: they are inert then, and leaving them in would keep whatever location the install used to point at permanently writable with nothing reading it. `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) replaces the whole list.
 

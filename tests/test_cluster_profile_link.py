@@ -196,6 +196,50 @@ def test_the_link_is_recorded_so_the_next_lookup_is_exact():
     assert saved["clusters"][0].get("profile_name") == "Madame Xiao", saved["clusters"]
 
 
+def test_a_checkpoint_survives_the_book_moving():
+    """The Phase B1 checkpoint used to hash each note's ABSOLUTE path, so any
+    move invalidated it -- relocating a project, restoring an archive to a
+    different directory, changing the projects root. Found live: moving one
+    book's notes one level down discarded 61 consolidated characters, all of
+    them still perfectly valid.
+
+    The hash covers a note's identity WITHIN its book instead, so the same
+    notes hash the same wherever the book sits."""
+    import shutil
+    import tempfile
+    from pathlib import Path as _P
+
+    def notes_under(root):
+        """Two notes, described exactly as read_character_notes describes them."""
+        return [{"note_path": _P(root) / "Chapter 1" / "Jax.md", "character": "Jax",
+                 "chapter": "1", "aliases": ["Jack"], "age": 30, "sex": "male",
+                 "voice_description": "gravelly", "evolving_traits": "wry"},
+                {"note_path": _P(root) / "Chapter 2" / "Xiao.md", "character": "Xiao",
+                 "chapter": "2", "aliases": [], "age": 50, "sex": "female",
+                 "voice_description": "clipped", "evolving_traits": "stern"}]
+
+    here = _P(tempfile.mkdtemp()) / "Project" / "A Book"
+    moved = _P(tempfile.mkdtemp()) / "Somewhere Else" / "A Book"
+    assert cm._hash_notes(notes_under(here)) == \
+        cm._hash_notes(notes_under(moved)), \
+        "the same notes hashed differently just because the book moved"
+
+    # ...and it is still a CONTENT hash: an edited note must invalidate it.
+    edited = notes_under(here)
+    edited[0]["voice_description"] = "smooth"
+    assert cm._hash_notes(edited) != \
+        cm._hash_notes(notes_under(here))
+    # ...as must a note arriving or leaving.
+    assert cm._hash_notes(notes_under(here)[:1]) != \
+        cm._hash_notes(notes_under(here))
+
+
+def test_a_note_identity_is_its_place_in_the_book():
+    from pathlib import Path as _P
+    note = {"note_path": _P("/anywhere/at/all/Project/A Book/Chapter Book 1 3/Jack Sanguis.md")}
+    assert cm._note_identity(note) == "Chapter Book 1 3/Jack Sanguis.md"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

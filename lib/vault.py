@@ -9,12 +9,18 @@ Resolution order:
 
   1. $AUDIOBOOK_VAULT -- an explicit override, and the right answer for a
      deployment or a second machine.
-  2. The loaded project's PARENT, when one is loaded. Under the per-project
-     layout a project folder IS what used to be `<vault>/<book name>/`, so
-     returning the projects root here makes every existing `vault_path /
-     book_name / ...` call site land inside the project with no change --
-     notes, Characters/, characters.json, script/ and narration/ all keep
-     their paths relative to the book. See lib/projects.py.
+  2. The loaded PROJECT, when one is loaded. Every notes path in the codebase
+     is the same join -- `vault_path / book_name / ...`, in about twenty
+     places -- so what this returns decides where a book's notes land, and
+     returning the project makes them land in `<project>/<book>/`.
+
+     It used to return the project's PARENT, which forced `book_name` to
+     equal the project folder's name for the join to resolve inside the
+     project at all. Ingesting a book whose file was named differently then
+     sent its notes to a sibling directory while its text, voices and audio
+     went into the project -- both halves written exactly where each was
+     told, neither reporting anything. Returning the project itself is what
+     lets the two names be independent. See lib/projects.py.
   3. web/config.json's `vault_path` -- the web UI already writes the real
      path there whenever it is edited (Step 1 -> Paths). Reading it here is
      what makes this refactor a no-op for an existing install: the configured
@@ -46,7 +52,7 @@ def default_vault() -> Path:
         return Path(override).expanduser()
     active = projects.active_project()
     if active is not None:
-        return active.parent
+        return active
     if CONFIG_PATH.is_file():
         try:
             configured = json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("vault_path")

@@ -48,28 +48,17 @@ def save(config: dict) -> None:
 def set_book(book_name: str) -> dict:
     """Called once /api/ingest has extracted a book -- makes it "the" active book.
 
-    With a project loaded, the FOLDER wins and the ingested title becomes
-    metadata instead. The layout requires the two to agree: `vault_path()` is
-    the projects root, so `vault_path() / book_name` has to BE the project
-    folder or the notes, cast and scripts are written to a sibling directory
-    while the book text, voices and audio go into the project.
-
-    Found live. A project created as "SpaceCrusade", then given a book whose
-    file was "The_High_Crusade", ingested cleanly and split itself in half --
-    chapters and scripts under /mnt/SteamSSD/The_High_Crusade/, everything
-    else under /mnt/SteamSSD/SpaceCrusade/. Nothing reported it, because both
-    halves were being written exactly where each was told to go.
+    The book names its own folder inside the project, so this no longer has
+    to agree with anything. It used to be forced to the project folder's
+    name, because vault_path() was the projects ROOT and the join
+    `vault_path / book_name` had to land inside the project; that constraint
+    is gone now vault_path() returns the project itself.
     """
     config = load()
+    config["book_name"] = book_name
     project = projects.active_project()
-    if project is not None:
-        if book_name and book_name != project.name:
-            # Keep the title -- it is what the user will recognise, and export
-            # metadata should use it rather than the folder name.
-            projects.save(project, {"source": {"title": book_name}})
-        config["book_name"] = project.name
-    else:
-        config["book_name"] = book_name
+    if project is not None and book_name:
+        projects.save(project, {"source": {"title": book_name}})
     save(config)
     return config
 
@@ -97,15 +86,15 @@ def vault_path() -> Path:
 
 
 def output_dir() -> Path:
-    """Where the source text and the original upload live.
+    """The project folder, or `web/data/` on an install with no project.
 
-    `<project>/book/` under the per-project layout, `web/data/` before the
-    migration. Every reader goes through here -- _book_text_path, the
-    chapters/volumes sidecars, export metadata, covers and _uploads -- so
-    this one redirect moves all of them together.
+    Book-specific files do NOT live directly here -- they live in a folder
+    named after the book, which server.py's `_book_dir(name)` resolves. This
+    is only for the handful of things that belong to the install rather than
+    to a book, such as the voice-clip upload staging area.
     """
     active = projects.active_project()
-    path = projects.book_dir(active) if active is not None else Path(load()["output_dir"])
+    path = active if active is not None else Path(load()["output_dir"])
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -117,7 +106,9 @@ def project_dir() -> Path | None:
 def set_project(project_dir) -> dict:
     """Make `project_dir` the loaded project.
 
-    Delegates to lib/projects so there is exactly one implementation: the
+    Does NOT touch `book_name`: a project holds a book whose name it need not
+    share, and the loaded book is whatever was last ingested into it.
+    Delegates to lib/projects so there is exactly one implementation -- the
     migration has to do this too, with only lib/ on the path.
     """
     projects.set_active(project_dir)

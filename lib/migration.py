@@ -183,17 +183,19 @@ def migrate(book_name: str, projects_root=None, vault_path=None, data_dir=None,
     project_dir = projects.create(root, book_name)
     _report(progress_callback, f"created {project_dir}", step="create")
 
-    # 1. notes -- straight into the project root, NOT a notes/ subfolder, so
-    # every `vault_path / book_name / ...` call site keeps working once
-    # vault.default_vault() returns the projects root. See lib/vault.py.
+    # 1 + 2. Notes and source text land in the SAME folder -- the book's own,
+    # `<project>/<book name>/`, which is what `vault_path / book_name`
+    # resolves to now that vault.default_vault() returns the project. They
+    # were two separate trees only because they used to live on two different
+    # filesystems. See lib/projects.py.
+    book_dst = projects.book_dir(project_dir, book_name)
+    book_dst.mkdir(parents=True, exist_ok=True)
+
     _report(progress_callback, f"moving notes from {src['notes']}...", step="notes")
-    _move_into(src["notes"], project_dir, progress_callback)
+    _move_into(src["notes"], book_dst, progress_callback)
     src["notes"].rmdir()
 
-    # 2. source text, sidecars and the original upload
     _report(progress_callback, "moving the book text and upload...", step="book")
-    book_dst = projects.book_dir(project_dir)
-    book_dst.mkdir(parents=True, exist_ok=True)
     for path in sorted(src["book"].glob(_BOOK_FILE_GLOB.format(name=book_name))):
         shutil.move(str(path), str(book_dst / path.name))
     upload_src = src["book"] / "_uploads"
@@ -238,7 +240,7 @@ def migrate(book_name: str, projects_root=None, vault_path=None, data_dir=None,
     # container creation, so a running container still holds the old one.
     projects.save(project_dir, {"name": book_name,
                                 "source": {"filename": f"{book_name}.txt", "imported": _stamp()}})
-    projects.set_active(project_dir)
+    projects.set_active(project_dir, book_name=book_name)
     _report(progress_callback, f"loaded project {book_name}", step="load")
 
     bound = None

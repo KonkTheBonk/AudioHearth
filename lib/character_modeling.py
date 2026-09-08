@@ -692,6 +692,90 @@ def _find_cluster_note(characters_dir: Path, cluster: dict, canonical_name: str,
     return None
 
 
+def _notes_by_links(characters_dir: Path) -> dict:
+    """{frozenset of "Chapter <label>/<character>": page path}.
+
+    A consolidated page ends with an "Appears in" list of wikilinks to the
+    notes it was built from, which identifies it by CONTENT and survives both
+    a rename and any change to how hashes are computed -- unlike
+    member_notes_hash, which is exactly what cannot be trusted while those
+    hashes are being rewritten.
+    """
+    index = {}
+    for path in sorted(characters_dir.glob("*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        links = frozenset(re.findall(r"^- \[\[(.+?)\]\]\s*$", text, flags=re.M))
+        if links:
+            index.setdefault(links, path)
+    return index
+
+
+def restamp_note_hashes(vault_path: Path, book_name: str) -> dict:
+    """Recompute the Phase B checkpoints after a book's files MOVED.
+
+    Only ever correct immediately after a pure relocation, where note content
+    is provably unchanged and only paths differ -- callers must establish
+    that, because this cannot: rewriting a hash marks work valid, and doing
+    it over genuinely changed notes would mark stale clustering as current.
+
+    Needed because `note_path` used to be hashed absolutely, so every
+    checkpoint written before `_note_identity` existed is keyed to wherever
+    the book sat at the time. Without this a relocation, or a restore to a
+    different directory, silently discards the whole of Phase B.
+    """
+    notes = read_character_notes(vault_path, book_name)
+    checkpoint = _clusters_checkpoint_path(vault_path, book_name)
+    if not notes or not checkpoint.is_file():
+        return {"clusters": False, "pages": [], "unmatched": []}
+    data = json.loads(checkpoint.read_text(encoding="utf-8"))
+    clusters = data.get("clusters") or []
+
+    # Refuse if the note set no longer covers the membership indices -- that
+    # means notes were added or removed, not moved, and the checkpoint is
+    # genuinely stale rather than merely relocated.
+    used = [i for c in clusters for i in c.get("members", [])]
+    if used and max(used) >= len(notes):
+        raise ValueError(
+            f"the checkpoint references note {max(used)} but only {len(notes)} are on disk -- "
+            f"the note set changed, so this is not a relocation and Phase B is genuinely stale.")
+
+    data["notes_hash"] = _hash_notes(notes)
+    fileio.atomic_write_text(checkpoint, json.dumps(data, indent=2, ensure_ascii=False))
+
+    characters_dir = vault_path / book_name / "Characters"
+    by_hash = _notes_by_member_hash(characters_dir)
+    # Hash matching cannot work here -- the pages still carry the OLD hashes
+    # while this computes new ones -- so a page renamed by the model, with no
+    # `profile_name` recorded (checkpoints written before that existed have
+    # none), would be missed and its whole consolidation redone. The links
+    # identify it regardless.
+    by_links = _notes_by_links(characters_dir)
+    restamped, unmatched = [], []
+    for cluster in clusters:
+        member_notes = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
+        if not member_notes:
+            continue
+        canonical = cluster.get("canonical_name") or cluster.get("name")
+        wanted_links = frozenset(
+            f"Chapter {n.get('chapter')}/{n.get('character')}" for n in member_notes)
+        path = by_links.get(wanted_links) or _find_cluster_note(
+            characters_dir, cluster, canonical, member_notes, by_hash=by_hash)
+        if path is None or not path.is_file():
+            unmatched.append(canonical)
+            continue
+        wanted = json.dumps(_hash_notes(member_notes), ensure_ascii=False)
+        text = path.read_text(encoding="utf-8")
+        replaced = re.sub(r"^member_notes_hash: .*$", f"member_notes_hash: {wanted}",
+                          text, count=1, flags=re.M)
+        if replaced != text:
+            fileio.atomic_write_text(path, replaced)
+            restamped.append(path.name)
+    return {"clusters": True, "pages": restamped, "unmatched": unmatched}
+
+
 def phase_b_status(vault_path: Path, book_name: str) -> dict:
     """Resumability status (read-only) for Phase B -- B1 checkpoint validity
     plus per-character B2 status. Returns
@@ -1015,6 +1099,20 @@ def run_phase_a(
     return results
 
 
+def _note_identity(note: dict) -> str:
+    """A note's identity WITHIN its book -- "Chapter Book 1 3/Jack Sanguis.md".
+
+    Deliberately not the absolute path, which is what this used to hash. The
+    checkpoint describes note content, so anything that moves the book
+    without touching a note invalidated it: relocating a project, restoring
+    an archive to a different directory, moving the projects root. All of
+    those would silently discard hours of clustering that is still perfectly
+    valid.
+    """
+    path = Path(note.get("note_path") or "")
+    return f"{path.parent.name}/{path.name}"
+
+
 def _hash_notes(notes: list) -> str:
     """Stable content hash over a set of Phase A notes -- used both for the
     Phase B1 clustering checkpoint (all notes) and each character's
@@ -1024,7 +1122,7 @@ def _hash_notes(notes: list) -> str:
     was first computed), not just "did a marker get written."
     """
     payload = sorted(
-        (str(n.get("note_path")), n.get("character"), n.get("chapter"), tuple(n.get("aliases") or []),
+        (_note_identity(n), n.get("character"), n.get("chapter"), tuple(n.get("aliases") or []),
          n.get("age"), n.get("sex"), n.get("voice_description"), n.get("evolving_traits"))
         for n in notes
     )

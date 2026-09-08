@@ -290,16 +290,31 @@ TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 # -- helpers -----------------------------------------------------------
 
 
+def _book_dir(name: str) -> Path:
+    """Everything about one book: its text, upload, notes, cast, script,
+    narration and export.
+
+    Takes the name rather than reading the loaded book from config, because
+    several endpoints ask about a book that is NOT the loaded one -- the
+    resumability inventory takes `?name=`, and append/replace work on a
+    volume of a named book.
+    """
+    active = projects.active_project()
+    path = projects.book_dir(active, name) if active is not None else config.output_dir()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _book_text_path(name: str) -> Path:
-    return config.output_dir() / f"{name}.txt"
+    return _book_dir(name) / f"{name}.txt"
 
 
 def _book_chapters_path(name: str) -> Path:
-    return config.output_dir() / f"{name}.chapters.json"
+    return _book_dir(name) / f"{name}.chapters.json"
 
 
 def _book_volumes_path(name: str) -> Path:
-    return config.output_dir() / f"{name}.volumes.json"
+    return _book_dir(name) / f"{name}.volumes.json"
 
 
 def _read_chapters(name: str) -> list:
@@ -539,21 +554,14 @@ def list_projects(root: str | None = None):
     except ValueError as e:
         raise HTTPException(400, str(e))
     active = projects.active_project()
-    split = None
-    if active is not None:
-        try:
-            landing = projects.split_notes_dir(active, config.load().get("book_name"))
-        except (OSError, ValueError):
-            landing = None
-        if landing is not None and landing.is_dir():
-            split = str(landing)
     return {"root": chosen, "projects": projects.discover(chosen),
             "current": str(active) if active else None,
             "mounts": tts_mounts.current_targets(),
-            # Not an error, because both halves are valid data written exactly
-            # where each was told to go -- but it has to be said, since the
-            # project is not self-contained until it is repaired.
-            "split_notes": split}
+            # A project made before the book named its own folder keeps its
+            # notes at the project root, where nothing looks for them now.
+            # Not an error -- the data is intact and one move fixes it -- but
+            # every stage reads as "not started" until it happens.
+            "legacy_notes": bool(active is not None and projects.notes_at_project_root(active))}
 
 
 @app.post("/api/projects")
@@ -658,32 +666,38 @@ def project_migrate(root: str | None = None):
     return {"job_id": job_id}
 
 
-@app.post("/api/projects/absorb-split-notes")
-def absorb_split_notes_endpoint():
-    """Move a split-off notes directory back into the loaded project.
+@app.post("/api/projects/relocate-notes")
+def relocate_notes_endpoint(book_name: str | None = None):
+    """Move a pre-existing project's notes into the book's own subfolder.
 
-    Refused while any job is running: the split half is exactly what a
-    chunking or extraction run is writing into, and moving it mid-run leaves
-    the job writing to a directory that no longer exists.
+    Projects created before the book named its own folder keep notes, cast
+    and scripts at the project root. Nothing looks there now, so every stage
+    reads as "not started" until this runs.
+
+    Refused while any job is running: those directories are exactly what a
+    chunking or extraction run writes into, and moving them mid-run leaves
+    the job writing somewhere that no longer exists.
     """
     active_jobs = jobs.list_active()
     if active_jobs:
         kinds = ", ".join(sorted({j.get("kind") or "job" for j in active_jobs}))
-        raise HTTPException(409, f"Something is still running ({kinds}) and is writing into that "
-                                 f"directory. Wait for it to finish.")
+        raise HTTPException(409, f"Something is still running ({kinds}) and is writing into those "
+                                 f"directories. Wait for it to finish.")
     project = projects.active_project()
     if project is None:
         raise HTTPException(400, "No project loaded.")
-    name = config.load().get("book_name")
+    # Falls back to the project's own name, which is what the original
+    # migration forced the two to share.
+    name = book_name or config.load().get("book_name") or project.name
     try:
-        result = projects.absorb_split_notes(project, name)
+        result = projects.relocate_notes(project, name)
     except FileExistsError as e:
         raise HTTPException(409, str(e))
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
     if not result["moved"]:
-        raise HTTPException(400, "Nothing to move -- this project's notes are already inside it.")
-    # The folder name is the project's identity; re-point book_name at it so
-    # the next stage writes to the right place.
-    config.set_book(project.name)
+        raise HTTPException(400, "Nothing to move -- this project's notes are already in place.")
+    config.set_book(name)
     return result
 
 
@@ -1045,7 +1059,7 @@ def _volume_source_file(name: str, entry: dict) -> Path | None:
     fall back to the upload named after the book, which is what ingest()
     saves it as.
     """
-    upload_dir = config.output_dir() / "_uploads"
+    upload_dir = _book_dir(name) / "_uploads"
     recorded = entry.get("source_file")
     if recorded:
         candidate = upload_dir / Path(recorded).name
@@ -1070,7 +1084,7 @@ def _ensure_cover(name: str, entry: dict, values: dict) -> str | None:
                                  _export_dir(name) / f"cover-v{number}")
     if found is None:
         return None
-    export.write_metadata(config.output_dir(), name, number, {"cover": str(found)})
+    export.write_metadata(_book_dir(name), name, number, {"cover": str(found)})
     return str(found)
 
 
@@ -1079,7 +1093,7 @@ def export_cover_image(volume: int, name: str = None):
     """Serve a volume's cover for the panel's thumbnail. Path-guarded like
     every other file-serving route: the stored value is user-influenced."""
     name = name or config.book_name()
-    stored = export.read_metadata(config.output_dir(), name).get(str(volume), {})
+    stored = export.read_metadata(_book_dir(name), name).get(str(volume), {})
     path = stored.get("cover")
     if not path:
         raise HTTPException(404, "No cover for that volume.")
@@ -1101,7 +1115,7 @@ def export_status(name: str = None):
         return {"book_name": name, "volumes": []}
     text = text_path.read_text(encoding="utf-8")
     chapters = _read_chapters(name)
-    stored = export.read_metadata(config.output_dir(), name)
+    stored = export.read_metadata(_book_dir(name), name)
     out_dir = _export_dir(name)
 
     volumes = []
@@ -1156,7 +1170,7 @@ def update_export_metadata(req: ExportMetadata):
     """
     name = config.book_name()
     values = {k: v for k, v in req.model_dump().items() if k != "volume" and v is not None}
-    stored = export.write_metadata(config.output_dir(), name, req.volume, values)
+    stored = export.write_metadata(_book_dir(name), name, req.volume, values)
     return {"volume": req.volume, "metadata": stored.get(str(req.volume), {})}
 
 
@@ -1171,7 +1185,7 @@ def upload_export_cover(volume: int = Form(...), file: UploadFile = File(...)):
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("wb") as handle:
         shutil.copyfileobj(file.file, handle)
-    export.write_metadata(config.output_dir(), name, volume, {"cover": str(dest)})
+    export.write_metadata(_book_dir(name), name, volume, {"cover": str(dest)})
     return {"volume": volume, "cover": str(dest)}
 
 
@@ -1191,7 +1205,7 @@ def export_volume_endpoint(req: ExportRequest):
     name = config.book_name()
     text = _book_text_path(name).read_text(encoding="utf-8")
     chapters = _read_chapters(name)
-    stored = export.read_metadata(config.output_dir(), name)
+    stored = export.read_metadata(_book_dir(name), name)
     values = stored.get(str(req.volume), {})
     entry = next((v for v in _read_volumes(name) if (v.get("volume") or 1) == req.volume), None)
     if entry is None:
@@ -1218,7 +1232,7 @@ def export_volume_endpoint(req: ExportRequest):
 def download_export(volume: int, name: str = None):
     """Serve a finished .m4b. Path-guarded like every other audio route."""
     name = name or config.book_name()
-    stored = export.read_metadata(config.output_dir(), name)
+    stored = export.read_metadata(_book_dir(name), name)
     entry = next((v for v in _read_volumes(name) if (v.get("volume") or 1) == volume), None)
     if entry is None:
         raise HTTPException(404, "Unknown volume.")
@@ -1233,7 +1247,7 @@ def download_export(volume: int, name: str = None):
 
 
 def _book_hygiene_path(name: str) -> Path:
-    return config.output_dir() / f"{name}.hygiene.json"
+    return _book_dir(name) / f"{name}.hygiene.json"
 
 
 def _read_watermark_lines(name: str) -> list:
@@ -1713,7 +1727,7 @@ def replace_volume(volume: int, file: UploadFile, title: str = Form(None)):
     if jobs.active_for_book(name):
         raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
 
-    upload_dir = config.output_dir() / "_uploads"
+    upload_dir = _book_dir(name) / "_uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     dest = upload_dir / Path(file.filename).name
     with dest.open("wb") as f:
@@ -1809,13 +1823,20 @@ def ingest(file: UploadFile):
     for that case. Archives (.rar/.zip, possibly multiple books) and image
     ingestion aren't handled by this endpoint yet -- single documents only.
     """
-    upload_dir = config.output_dir() / "_uploads"
+    # .name strips any directory component -- an absolute or ../-laden client
+    # filename must not escape upload_dir.
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(400, "The upload has no filename.")
+    # Derived BEFORE the file is saved, because the book names its own folder
+    # and the upload belongs inside it. Deriving it afterwards would mean
+    # writing to one place and moving it to another.
+    name = Path(filename).stem
+    upload_dir = _book_dir(name) / "_uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = upload_dir / Path(file.filename).name  # .name strips any directory component -- an absolute or ../-laden client filename must not escape upload_dir
+    dest = upload_dir / filename
     with dest.open("wb") as f:
         shutil.copyfileobj(file.file, f)
-
-    name = dest.stem
     text, native_chapters, watermark_lines = _convert_upload(dest)
 
     fileio.atomic_write_text(_book_text_path(name), text)
@@ -1941,7 +1962,7 @@ def append_volume(file: UploadFile, title: str = Form(None)):
             "Restore from the .pre-series-backup files or re-detect chapters before trying again.",
         )
 
-    upload_dir = config.output_dir() / "_uploads"
+    upload_dir = _book_dir(name) / "_uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     dest = upload_dir / Path(file.filename).name  # same traversal guard as /api/ingest
     with dest.open("wb") as f:

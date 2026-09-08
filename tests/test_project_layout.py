@@ -354,12 +354,12 @@ def test_the_allowlist_does_not_repeat_a_root():
     assert len(roots) == len(set(roots)), roots
 
 
-def test_a_book_ingested_into_a_differently_named_project_keeps_the_folder():
-    """`vault_path() / book_name` has to BE the project folder. Found live: a
-    project created as "SpaceCrusade" was given a book whose file was
-    "The_High_Crusade", and split itself in half -- chapters and scripts to a
-    sibling directory, book text and voices into the project. Both halves
-    were written exactly where each was told to go, so nothing reported it."""
+def test_a_book_keeps_its_own_name_inside_a_differently_named_project():
+    """The whole point of the layout. A project created as "SpaceCrusade"
+    given a book whose file was "The_High_Crusade" used to split itself in
+    half -- chapters and scripts to a sibling directory, text and voices into
+    the project -- because book_name was forced to equal the folder. The book
+    names its own subfolder now, so the two are free to differ."""
     import config as web_config
     root = _tmp()
     project = projects.create(root / "projects", "SpaceCrusade")
@@ -368,9 +368,12 @@ def test_a_book_ingested_into_a_differently_named_project_keeps_the_folder():
     try:
         web_config.save({"projects_root": str(root / "projects"), "current_project": str(project)})
         web_config.set_book("The_High_Crusade")
-        assert web_config.load()["book_name"] == "SpaceCrusade"
-        # ...and the book's own title is not lost, just moved to metadata.
+        assert web_config.load()["book_name"] == "The_High_Crusade"
         assert projects.load(project)["source"]["title"] == "The_High_Crusade"
+        # ...and its notes land inside the project, not beside it.
+        import vault as vault_mod
+        assert vault_mod.default_vault() == project
+        assert projects.book_dir(project, "The_High_Crusade").parent == project
     finally:
         projects.CONFIG_PATH, web_config.CONFIG_PATH = saved, saved_web
 
@@ -388,40 +391,62 @@ def test_without_a_project_the_ingested_name_still_wins():
         projects.CONFIG_PATH, web_config.CONFIG_PATH = saved, saved_web
 
 
-def test_a_split_notes_directory_is_detected_and_absorbed():
+def test_a_pre_existing_project_is_recognised_and_relocated():
+    """Projects made by the original migration keep notes at the project
+    root, because vault_path() was the projects ROOT then. It is the project
+    now, so `vault_path / book_name` points one level deeper and nothing
+    finds them until they move."""
     root = _tmp()
     project = projects.create(root, "SpaceCrusade")
-    stray = root / "The_High_Crusade"
-    (stray / "script").mkdir(parents=True)
-    (stray / "script" / "Chapter 1.json").write_text("[]", encoding="utf-8")
-    (stray / "characters.json").write_text("[]", encoding="utf-8")
+    (project / "script").mkdir()
+    (project / "script" / "Chapter 1.json").write_text("[]", encoding="utf-8")
+    (project / "characters.json").write_text("[]", encoding="utf-8")
+    (project / "Chapter 1-2").mkdir()
+    # The old layout kept the source text one level down, separately.
+    (project / "book").mkdir()
+    (project / "book" / "The_High_Crusade.txt").write_text("once", encoding="utf-8")
 
-    assert projects.split_notes_dir(project, "SpaceCrusade") is None, "no split when they agree"
-    assert projects.split_notes_dir(project, "The_High_Crusade") == stray
+    assert projects.notes_at_project_root(project)
+    result = projects.relocate_notes(project, "The_High_Crusade")
+    book = projects.book_dir(project, "The_High_Crusade")
 
-    result = projects.absorb_split_notes(project, "The_High_Crusade")
-    assert sorted(result["moved"]) == ["characters.json", "script"]
-    assert (project / "script" / "Chapter 1.json").is_file()
-    assert not stray.exists()
+    assert (book / "script" / "Chapter 1.json").is_file()
+    assert (book / "characters.json").is_file()
+    assert (book / "Chapter 1-2").is_dir()
+    # book/ is flattened, not nested one deeper than everything that reads it.
+    assert (book / "The_High_Crusade.txt").is_file(), sorted(p.name for p in book.iterdir())
+    assert not (book / "book").exists()
+    # The manifest and the two bind-mount points stay put.
+    assert {p.name for p in project.iterdir()} == {
+        "SpaceCrusade.absp", "voices", "audio", "The_High_Crusade"}
+    assert not projects.notes_at_project_root(project)
+    assert "script" in result["moved"]
 
 
-def test_absorbing_refuses_rather_than_merging_over_existing_output():
+def test_relocating_refuses_rather_than_merging_over_existing_output():
     """Two copies of a stage's output, and nothing here can tell which is
     current -- picking wrong is silent."""
     root = _tmp()
     project = projects.create(root, "SpaceCrusade")
     (project / "script").mkdir()
-    (project / "script" / "Chapter 1.json").write_text("keep me", encoding="utf-8")
-    stray = root / "The_High_Crusade"
-    (stray / "script").mkdir(parents=True)
-    (stray / "script" / "Chapter 1.json").write_text("other", encoding="utf-8")
+    (project / "script" / "Chapter 1.json").write_text("new", encoding="utf-8")
+    book = projects.book_dir(project, "A Book")
+    (book / "script").mkdir(parents=True)
+    (book / "script" / "Chapter 1.json").write_text("keep me", encoding="utf-8")
     try:
-        projects.absorb_split_notes(project, "The_High_Crusade")
+        projects.relocate_notes(project, "A Book")
     except FileExistsError as e:
         assert "script" in str(e)
-        assert (project / "script" / "Chapter 1.json").read_text(encoding="utf-8") == "keep me"
+        assert (book / "script" / "Chapter 1.json").read_text(encoding="utf-8") == "keep me"
         return
     raise AssertionError("merging over existing output should refuse")
+
+
+def test_a_project_with_no_book_yet_is_not_mistaken_for_a_legacy_one():
+    """A freshly created project has only the mounts and the manifest."""
+    root = _tmp()
+    project = projects.create(root, "Fresh")
+    assert not projects.notes_at_project_root(project)
 
 
 # -- mounts ------------------------------------------------------------------
@@ -628,15 +653,18 @@ def _migrate(layout, root=None):
          seed_registry.SHIPPED_BAD_PATH) = saved
 
 
-def test_migration_puts_notes_at_the_project_root():
-    """NOT in a notes/ subfolder: vault.default_vault() returns the projects
-    root, so `vault_path / book_name / "script"` has to be the real script
-    directory or every reader silently looks one level too high."""
+def test_migration_puts_notes_in_the_books_own_folder():
+    """vault.default_vault() returns the PROJECT, so
+    `vault_path / book_name / "script"` is `<project>/<book>/script` -- that
+    has to be the real script directory or every reader looks in the wrong
+    place. The book naming its own folder is what lets the project be called
+    something else without tearing in half."""
     layout = _legacy_layout()
     project = Path(_migrate(layout)["project_dir"])
-    assert (project / "characters.json").is_file()
-    assert (project / "script" / "Chapter 1.json").is_file()
-    assert (project / "Characters").is_dir()
+    book = projects.book_dir(project, layout["book"])
+    assert (book / "characters.json").is_file()
+    assert (book / "script" / "Chapter 1.json").is_file()
+    assert (book / "Characters").is_dir()
     assert not (layout["vault"] / layout["book"]).exists(), "the source was left behind"
 
 
@@ -654,7 +682,7 @@ def test_migration_moves_only_this_book_out_of_the_shared_trees():
 def test_migration_takes_the_book_files_and_leaves_the_neighbours():
     layout = _legacy_layout()
     project = Path(_migrate(layout)["project_dir"])
-    book_dir = project / projects.BOOK_DIR
+    book_dir = projects.book_dir(project, layout["book"])
     assert (book_dir / f"{layout['book']}.txt").is_file()
     assert (book_dir / f"{layout['book']}.chapters.json").is_file()
     assert (book_dir / "_uploads" / f"{layout['book']}.epub").is_file()
