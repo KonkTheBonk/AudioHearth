@@ -136,7 +136,7 @@ DEFAULT_MODEL_PARALLEL_SLOTS = 5
 # call was skipped on every run until a re-cook changed the notes. See
 # assert_model_available below, which turns this class of mistake into an
 # immediate, named error.
-BIG_CONTEXT_MODEL = "Gemma 4 12B (QAT) - MTP - Big Context MTP"
+BIG_CONTEXT_MODEL = "Gemma 4 12B QAT Q4_K_XL - 256k - MTP"
 # MTP speculative decoding at the full 256k context, replacing the non-MTP
 # Big Context preset outright (removed from config.ini) after a direct
 # measurement: same prompt, same 256k ctx-size, ~2.06x throughput (62.7 ->

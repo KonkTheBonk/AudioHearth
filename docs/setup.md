@@ -64,7 +64,7 @@ The TTS defaults point at the author's layout; set them to yours. Resolution ord
 
 ### Access control
 
-See [configuration.md](configuration.md). `AUDIOBOOK_READ_ONLY`, `AUDIOBOOK_PASSWORD`, `AUDIOBOOK_LINK_TOKEN`, `AUDIOBOOK_PUBLIC_HOST`, `AUDIOBOOK_ALLOWED_ROOTS`, `AUDIOBOOK_ACCESS_LOG`.
+See [configuration.md](configuration.md). `AUDIOBOOK_READ_ONLY`, `AUDIOBOOK_PASSWORD`, `AUDIOBOOK_LINK_TOKEN`, `AUDIOBOOK_PUBLIC_HOST`, `AUDIOBOOK_ALLOWED_ROOTS`, `AUDIOBOOK_RESTRICT_PATHS`, `AUDIOBOOK_ACCESS_LOG`.
 
 ## First run
 

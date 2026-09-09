@@ -89,6 +89,9 @@
       <div style="margin-top:var(--space-4);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <select class="input" id="project-picker" style="max-width:340px"></select>
         <button class="btn btn-secondary" id="load-project-btn">Load project</button>
+        <!-- The dropdown only lists projects under the projects root. This is
+             how you open one kept anywhere else. -->
+        <button class="btn btn-secondary" id="open-project-btn">Open from folder...</button>
         <button class="btn btn-secondary" id="new-project-btn">New project</button>
         <button class="btn btn-secondary" id="archive-project-btn">Archive</button>
         <button class="btn btn-secondary" id="restore-project-btn">Restore</button>
@@ -108,7 +111,28 @@
           <input type="file" id="file-input" style="display:none">
           <button class="btn btn-secondary" id="browse-btn">Browse files</button>
         </div>
+        <!-- A crawled serial arrives with its chapter boundaries already
+             known, so this path skips chapter detection entirely. -->
+        <div id="crawl-row" style="margin-top:var(--space-3);display:flex;justify-content:center;gap:8px;align-items:center;flex-wrap:wrap">
+          <input class="input" id="crawl-url" style="max-width:420px"
+                 placeholder="...or paste a link to a novel's page">
+          <button class="btn btn-secondary" id="crawl-btn">Import from link</button>
+        </div>
+        <div id="crawl-progress-wrap" style="display:none;margin-top:var(--space-3)">
+          <progress class="ab-progress" id="crawl-progress"></progress>
+        </div>
+        <div id="crawl-summary" style="margin-top:6px;font-size:13px"></div>
         <div id="ingest-status" style="margin-top:var(--space-3);font-size:13px;color:var(--color-neutral-700)"></div>
+      </div>
+
+      <div id="update-summary" style="margin-top:6px;font-size:13px"></div>
+      <!-- Checking and applying are deliberately two steps: seeing that a
+           serial has moved is not the same as choosing to pay for re-running
+           the stages the new chapters touch. -->
+      <div id="update-banner" class="ab-resume-banner" style="display:none">
+        <div id="update-detail" style="flex:1"></div>
+        <button class="btn" id="apply-update-btn">Add them to the book</button>
+        <button class="btn btn-secondary" id="dismiss-update-btn">Not now</button>
       </div>
 
       <!-- Replaces the drop zone entirely once the project holds more than

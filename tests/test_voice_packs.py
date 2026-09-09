@@ -445,11 +445,17 @@ def test_this_machines_own_voices_root_needs_no_allowlist_entry():
     os.environ["AUDIOBOOK_ALLOWED_ROOTS"] = str(ROOT)  # deliberately excludes VOICES_ROOT
     for mod in ("server",):
         sys.modules.pop(mod, None)
+    import access
     import server
+    saved = access.LINK_TOKEN
     try:
         assert server._resolve_pack_root(str(voice_paths.VOICES_ROOT)) == voice_paths.VOICES_ROOT.resolve()
         inside = voice_paths.VOICES_ROOT / "Some Book"
         assert server._resolve_pack_root(str(inside)) == inside.resolve()
+        # The refusal is a property of an EXPOSED instance. On a local run the
+        # allowlist does not apply at all (access.path_restricted), because
+        # there it only blocked the operator from opening their own disk.
+        access.LINK_TOKEN = "secret"
         try:
             server._resolve_pack_root("/etc")
             raise AssertionError("a path outside both the voices root and the allowlist was accepted")
@@ -458,22 +464,31 @@ def test_this_machines_own_voices_root_needs_no_allowlist_entry():
         except Exception:
             pass
     finally:
+        access.LINK_TOKEN = saved
         os.environ.pop("AUDIOBOOK_ALLOWED_ROOTS", None)
 
 
-def test_browsing_outside_the_allowlist_is_refused():
+def test_browsing_outside_the_allowlist_is_refused_when_exposed():
     """The app has no authentication of its own, so the browse path reuses the
-    allowlist that guards PATCH /api/config rather than inventing a weaker one."""
+    allowlist that guards PATCH /api/config rather than inventing a weaker one.
+
+    Conditional on exposure now: a link-holder must not be able to walk the
+    disk, but a local operator browsing their own machine is not a threat --
+    and gating them achieved nothing except hiding projects kept outside the
+    projects root. See tests/test_path_allowlist.py for the full contract."""
     sys.path.insert(0, str(ROOT / "web"))
     import access
     import os
     os.environ["AUDIOBOOK_ALLOWED_ROOTS"] = str(ROOT)
+    saved = access.LINK_TOKEN
+    access.LINK_TOKEN = "secret"
     try:
         access.check_path("/etc", "pack folder")
         raise AssertionError("a path outside the allowlist was accepted")
     except ValueError:
         pass
     finally:
+        access.LINK_TOKEN = saved
         os.environ.pop("AUDIOBOOK_ALLOWED_ROOTS", None)
 
 

@@ -35,6 +35,7 @@ import character_modeling
 import code_version
 import characters_store
 import config
+import crawler
 import emotion_conversion
 import endpoints
 import export
@@ -706,16 +707,18 @@ def browse_directories(path: str | None = None):
     """List the subdirectories of `path`, for the folder pickers.
 
     Directories only, and never file contents: this exists so somebody can
-    point at a project or a voices folder without typing an absolute path,
-    not to expose the filesystem. Gated by the same allowlist as the settings
-    paths, so a link-holder cannot walk the disk with it -- and it reports
-    the allowed roots so the picker can offer them as starting points instead
-    of dead-ending on a refusal.
+    point at a project or a voices folder without typing an absolute path.
+    Gated by the same allowlist as the settings paths, which on an exposed
+    instance stops a link-holder walking the disk and on a local run does not
+    apply at all (see access.path_restricted) -- so someone whose projects
+    live outside the projects root can still reach them. `roots` are the
+    starting points the picker offers: the allowlist when restricted, real
+    filesystem landmarks when not.
 
     `path` omitted starts at the projects root, because "import from another
     project" is what these pickers are almost always for.
     """
-    roots = [str(r) for r in access.allowed_roots()]
+    roots = access.browse_roots()
     target = path or str(projects.projects_root())
     try:
         resolved = Path(access.check_path(target, "path"))
@@ -737,11 +740,16 @@ def browse_directories(path: str | None = None):
         raise HTTPException(400, str(e))
 
     parent = str(resolved.parent)
+    # At "/" the parent is "/" -- offering it is a row that does nothing.
+    if resolved.parent == resolved:
+        parent = None
     return {"path": str(resolved), "entries": entries, "roots": roots,
             "is_project": projects.is_project(resolved),
+            "restricted": access.path_restricted(),
             # None when stepping up would leave the allowlist, so the picker
-            # can hide the control rather than offer a click that 400s.
-            "parent": parent if _within_allowed(parent) else None}
+            # can hide the control rather than offer a click that 400s. On a
+            # local run nothing is outside it, so this walks up to "/".
+            "parent": parent if parent and _within_allowed(parent) else None}
 
 
 def _within_allowed(candidate: str) -> bool:
@@ -1851,6 +1859,408 @@ def ingest(file: UploadFile):
         "chapters": native_chapters,  # non-null only for native-epub-TOC books
         "hygiene": _hygiene_report(name, text),
     }
+
+
+class CrawlRequest(BaseModel):
+    url: str = ""
+
+
+class CrawlApplyRequest(BaseModel):
+    url: str = ""
+    # Append the genuinely-new chapters even though the upstream order moved.
+    # Never the default: the alternative is purging and re-pulling, and only
+    # the user can say which is cheaper for their book.
+    ignore_reordering: bool = False
+
+
+def _safe_book_name(title: str) -> str:
+    """A crawled title as a directory name.
+
+    An uploaded file already came through a filesystem, so `Path(f).stem` was
+    safe by construction. A title off a web page has not: it can hold slashes,
+    colons and control characters, and it names the book's folder inside the
+    project.
+    """
+    cleaned = re.sub(r"[\x00-\x1f/\\:*?\"<>|]", " ", title or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().strip(".")
+    if not cleaned:
+        raise HTTPException(400, "The crawled book has no usable title.")
+    return cleaned[:120]
+
+
+def _checked_url(url: str) -> str:
+    """Validate the address in the REQUEST, not inside the job.
+
+    Handing a bad address to _start_job answers 200 with a job id and then
+    fails in a background thread, so a plainly wrong URL comes back as a job
+    failure instead of a refusal the form can show.
+    """
+    try:
+        return crawler.normalize_url(url)
+    except crawler.CrawlError as e:
+        raise HTTPException(400, str(e))
+
+
+def _project_or_400():
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "Load a project first -- a crawled book is stored inside one.")
+    return project
+
+
+def _crawl_settings() -> dict:
+    project = projects.active_project()
+    return (projects.load(project).get("crawl") or {}) if project is not None else {}
+
+
+def _crawled_book_name() -> str:
+    """The book this project actually holds.
+
+    Not `config.book_name()`: creating a project leaves that naming the
+    PREVIOUS project's book until something ingests, so trusting it here would
+    lock and read the wrong book entirely.
+    """
+    project = _project_or_400()
+    settings = projects.load(project)
+    name = (settings.get("source") or {}).get("title") or ""
+    if not name:
+        raise HTTPException(400, "This project has no book yet -- ingest one first.")
+    return name
+
+
+def _crawl_lock_name() -> str:
+    """The job-lock key for a crawl. Falls back to the project's own name so a
+    project with no book yet still serialises against itself."""
+    project = _project_or_400()
+    settings = projects.load(project)
+    return (settings.get("source") or {}).get("title") or settings.get("name") or project.name
+
+
+def _record_crawl(url: str, meta: dict, artifact_name: str, chapter_count: int) -> None:
+    projects.save(_project_or_400(), {"crawl": {
+        "url": url,
+        "title": meta.get("title") or "",
+        "authors": meta.get("authors") or "",
+        "chapters": chapter_count,
+        "last_checked": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "artifact": artifact_name,
+    }})
+
+
+def _fetch(url: str, progress_callback, cancel_event) -> tuple:
+    """(result, artifact, text, records, report) for one crawl.
+
+    Always a full crawl: `--all` is the only mode that reliably produces an
+    artifact, and it re-uses whatever is already downloaded, so this is cheap
+    on every run after the first.
+    """
+    try:
+        result = crawler.crawl(url, progress_callback=progress_callback,
+                               cancelled=cancel_event.is_set if cancel_event is not None else None)
+        artifact = crawler.read_artifact(result["artifact"])
+    except crawler.CrawlCancelled:
+        raise
+    except crawler.CrawlError as e:
+        raise HTTPException(400, str(e))
+    text, records, report = crawler.assemble(artifact)
+    if not records:
+        raise HTTPException(400, "The crawl produced no chapters with any text in them.")
+    return result, artifact, text, records, report
+
+
+def _store_artifact(name: str, source: Path) -> str:
+    """Keep the crawl artifact beside the book, as a file ingest keeps its
+    original upload -- so the project stays reproducible without the crawler's
+    own global store."""
+    upload_dir = _book_dir(name) / "_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = upload_dir / source.name
+    shutil.copy2(source, dest)
+    return dest.name
+
+
+def _update_plan(name: str, crawled_text: str, records: list) -> dict:
+    """What a fresh crawl would change about the book on disk."""
+    existing_text = _book_text_path(name).read_text(encoding="utf-8")
+    existing = _read_chapters(name)
+    if not any(c.get("source_url") for c in existing):
+        raise HTTPException(
+            400,
+            "This book wasn't ingested from a link, so it has no chapter addresses to compare "
+            "against. Updating only works for books imported with 'Import from link'.",
+        )
+    change = crawler.diff(existing, records)
+    combined, merged, relabel = None, None, {}
+    if change["new"] and not change["reordered"]:
+        combined, merged = crawler.extend_book(existing_text, existing, crawled_text, change["new"])
+        relabel = crawler.relabel_map(existing_text, existing, combined, merged)
+    return {"change": change, "relabel": relabel, "combined": combined, "merged": merged,
+            "existing_text": existing_text, "existing": existing}
+
+
+def _summarize(change: dict, relabel: dict) -> dict:
+    return {
+        "new": [{"index": c["index"], "heading": c["heading"], "word_count": c["word_count"]}
+                for c in change["new"]],
+        "edited": change["edited"],
+        "reordered": change["reordered"],
+        "removed": [{"index": c.get("index"), "heading": c.get("heading")} for c in change["removed"]],
+        "relabel": relabel,
+    }
+
+
+@app.post("/api/ingest/url")
+def ingest_url(req: CrawlRequest):
+    """Import a book by its web address instead of a file.
+
+    The crawler knows where every chapter starts, so this writes an
+    authoritative chapters.json and there is no detection step at all -- the
+    response carries the chapters the way the native-epub path does.
+    """
+    _project_or_400()
+    url = (req.url or "").strip()
+    if not url:
+        raise HTTPException(400, "Paste the novel's page address.")
+    if not crawler.available():
+        raise HTTPException(
+            400,
+            "lightnovel-crawler isn't installed. Install it with "
+            "`pip install --user lightnovel-crawler` and try again.",
+        )
+    url = _checked_url(url)
+
+    def run(progress_callback, cancel_event):
+        result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
+        meta = artifact["meta"]
+        name = _safe_book_name(meta.get("title") or "")
+        progress_callback({"message": f"{meta.get('title')} -- {len(records)} chapters, "
+                                      f"{len(text.split()):,} words"})
+
+        fileio.atomic_write_text(_book_text_path(name), text)
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(records, indent=2))
+        stored = _store_artifact(name, result["artifact"])
+        config.set_book(name)
+        _record_crawl(result["url"], meta, stored, len(records))
+
+        # Eagerly, so the ingest can SAY whether the book has cover art.
+        # _ensure_cover would find it later anyway -- the artifact is a zip
+        # holding cover.jpg, and export.extract_cover's "largest image named
+        # cover" fallback pulls it out with no crawler-specific code -- but
+        # only once someone opened the export panel, which is a long way from
+        # here. Same destination and same metadata key as _ensure_cover, so
+        # doing it twice is a no-op.
+        #
+        # Worth reporting explicitly because the crawler's own log actively
+        # misleads here: it prints "N image(s) failed to download" when it
+        # cannot RE-fetch a cover it already has, which reads like the book
+        # arrived without one.
+        cover = export.extract_cover(_book_dir(name) / "_uploads" / stored,
+                                     _export_dir(name) / "cover-v1")
+        if cover is not None:
+            export.write_metadata(_book_dir(name), name, 1, {"cover": str(cover)})
+            progress_callback({"message": f"Cover art imported ({cover.name})."})
+        else:
+            progress_callback({"message": "No cover art in this crawl -- "
+                                          "you can upload one at the export step."})
+        for entry in report["skipped"]:
+            progress_callback({"message": f"WARNING: no text for chapter {entry['serial']} "
+                                          f"({entry['title']}) -- left out."})
+        for entry in report["flagged"]:
+            progress_callback({"message": f"NOTE: the crawler flagged chapter {entry['serial']} "
+                                          f"({entry['title']}) as incomplete; its text was used."})
+        return {
+            "book_name": name,
+            "word_count": len(text.split()),
+            "chapters": records,
+            "hygiene": _hygiene_report(name, text),
+            "skipped": report["skipped"],
+            "flagged": report["flagged"],
+            "cover": bool(cover),
+            "title": meta.get("title") or "",
+            "authors": meta.get("authors") or "",
+            "url": result["url"],
+        }
+
+    return {"job_id": _start_job(run, _crawl_lock_name(), kind="crawl")}
+
+
+@app.get("/api/crawl/source")
+def crawl_source():
+    """What the loaded project was crawled from, if anything."""
+    settings = _crawl_settings()
+    return {"configured": bool(settings.get("url")), **settings,
+            "installed": crawler.available()}
+
+
+@app.post("/api/crawl/check")
+def crawl_check(req: CrawlRequest):
+    """Look for new chapters. Writes nothing to the book.
+
+    Deliberately split from applying: seeing that a serial has moved is not
+    the same as choosing to pay for re-running the stages it touches.
+    """
+    name = _crawled_book_name()
+    url = (req.url or "").strip() or _crawl_settings().get("url") or ""
+    if not url:
+        raise HTTPException(400, "This project has no source address recorded.")
+    url = _checked_url(url)
+
+    def run(progress_callback, cancel_event):
+        result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
+        plan = _update_plan(name, text, records)
+        _record_crawl(result["url"], artifact["meta"], _crawl_settings().get("artifact", ""),
+                      len(records))
+        summary = _summarize(plan["change"], plan["relabel"])
+        if summary["reordered"]:
+            progress_callback({"message": "The chapter order upstream no longer matches this book."})
+        elif summary["new"]:
+            progress_callback({"message": f"{len(summary['new'])} new chapter(s) available."})
+        else:
+            progress_callback({"message": "Up to date."})
+        if summary["edited"]:
+            progress_callback({"message": f"{len(summary['edited'])} chapter(s) edited upstream."})
+        return {"book_name": name, "url": result["url"], "chapters": len(records), **summary,
+                "flagged": report["flagged"], "skipped": report["skipped"]}
+
+    return {"job_id": _start_job(run, name, kind="crawl_check")}
+
+
+@app.post("/api/crawl/apply")
+def crawl_apply(req: CrawlApplyRequest):
+    """Append the new chapters to the book.
+
+    Only ever appends. Existing offsets do not move, so everything already
+    extracted, chunked and narrated stays valid -- and any unit the append
+    re-labels is migrated with the same machinery a volume append uses, so
+    nothing is left stranded under a name that no longer exists.
+    """
+    name = _crawled_book_name()
+    url = (req.url or "").strip() or _crawl_settings().get("url") or ""
+    if not url:
+        raise HTTPException(400, "This project has no source address recorded.")
+    url = _checked_url(url)
+
+    def run(progress_callback, cancel_event):
+        result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
+        plan = _update_plan(name, text, records)
+        change, relabel = plan["change"], plan["relabel"]
+
+        if change["reordered"] and not req.ignore_reordering:
+            missing = ", ".join(str(c.get("heading")) for c in change["removed"][:5]) or "none"
+            raise RuntimeError(
+                "The chapters upstream are no longer in the order this book was built from "
+                f"(missing here: {missing}). Choose whether to reconcile or to append only what "
+                "is new."
+            )
+        if change["reordered"]:
+            # Asked for explicitly: take only chapters this book has never
+            # seen, in upstream order, and leave the existing book alone.
+            known = {c.get("source_url") for c in plan["existing"]}
+            fresh = [r for r in records if r.get("source_url") not in known]
+            if not fresh:
+                return {"applied": 0, "message": "Nothing new to append."}
+            combined, merged = crawler.extend_book(plan["existing_text"], plan["existing"], text, fresh)
+            relabel = crawler.relabel_map(plan["existing_text"], plan["existing"], combined, merged)
+        else:
+            if not change["new"]:
+                _record_crawl(result["url"], artifact["meta"],
+                              _crawl_settings().get("artifact", ""), len(records))
+                return {"applied": 0, "message": "Up to date.", "edited": change["edited"]}
+            combined, merged = plan["combined"], plan["merged"]
+
+        renamed = 0
+        if relabel:
+            progress_callback({"message": f"Re-labelling {len(relabel)} unit(s) the new chapters "
+                                          f"extend: {', '.join(f'{a} -> {b}' for a, b in relabel.items())}"})
+            renamed = series_migration.apply_label_map(
+                config.vault_path(), name, relabel, progress_callback).get("renamed", 0)
+
+        # Text before chapters: a chapter record pointing past EOF would make
+        # Phase A read a short span and hash the wrong thing.
+        fileio.atomic_write_text(_book_text_path(name), combined)
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged, indent=2))
+        volumes_path = _book_volumes_path(name)
+        if volumes_path.is_file():
+            # Only when it already exists: a single-volume project stays
+            # byte-identical on disk, per _read_volumes.
+            volumes = _read_volumes(name)
+            volumes[-1]["char_end"] = len(combined)
+            volumes[-1]["chapter_end"] = merged[-1]["index"]
+            volumes[-1]["word_count"] = len(combined[volumes[-1]["char_start"]:].split())
+            fileio.atomic_write_text(volumes_path, json.dumps(volumes, indent=2))
+
+        added = len(merged) - len(plan["existing"])
+        _store_artifact(name, result["artifact"])
+        _record_crawl(result["url"], artifact["meta"], result["artifact"].name, len(records))
+        progress_callback({"message": f"Added {added} chapter(s)."})
+        return {"applied": added, "renamed": renamed, "relabel": relabel,
+                "edited": change["edited"], "chapters": len(merged),
+                "word_count": len(combined.split()), "flagged": report["flagged"]}
+
+    return {"job_id": _start_job(run, name, kind="crawl_apply")}
+
+
+@app.post("/api/crawl/chapter/{index}/refresh")
+def crawl_refresh_chapter(index: int, req: CrawlRequest):
+    """Pull the upstream version of ONE chapter that the author has edited.
+
+    The cheap half of "the source changed". Everything after the chapter
+    shifts, but nothing after it is rewritten -- and a unit is resumable on the
+    hash of its text CONTENT, not its position -- so exactly one unit re-runs.
+
+    Only ever the chapter at this permalink. If it no longer exists upstream,
+    that is a reordering, which is a question for the user rather than an edit
+    to apply.
+    """
+    name = _crawled_book_name()
+    url = (req.url or "").strip() or _crawl_settings().get("url") or ""
+    if not url:
+        raise HTTPException(400, "This project has no source address recorded.")
+    url = _checked_url(url)
+
+    def run(progress_callback, cancel_event):
+        result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
+        existing_text = _book_text_path(name).read_text(encoding="utf-8")
+        existing = _read_chapters(name)
+        chapter = next((c for c in existing if c.get("index") == index), None)
+        if chapter is None:
+            raise RuntimeError(f"This book has no chapter {index}.")
+        record = next((r for r in records if r.get("source_url")
+                       and r["source_url"] == chapter.get("source_url")), None)
+        if record is None:
+            raise RuntimeError(
+                f"{chapter.get('heading')} is no longer at the address it was imported from. "
+                "Run 'Check for updates' -- the chapters upstream have moved."
+            )
+        if record["source_hash"] == chapter.get("source_hash"):
+            return {"changed": False, "index": index, "message": "That chapter is already current."}
+
+        new_text, new_chapters = crawler.replace_chapter(
+            existing_text, existing, index, text, record)
+        # A longer or shorter chapter can push a unit across the extraction
+        # minimum, which renames it -- the same hazard an append has.
+        relabel = crawler.relabel_map(existing_text, existing, new_text, new_chapters)
+        renamed = 0
+        if relabel:
+            progress_callback({"message": "Re-labelling: "
+                                          + ", ".join(f"{a} -> {b}" for a, b in relabel.items())})
+            renamed = series_migration.apply_label_map(
+                config.vault_path(), name, relabel, progress_callback).get("renamed", 0)
+
+        fileio.atomic_write_text(_book_text_path(name), new_text)
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(new_chapters, indent=2))
+        volumes_path = _book_volumes_path(name)
+        if volumes_path.is_file():
+            volumes = _read_volumes(name)
+            volumes[-1]["char_end"] = len(new_text)
+            fileio.atomic_write_text(volumes_path, json.dumps(volumes, indent=2))
+
+        progress_callback({"message": f"Updated {record['heading']}."})
+        return {"changed": True, "index": index, "heading": record["heading"],
+                "renamed": renamed, "relabel": relabel,
+                "word_count": len(new_text.split()), "chapters": len(new_chapters)}
+
+    return {"job_id": _start_job(run, name, kind="crawl_chapter")}
 
 
 def _volume_source_texts(name: str, volumes: list) -> list:

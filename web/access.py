@@ -293,12 +293,38 @@ def allowed_roots() -> list[Path]:
     return roots or _configured_roots()
 
 
+def path_restricted() -> bool:
+    """Whether the path allowlist applies at all.
+
+    It applies when this instance is reachable by someone who is not sitting
+    at the machine -- which is exactly when one of the other controls in this
+    module has been turned on. On a purely local run it protects nothing:
+    whoever can reach the port can already edit web/config.json in a text
+    editor, so the only thing the allowlist achieves is refusing to open a
+    project the operator keeps somewhere else on their own disk.
+
+    That was a real dead end. A project living beside the projects root
+    rather than inside it became unreachable by the folder picker AND
+    undiscoverable by the project list, with no way out of either from the
+    UI, because the allowlist is derived from wherever the CURRENTLY loaded
+    project happens to sit.
+
+    Every other control here is off by default "so a purely local run behaves
+    exactly as before"; this makes the allowlist consistent with that.
+    AUDIOBOOK_RESTRICT_PATHS=1 turns it back on for a local run that wants it.
+    """
+    return bool(READ_ONLY or PASSWORD or LINK_TOKEN) or _flag("AUDIOBOOK_RESTRICT_PATHS")
+
+
 def check_path(value: str, field: str) -> str:
     """Validate a user-supplied absolute path, returning it normalized.
 
     Raises ValueError with a message meant to be shown to the user. Resolves
     before comparing so `/allowed/../etc` and a symlink pointing out of the
     tree are both caught -- string prefix matching alone catches neither.
+
+    The allowlist half only applies when this instance is exposed; see
+    path_restricted(). Normalisation always applies.
     """
     if not value or not value.strip():
         raise ValueError(f"{field} cannot be empty.")
@@ -306,6 +332,8 @@ def check_path(value: str, field: str) -> str:
     if not path.is_absolute():
         raise ValueError(f"{field} must be an absolute path.")
     resolved = path.resolve()
+    if not path_restricted():
+        return str(resolved)
     roots = allowed_roots()
     for root in roots:
         if resolved == root or root in resolved.parents:
@@ -315,6 +343,47 @@ def check_path(value: str, field: str) -> str:
         f"{field} must be inside one of the allowed roots ({listed}). "
         "Set AUDIOBOOK_ALLOWED_ROOTS to permit somewhere else."
     )
+
+
+def browse_roots() -> list[str]:
+    """Sensible places for a folder picker to start.
+
+    When restricted these are the allowlist, which is the only thing that can
+    be opened anyway. When not, they are the real filesystem landmarks --
+    home, the drive roots people actually keep libraries on, and "/" last --
+    so somebody whose projects live somewhere unanticipated has a way to
+    reach them without typing a path.
+    """
+    if path_restricted():
+        return [str(r) for r in allowed_roots()]
+    seen, roots = set(), []
+    def add(candidate):
+        try:
+            resolved = Path(candidate).expanduser()
+            if resolved.is_dir() and str(resolved) not in seen:
+                seen.add(str(resolved))
+                roots.append(str(resolved))
+        except OSError:
+            pass
+    add(Path.home())
+    for parent in ("/mnt", "/media", "/run/media", "/Volumes"):
+        base = Path(parent)
+        try:
+            children = sorted(base.iterdir()) if base.is_dir() else []
+        except OSError:
+            children = []
+        for child in children:
+            # One level in: /mnt itself is rarely where anything lives, and
+            # /run/media/<user>/<disk> needs two.
+            add(child)
+            if parent == "/run/media":
+                try:
+                    for disk in sorted(child.iterdir()):
+                        add(disk)
+                except OSError:
+                    pass
+    add("/")
+    return roots
 
 
 def origin_allowed(origin: str, local_port: int) -> bool:

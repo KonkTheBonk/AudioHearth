@@ -91,9 +91,15 @@ The two editable fields are the **pre-project** setting, and they appear only wh
 - **Vault** — where character notes, scripts and audio are written. Resolved as `$AUDIOBOOK_VAULT` → the loaded project's parent → the vault saved in the UI → `~/AudioBookVault` (`lib/vault.py`).
 - **Output directory** — the project folder when one is loaded, otherwise `web/data/`. A book's own text, chapter maps and upload live one level in, under `<project>/<book>/`.
 
-Both are validated against an allowlist of roots before being saved, as are the project endpoints' paths. The default allows the repo, the configured projects root, and the parent of whichever location is currently in force — the loaded project's, or the pre-project pair when there is none. It deliberately does **not** keep the pre-project paths once a project is loaded: they are inert then, and leaving them in would keep whatever location the install used to point at permanently writable with nothing reading it. `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) replaces the whole list.
+Both are normalized before being saved, as are the project endpoints' paths: resolved to an absolute path, which is what catches `/allowed/../etc` and a symlink pointing out of the tree.
 
-This matters because the vault path is the tree that "reset this book" deletes under — an unvalidated value there turns a settings field into arbitrary deletion.
+Whether they are also **restricted to an allowlist** depends on how the server is reachable. The allowlist applies when `AUDIOBOOK_READ_ONLY`, `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN` is set — that is, whenever someone who is not sitting at the machine can reach the app, which is exactly when stopping them walking the disk matters. On a purely local run it does not apply, matching every other control in `access.py`, all of which are off by default. `AUDIOBOOK_RESTRICT_PATHS=1` turns it back on for a local run that wants it.
+
+The allowlist used to be unconditional, and locally it cost more than it bought: it protected nothing an operator could not already do by editing `web/config.json` in a text editor, while the roots are derived from wherever the *currently loaded* project sits — so a project kept beside the projects root rather than inside it became unreachable by the folder picker **and** undiscoverable by the project list, with no way out of either from the UI.
+
+When it does apply, the default allows the repo, the configured projects root, and the parent of whichever location is currently in force — the loaded project's, or the pre-project pair when there is none. It deliberately does **not** keep the pre-project paths once a project is loaded: they are inert then, and leaving them in would keep whatever location the install used to point at permanently writable with nothing reading it. `AUDIOBOOK_ALLOWED_ROOTS` (colon-separated) replaces the whole list.
+
+One thing this gave up: the vault path is the tree that "reset this book" deletes under, and on a local run the allowlist is no longer a second pair of eyes on a mistyped one. Normalization and the reset's own confirmation still apply, but a wrong path saved locally is now accepted at save time.
 
 ## Seeds
 

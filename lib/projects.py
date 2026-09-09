@@ -89,6 +89,14 @@ def defaults() -> dict:
         # here so a project can say which book it holds without a directory
         # listing. See web/config.set_book.
         "source": {"filename": "", "sha256": "", "imported": "", "title": ""},
+        # Where a crawled book came from, so an ongoing serial can be checked
+        # for new chapters a year later without the user re-finding the link.
+        # `url` is the CANONICAL address, not the one that was pasted:
+        # lightnovel-crawler keys its store by the URL string, so re-crawling
+        # under a truncated slug would duplicate the whole novel in its
+        # database. See crawler.canonical_url.
+        "crawl": {"url": "", "title": "", "authors": "", "chapters": 0,
+                  "last_checked": "", "artifact": ""},
         "cast_tiering": {"min_chars": 3000, "min_chapters": 2},
         # What the narration chunker's floor was. Env still wins, so a
         # deliberate experiment is not overridden by a stored value, but a

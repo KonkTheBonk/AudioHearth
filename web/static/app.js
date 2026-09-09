@@ -163,6 +163,7 @@ function enableReadOnlyMode() {
 
 async function refreshProjects() {
   let info;
+  reportFailure(refreshCrawlSource());
   try {
     info = await api("/api/projects");
   } catch (e) {
@@ -233,6 +234,35 @@ document.getElementById("load-project-btn").addEventListener("click", async () =
     status.textContent = e.message;
   }
 });
+
+// Opening a project that lives outside the projects root. Discovery only
+// globs that one directory, so without this a project kept beside it is
+// invisible to the dropdown with no way to reach it from the UI.
+async function openProjectFromFolder() {
+  const status = document.getElementById("project-status");
+  const chosen = await pickFolder({
+    title: "Open a project",
+    hint: "Pick the project's folder -- the one holding its .absp file.",
+    chooseLabel: "Open this project",
+  });
+  if (!chosen) return;
+  status.textContent = "Switching -- the TTS containers are being rebound...";
+  try {
+    await api("/api/projects/load", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: chosen }),
+    });
+    location.reload();
+  } catch (e) {
+    // The endpoint says plainly when a folder holds no manifest, which is
+    // the mistake worth naming rather than a generic failure.
+    status.textContent = e.message;
+  }
+}
+
+document.getElementById("open-project-btn").addEventListener("click",
+  () => reportFailure(openProjectFromFolder()));
 
 document.getElementById("new-project-btn").addEventListener("click", async () => {
   const name = prompt("Name for the new project (this becomes the folder name):");
@@ -1965,6 +1995,253 @@ fileInput.addEventListener("change", async () => {
   }
 });
 
+// --- Importing and updating a book from a link ---------------------------
+//
+// A crawled book arrives with its chapter boundaries already known, so this
+// path never runs chapter detection: the result carries the chapters the way
+// the native-epub branch of the file ingest does.
+
+async function runCrawlImport() {
+  const statusEl = document.getElementById("ingest-status");
+  const url = (document.getElementById("crawl-url").value || "").trim();
+  if (!url) {
+    statusEl.textContent = "Paste the novel's page address first.";
+    return;
+  }
+  statusEl.textContent = "";
+  document.getElementById("crawl-summary").textContent = "";
+  const { job_id } = await api("/api/ingest/url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  attachJob("crawl", job_id);
+}
+
+async function onCrawlImported(payload) {
+  const statusEl = document.getElementById("ingest-status");
+  if (payload.status === "failed") { statusEl.textContent = `Failed: ${payload.error}`; return; }
+  if (payload.status === "cancelled") { statusEl.textContent = "Cancelled."; return; }
+  const r = payload.result || {};
+  if (!r.book_name) return;
+  setDropLoaded(r.book_name, r.word_count);
+  await refreshConfig();
+  document.getElementById("detect-chapters-btn").disabled = false;
+  document.getElementById("reset-btn").disabled = false;
+  if (r.chapters) {
+    renderChapters(r.chapters);
+    document.getElementById("chunk-btn").disabled = false;
+  }
+  // The crawler exits 0 even when part of the book did not arrive, so
+  // anything left out is said here rather than left in the console.
+  const notes = [];
+  // The crawler's own log says "N image(s) failed to download" when it cannot
+  // re-fetch a cover it already has, which reads like the book arrived
+  // without one. This is the answer that is actually true.
+  notes.push(r.cover ? "cover art imported" : "no cover art (you can upload one at the export step)");
+  if ((r.skipped || []).length) {
+    notes.push(`${r.skipped.length} chapter(s) had no text at all and were left out`);
+  }
+  if ((r.flagged || []).length) {
+    notes.push(`${r.flagged.length} chapter(s) the crawler flagged as incomplete (their text was used)`);
+  }
+  document.getElementById("crawl-summary").textContent = notes.join(" · ");
+  await checkResumable(r.book_name);
+  await loadHygiene();
+  await refreshCrawlSource();
+}
+
+// One button, two states. A separate "Check for updates" sitting up in the
+// project row made people connect two controls that act on the same address,
+// in two different parts of the page; this keeps the address and the action
+// that uses it together.
+function updateCrawlButtonMode() {
+  const btn = document.getElementById("crawl-btn");
+  const input = document.getElementById("crawl-url");
+  if (!btn || !input) return;
+  const typed = (input.value || "").trim();
+  const source = state.crawlSource || "";
+  // Checking only makes sense against the address this book came from. A
+  // different one in the box means "import that instead", so the button has
+  // to say so rather than quietly checking the old source.
+  const checking = !!source && (typed === "" || typed === source);
+  btn.dataset.mode = checking ? "check" : "import";
+  btn.textContent = checking ? "Check for updates" : "Import from link";
+}
+
+async function refreshCrawlSource() {
+  const input = document.getElementById("crawl-url");
+  if (!input) return;
+  let info;
+  try {
+    info = await api("/api/crawl/source");
+  } catch (e) {
+    state.crawlSource = "";
+    updateCrawlButtonMode();
+    return;
+  }
+  state.crawlSource = info.configured ? info.url : "";
+  // The address lives in the project manifest, so it survives a reload -- show
+  // it rather than making someone find the link again to check for a chapter.
+  if (info.configured && !input.value.trim()) input.value = info.url;
+  input.title = info.configured ? `Last checked: ${info.last_checked || "never"}` : "";
+  const row = document.getElementById("crawl-row");
+  if (row) {
+    row.title = info.installed ? "" : "lightnovel-crawler is not installed on this machine.";
+  }
+  updateCrawlButtonMode();
+}
+
+async function checkForUpdates() {
+  document.getElementById("update-banner").style.display = "none";
+  document.getElementById("update-summary").textContent = "Checking...";
+  const { job_id } = await api("/api/crawl/check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  attachJob("crawl_check", job_id);
+}
+
+function renderUpdateBanner(payload) {
+  const banner = document.getElementById("update-banner");
+  const detail = document.getElementById("update-detail");
+  const summary = document.getElementById("update-summary");
+  if (payload.status !== "done") {
+    summary.textContent = payload.status === "failed" ? `Check failed: ${payload.error}` : "Cancelled.";
+    banner.style.display = "none";
+    return;
+  }
+  const r = payload.result || {};
+  state.pendingUpdate = r;
+  // Drives the per-chapter "Get latest" buttons in the chapter table.
+  state.editedChapters = new Set((r.edited || []).map(c => c.index));
+  const lines = [];
+  if (r.reordered) {
+    lines.push("The chapters upstream are no longer in the order this book was built from.");
+    if ((r.removed || []).length) {
+      lines.push(`No longer there: ${r.removed.map(c => c.heading).join(", ")}`);
+    }
+    lines.push("Appending takes only chapters this book has never seen and leaves the rest untouched. " +
+               "To rebuild the parts that moved, reset those chapters and import again.");
+  } else if ((r.new || []).length) {
+    lines.push(`${r.new.length} new chapter(s): ${r.new.map(c => c.heading).join(", ")}`);
+  }
+  if ((r.edited || []).length) {
+    // Flagged, never applied: re-writing a chapter in place would shift every
+    // offset after it and invalidate the rest of the book's finished work.
+    lines.push(`Edited upstream since import: ${r.edited.map(c => c.heading).join(", ")}. ` +
+               "These are left as they are.");
+  }
+  const relabel = Object.entries(r.relabel || {});
+  if (relabel.length) {
+    lines.push(`One finished unit grows to take the new chapters in, so it is re-labelled and its ` +
+               `notes, script and narration are renamed with it: ${relabel.map(([a, b]) => `${a} → ${b}`).join(", ")}`);
+  }
+  detail.replaceChildren();
+  for (const line of lines) {
+    const div = document.createElement("div");
+    div.textContent = line;          // remote text: never innerHTML
+    detail.appendChild(div);
+  }
+  const actionable = r.reordered || (r.new || []).length;
+  banner.style.display = actionable ? "flex" : "none";
+  document.getElementById("apply-update-btn").textContent =
+    r.reordered ? "Append only what is new" : "Add them to the book";
+  summary.textContent = actionable
+    ? ""
+    : ((r.edited || []).length ? "No new chapters." : "Up to date.");
+  if ((r.edited || []).length) {
+    reportFailure((async () => {
+      const { chapters } = await api("/api/chapters");
+      if (chapters && chapters.length) renderChapters(chapters);
+    })());
+  }
+}
+
+async function applyUpdate() {
+  const pending = state.pendingUpdate || {};
+  document.getElementById("update-banner").style.display = "none";
+  document.getElementById("update-summary").textContent = "";
+  const { job_id } = await api("/api/crawl/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    // Only ever sent after the banner has said what a reordering means.
+    body: JSON.stringify({ ignore_reordering: !!pending.reordered }),
+  });
+  attachJob("crawl_apply", job_id);
+}
+
+async function onUpdateApplied(payload) {
+  const summary = document.getElementById("update-summary");
+  if (payload.status !== "done") {
+    summary.textContent = payload.status === "failed" ? `Failed: ${payload.error}` : "Cancelled.";
+    return;
+  }
+  const r = payload.result || {};
+  state.pendingUpdate = null;
+  summary.textContent = r.applied
+    ? `Added ${r.applied} chapter(s) — the book now has ${r.chapters}.` +
+      (r.renamed ? ` ${r.renamed} file(s) followed the re-labelled unit.` : "")
+    : (r.message || "Nothing to add.");
+  await refreshConfig();
+  await refreshCrawlSource();
+  try {
+    const { chapters } = await api("/api/chapters");
+    if (chapters && chapters.length) renderChapters(chapters);
+  } catch (e) {
+    consoleLog(`Could not refresh the chapter list: ${e.message}`);
+  }
+}
+
+async function refreshOneChapter(index, btn) {
+  const summary = document.getElementById("update-summary");
+  summary.textContent = `Fetching chapter ${index}...`;
+  const { job_id } = await api(`/api/crawl/chapter/${index}/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  // No progress bar: one chapter is a single short fetch. It still goes
+  // through runJob so a failure surfaces instead of vanishing.
+  runJob(job_id, {
+    summaryEl: summary,
+    actionBtn: btn,
+    onDone: async (payload) => {
+      if (payload.status !== "done") {
+        summary.textContent = payload.status === "failed" ? `Failed: ${payload.error}` : "Cancelled.";
+        return;
+      }
+      const r = payload.result || {};
+      summary.textContent = r.changed
+        ? `Updated ${r.heading}.` + (r.renamed ? ` ${r.renamed} file(s) followed the re-labelled unit.` : "")
+        : (r.message || "Already current.");
+      if (r.changed && state.editedChapters) state.editedChapters.delete(index);
+      try {
+        const { chapters } = await api("/api/chapters");
+        if (chapters && chapters.length) renderChapters(chapters);
+      } catch (e) {
+        consoleLog(`Could not refresh the chapter list: ${e.message}`);
+      }
+    },
+  });
+}
+
+function runCrawlButton() {
+  const mode = document.getElementById("crawl-btn").dataset.mode;
+  return reportFailure(mode === "check" ? checkForUpdates() : runCrawlImport());
+}
+
+document.getElementById("crawl-btn").addEventListener("click", () => runCrawlButton());
+document.getElementById("crawl-url").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") runCrawlButton();
+});
+document.getElementById("crawl-url").addEventListener("input", updateCrawlButtonMode);
+document.getElementById("apply-update-btn").addEventListener("click", () => reportFailure(applyUpdate()));
+document.getElementById("dismiss-update-btn").addEventListener("click", () => {
+  document.getElementById("update-banner").style.display = "none";
+});
+
 function renderChapters(chapterList) {
   const el = document.getElementById("chapters-list");
   el.innerHTML = "";
@@ -1982,9 +2259,14 @@ function renderChapters(chapterList) {
   // The Book column only appears once there's more than one book -- a normal
   // single-book project renders exactly as it always did.
   const multiVolume = chapterList.some(c => (c.volume || 1) !== 1);
+  // Only present after a "Check for updates" found chapters the author has
+  // rewritten since import. An edit inside one chapter costs one unit to
+  // redo, so it is offered per chapter rather than as a whole-book action.
+  const edited = state.editedChapters || new Set();
+  const editCol = edited.size ? "<th></th>" : "";
   table.innerHTML = multiVolume
-    ? "<tr><th>Book</th><th>#</th><th>Heading</th><th>Words</th></tr>"
-    : "<tr><th>#</th><th>Heading</th><th>Words</th></tr>";
+    ? `<tr><th>Book</th><th>#</th><th>Heading</th><th>Words</th>${editCol}</tr>`
+    : `<tr><th>#</th><th>Heading</th><th>Words</th>${editCol}</tr>`;
 
   let lastVolume = null;
   for (const c of chapterList) {
@@ -2003,8 +2285,25 @@ function renderChapters(chapterList) {
       lastVolume = vol;
     }
     const row = document.createElement("tr");
-    const cells = `<td>${c.index}</td><td>${(c.heading || "").slice(0, 70)}</td><td>${c.word_count}</td>`;
+    // Escaped: a heading crawled off a website is remote text.
+    const cells = `<td>${c.index}</td><td>${escapeHtml((c.heading || "").slice(0, 70))}</td>` +
+      `<td>${c.word_count}</td>`;
     row.innerHTML = multiVolume ? `<td style="color:var(--color-neutral-700)">B${vol}</td>${cells}` : cells;
+    if (edited.size) {
+      const cell = document.createElement("td");
+      if (edited.has(c.index)) {
+        row.style.background = "var(--color-neutral-100)";
+        const btn = document.createElement("button");
+        btn.className = "btn btn-secondary";
+        btn.style.cssText = "padding:2px 8px;font-size:12px";
+        btn.textContent = "Get latest";
+        btn.title = "Edited upstream since import. Pulls just this chapter; "
+          + "later chapters move but are not rewritten.";
+        btn.onclick = () => reportFailure(refreshOneChapter(c.index, btn));
+        cell.appendChild(btn);
+      }
+      row.appendChild(cell);
+    }
     table.appendChild(row);
   }
   el.appendChild(table);
@@ -2440,6 +2739,34 @@ function renderSummary(el, payload, summaries) {
 // page reload, since jobs.py now keeps full history instead of a one-shot
 // queue a reload could silently drain).
 const JOB_UI = {
+  // A crawl is the only job that can run before the project holds a book, so
+  // its progress belongs in the import panel rather than a stage panel.
+  crawl: {
+    button: "crawl-btn",
+    progressWrap: "crawl-progress-wrap",
+    progress: "crawl-progress",
+    summary: "crawl-summary",
+    cancel: null,
+    onDone: async (payload) => { await onCrawlImported(payload); },
+  },
+  crawl_check: {
+    // The same button as `crawl`: it reads "Import from link" until the book
+    // has a source, and "Check for updates" after.
+    button: "crawl-btn",
+    progressWrap: "crawl-progress-wrap",
+    progress: "crawl-progress",
+    summary: "update-summary",
+    cancel: null,
+    onDone: async (payload) => { renderUpdateBanner(payload); },
+  },
+  crawl_apply: {
+    button: "apply-update-btn",
+    progressWrap: "crawl-progress-wrap",
+    progress: "crawl-progress",
+    summary: "update-summary",
+    cancel: null,
+    onDone: async (payload) => { await onUpdateApplied(payload); },
+  },
   enhance: {
     button: "enhance-run-btn",
     progressWrap: "enhance-progress-wrap",
@@ -4011,7 +4338,8 @@ function pickFolder({ title, hint, start = null, chooseLabel = "Use this folder"
     modal.innerHTML = `
       <div style="font-weight:700;font-size:16px">${title}</div>
       <div style="font-size:13px;color:var(--color-neutral-700);margin-top:4px">${hint || ""}</div>
-      <div id="fp-crumb" style="margin-top:var(--space-3);font-family:var(--font-mono,monospace);font-size:12px;word-break:break-all;color:var(--color-neutral-700)"></div>
+      <div id="fp-roots" style="margin-top:var(--space-3);display:flex;gap:6px;flex-wrap:wrap"></div>
+      <div id="fp-crumb" style="margin-top:var(--space-2);font-family:var(--font-mono,monospace);font-size:12px;word-break:break-all;color:var(--color-neutral-700)"></div>
       <div id="fp-list" style="margin-top:var(--space-2);max-height:320px;overflow:auto;border:1px solid var(--color-neutral-200);border-radius:6px"></div>
       <div id="fp-error" style="margin-top:8px;font-size:13px;color:var(--color-warn,#c76a00)"></div>
       <div style="margin-top:var(--space-4);display:flex;gap:8px;justify-content:flex-end">
@@ -4036,6 +4364,21 @@ function pickFolder({ title, hint, start = null, chooseLabel = "Use this folder"
       }
       current = data.path;
       modal.querySelector("#fp-crumb").textContent = data.path;
+      // Shortcuts to the places worth starting from. The endpoint has always
+      // sent these; without them a picker that opens at the projects root can
+      // only ever go deeper, which is a dead end for anyone keeping a project
+      // somewhere else on their disk.
+      const rootsEl = modal.querySelector("#fp-roots");
+      rootsEl.replaceChildren();
+      for (const root of data.roots || []) {
+        const chip = document.createElement("button");
+        chip.className = "btn btn-secondary";
+        chip.style.cssText = "padding:2px 8px;font-size:11px";
+        chip.textContent = root === "/" ? "/" : root.split("/").filter(Boolean).pop();
+        chip.title = root;
+        chip.addEventListener("click", () => show(root));
+        rootsEl.appendChild(chip);
+      }
       const rows = [];
       if (data.parent) {
         rows.push(`<div class="fp-row" data-path="${data.parent}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--color-neutral-200)">../</div>`);
@@ -4044,7 +4387,7 @@ function pickFolder({ title, hint, start = null, chooseLabel = "Use this folder"
         // A project is what these pickers are usually looking for, so say so
         // rather than making someone recognise it by name.
         const tag = e.is_project ? ` <span class="tag tag-neutral" style="font-size:11px">project</span>` : "";
-        rows.push(`<div class="fp-row" data-path="${e.path}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--color-neutral-200)">${e.name}/${tag}</div>`);
+        rows.push(`<div class="fp-row" data-path="${escapeHtml(e.path)}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--color-neutral-200)">${escapeHtml(e.name)}/${tag}</div>`);
       }
       if (!data.entries.length && !data.parent) {
         rows.push(`<div style="padding:12px;font-size:13px;color:var(--color-neutral-700)">Nothing to open here.</div>`);
