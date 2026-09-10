@@ -66,6 +66,18 @@ SERVICES = {
                 "profile, so it is often deliberately down.",
         "probe": "/health",
     },
+    "breeze": {
+        "label": "Breeze TTS 2",
+        "default": "http://localhost:7860",
+        "env": "AUDIOBOOK_BREEZE_URL",
+        "help": "Breeze TTS 2 (lib/breeze_tts.py). An ALTERNATIVE to the Qwen3-TTS "
+                "backend, not an addition to the pipeline -- it does voice design, "
+                "cloning and delivery direction in one model. Runs behind the "
+                "`breeze` compose profile and is normally down. It holds VRAM with "
+                "no unload endpoint, so it must never be up alongside qwen3-tts on "
+                "a 16GB card.",
+        "probe": "/health",
+    },
 }
 
 
