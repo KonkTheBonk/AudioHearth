@@ -67,15 +67,71 @@ def test_a_served_name_passes():
         llm._served_cache.clear()
 
 
-def test_the_configured_constants_are_checked_against_one_another():
-    """Guards the two names the pipeline actually depends on."""
-    original = with_presets(SERVED + [llm.DEFAULT_MODEL, llm.BIG_CONTEXT_MODEL])
+def test_a_stale_default_model_is_caught_before_the_retries():
+    """The same failure as above, in the form it actually came back in.
+
+    chat() defaults its `model` argument to DEFAULT_MODEL, so a caller naming
+    no preset is still asking for a specific one -- but chat_with_retry handed
+    the bare None to the guard, which returns immediately for "no model
+    requested". The name almost every stage runs on was the one name never
+    checked.
+
+    Found live on 2026-09-09: DEFAULT_MODEL had been left pointing at a preset
+    renamed on the router. Instead of one ModelNotServedError, every
+    orphan-speaker inference failed separately and reported "every retry
+    returned an invalid response" -- a config error wearing the costume of a
+    model that could not make up its mind, across every label including ones
+    as easy as "woman".
+    """
+    original = with_presets(SERVED)          # deliberately does NOT serve it
+    saved_model, saved_chat = llm.DEFAULT_MODEL, llm.chat
+    llm.DEFAULT_MODEL = "Gemma 4 12B (QAT) - a preset nobody serves"
+
+    def _must_not_reach_the_server(*args, **kwargs):
+        # If the guard ever regresses, this test would otherwise fire a REAL
+        # request -- and on a machine that is mid-render, that loads a second
+        # model into VRAM beside the TTS one and can take the render down with
+        # it. A failing assertion is the only acceptable way for this to fail.
+        raise AssertionError("the guard let a call through to the server")
+
+    llm.chat = _must_not_reach_the_server
     try:
-        llm.assert_model_available(llm.DEFAULT_MODEL)
-        llm.assert_model_available(llm.BIG_CONTEXT_MODEL)
+        try:
+            # Raises before any request: the guard is the first thing it does.
+            llm.chat_with_retry("hi", 10, 3, "probe", lambda response: response)
+        except llm.ModelNotServedError:
+            return
+        raise AssertionError("a stale DEFAULT_MODEL must raise before spending retries")
     finally:
+        llm.DEFAULT_MODEL, llm.chat = saved_model, saved_chat
         llm.list_presets = original
         llm._served_cache.clear()
+
+
+def test_the_configured_constants_are_served_right_now():
+    """The two names the pipeline depends on, checked against the REAL router.
+
+    This used to stub list_presets with `SERVED + [DEFAULT_MODEL,
+    BIG_CONTEXT_MODEL]` and then assert those two were available -- which is
+    true by construction and could never fail, including on the day
+    DEFAULT_MODEL went stale.
+
+    Skipped rather than failed when the router is unreachable: a laptop with
+    no llama.cpp running is not a broken configuration.
+    """
+    try:
+        served = {p["id"] for p in llm.list_presets()}
+    except Exception:
+        print("  (router unreachable -- constants not checked)")
+        return
+    if not served:
+        print("  (router served no presets -- constants not checked)")
+        return
+    for label, name in (("DEFAULT_MODEL", llm.DEFAULT_MODEL),
+                        ("BIG_CONTEXT_MODEL", llm.BIG_CONTEXT_MODEL)):
+        assert name in served, (
+            f"{label} is {name!r}, which this router does not serve. "
+            f"Served: {sorted(served)}")
 
 
 def test_no_model_requested_is_not_an_error():

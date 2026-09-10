@@ -1151,10 +1151,20 @@ def export_status(name: str = None):
             "bitrate": export.DEFAULT_BITRATE}
 
 
-def export_filename(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
+def _export_stem(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
     title = (values.get("title") or "").strip() or (volume_entry.get("title") or f"{book_name} {number}")
-    safe = "".join(ch for ch in title if ch.isalnum() or ch in " -_.,'()").strip() or f"Volume {number}"
-    return f"{safe}.m4b"
+    safe = "".join(ch for ch in title if ch.isalnum() or ch in " -_.,'()").strip()
+    return safe.rstrip(" .") or f"Volume {number}"
+
+
+def export_filename(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
+    return f"{_export_stem(values, volume_entry, book_name, number)}.m4b"
+
+
+def chapter_export_dirname(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
+    """The folder the per-chapter export writes into. Same name as the .m4b
+    would carry, without the extension, so the two sit side by side."""
+    return _export_stem(values, volume_entry, book_name, number)
 
 
 class ExportMetadata(BaseModel):
@@ -1234,6 +1244,42 @@ def export_volume_endpoint(req: ExportRequest):
 
     job_id = _start_job(run, name, kind="export")
     return {"job_id": job_id, "destination": str(destination)}
+
+
+@app.post("/api/export/chapters")
+def export_chapters_endpoint(req: ExportRequest):
+    """Write one file per chapter into a folder, as a background job.
+
+    The other delivery shape, for a serial released an episode at a time.
+    Same finished audio, same encoder settings and the same chapter marks the
+    .m4b would embed -- it only differs in where the cuts land on disk.
+    """
+    name = config.book_name()
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    chapters = _read_chapters(name)
+    stored = export.read_metadata(_book_dir(name), name)
+    values = stored.get(str(req.volume), {})
+    entry = next((v for v in _read_volumes(name) if (v.get("volume") or 1) == req.volume), None)
+    if entry is None:
+        raise HTTPException(404, f"No volume {req.volume} in this project.")
+
+    # A folder of its own, named like the .m4b would be, so both exports can
+    # sit in the same destination without either one hiding the other.
+    out_dir = _resolve_destination(name, req.destination) / chapter_export_dirname(
+        values, entry, name, req.volume)
+    cover = Path(values["cover"]) if values.get("cover") and Path(values["cover"]).is_file() else None
+    tags = export.tags_for(values, entry.get("title") or name)
+    vault = config.vault_path()
+
+    def run(progress_callback, cancel_event):
+        return export.export_chapters(
+            vault, name, text, chapters, req.volume, destination=out_dir, tags=tags,
+            cover=cover, characters=_load_characters_or_none(name),
+            bitrate=req.bitrate or export.DEFAULT_BITRATE,
+            progress_callback=progress_callback, cancel_event=cancel_event)
+
+    job_id = _start_job(run, name, kind="export")
+    return {"job_id": job_id, "destination": str(out_dir)}
 
 
 @app.get("/api/export/download")

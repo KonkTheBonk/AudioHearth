@@ -1,8 +1,15 @@
-"""Stage 6: package finished chapter audio into one m4b per volume.
+"""Stage 6: package finished chapter audio for delivery.
 
-An m4b is an MP4 container (the `ipod` muxer) holding AAC audio, embedded
-chapter markers and cover art -- what every audiobook player expects, and
-what makes 16 hours navigable instead of one undifferentiated file.
+Two shapes, from the same finished audio and the same chapter marks:
+
+  * One .m4b per volume. An MP4 container (the `ipod` muxer) holding AAC
+    audio, embedded chapter markers and cover art -- what every audiobook
+    player expects, and what makes 16 hours navigable instead of one
+    undifferentiated file.
+  * One .m4a per chapter, in a folder. How serialised fiction is usually
+    listened to, and the only shape a player with no chapter support can
+    navigate. Cut at exactly the marks the m4b would have embedded, so the
+    two can never disagree about where a chapter begins.
 
 Three things this deliberately does NOT do:
 
@@ -368,6 +375,146 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     return {"volume": volume, "path": str(destination), "bytes": size,
             "chapters": len(entries), "markers": len(markers), "seconds": total_seconds,
             "titles": markers}
+
+
+# -- one file per chapter -----------------------------------------------------
+# The other shape an audiobook ships in, and the one an episodic serial wants:
+# a folder of numbered files rather than a single navigable m4b. Same finished
+# chapter audio, same encoder settings, cut at the same chapter marks the m4b
+# would have embedded -- so the two exports can never disagree about where a
+# chapter starts.
+
+# A marker landing within a few seconds of the one before it is an artifact of
+# reconstruction, not a chapter. Emitting it would produce a file of a few
+# seconds sitting between two real ones.
+MIN_SEGMENT_SECONDS = 5.0
+
+# Zero-padded so a plain alphabetical listing is reading order. That is the
+# only ordering some older players offer, and the reason to number at all.
+def _safe_name(title: str, fallback: str) -> str:
+    safe = "".join(ch for ch in (title or "") if ch.isalnum() or ch in " -_.,'()").strip()
+    # Trailing dots and spaces are legal here and invalid on other filesystems
+    # the folder may later be copied to.
+    return safe.rstrip(" .") or fallback
+
+
+def chapter_filename(position: int, title: str, total: int) -> str:
+    width = max(2, len(str(total)))
+    return f"{position:0{width}d} - {_safe_name(title, f'Chapter {position}')}.m4a"
+
+
+def chapter_segments(entries: list) -> list:
+    """[{path, start, duration, title}] -- one per chapter, across every unit.
+
+    A unit wav can hold several of the book's chapters (short ones are merged
+    into one extraction unit), so each `marks` entry becomes its own segment.
+    When the marks could not be trusted, volume_chapters has already collapsed
+    them to a single mark at 0 -- and this then emits the whole unit as one
+    file, which is the right answer rather than a guess at where to cut.
+    """
+    segments = []
+    for entry in entries:
+        marks = entry.get("marks") or [(0.0, entry["title"])]
+        bounds = []
+        for offset, title in marks:
+            # Drop a mark that sits on top of the previous one; keep the
+            # earlier title, which is the one that opened the section.
+            if bounds and offset - bounds[-1][0] < MIN_SEGMENT_SECONDS:
+                continue
+            bounds.append((max(0.0, float(offset)), title))
+        if not bounds:
+            bounds = [(0.0, entry["title"])]
+        for index, (offset, title) in enumerate(bounds):
+            end = bounds[index + 1][0] if index + 1 < len(bounds) else entry["seconds"]
+            duration = end - offset
+            if duration <= 0:
+                continue
+            segments.append({"path": entry["path"], "start": offset, "duration": duration,
+                             "title": title or entry["title"], "label": entry["label"]})
+    return segments
+
+
+def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list, volume: int, *,
+                    destination: Path, tags: dict = None, cover: Path = None,
+                    characters: list = None, bitrate: str = DEFAULT_BITRATE,
+                    progress_callback=None, cancel_event=None) -> dict:
+    """Write one .m4a per chapter into `destination`. Returns a summary dict.
+
+    Every file carries the album/artist tags and the cover, and a track number
+    out of the total, because that is what makes a folder of files read as one
+    audiobook in a player rather than as loose tracks.
+    """
+    def report(message, **extra):
+        if progress_callback:
+            progress_callback({"message": message, **extra})
+
+    entries = volume_chapters(vault_path, book_name, text, chapters, volume, characters=characters)
+    if not entries:
+        raise ExportError(f"Volume {volume} has no rendered chapter audio to export.")
+    segments = chapter_segments(entries)
+    if not segments:
+        raise ExportError(f"Volume {volume} produced no chapter segments to write.")
+
+    tags = tags or {}
+    total_seconds = sum(s["duration"] for s in segments)
+    destination.mkdir(parents=True, exist_ok=True)
+    report(f"Writing {len(segments)} chapter file(s), {total_seconds / 3600:.2f}h, at {bitrate}...",
+           current=0, total=len(segments))
+
+    album = tags.get("album") or tags.get("title") or book_name
+    written, failures = [], []
+    for position, segment in enumerate(segments, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise ExportError("Export cancelled.")
+        out = destination / chapter_filename(position, segment["title"], len(segments))
+
+        # -ss BEFORE -i, with -t for the length: the source is PCM, so the
+        # seek is sample-accurate and there is nothing to be gained by
+        # decoding from the start of the file.
+        command = ["ffmpeg", "-y", "-hide_banner", "-nostdin",
+                   "-ss", f"{segment['start']:.3f}", "-t", f"{segment['duration']:.3f}",
+                   "-i", str(segment["path"])]
+        if cover is not None:
+            command += ["-i", str(cover)]
+        command += ["-map", "0:a"]
+        if cover is not None:
+            command += ["-map", "1:v", "-disposition:v", "attached_pic", "-c:v", "copy"]
+        command += ["-c:a", "aac", "-b:a", bitrate]
+        for key, value in {
+            "title": segment["title"],
+            "album": album,
+            "artist": tags.get("artist", ""),
+            "album_artist": tags.get("album_artist", ""),
+            "date": tags.get("date", ""),
+            "genre": tags.get("genre", "Audiobook"),
+            "comment": tags.get("comment", ""),
+            "track": f"{position}/{len(segments)}",
+        }.items():
+            if value:
+                command += ["-metadata", f"{key}={value}"]
+        command += ["-movflags", "+faststart", "-loglevel", "error", str(out)]
+
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip()[-300:]
+            failures.append({"file": out.name, "error": detail})
+            report(f"FAILED {out.name}: {detail or 'no output'}", current=position, total=len(segments))
+            continue
+        written.append({"path": str(out), "title": segment["title"],
+                        "seconds": segment["duration"], "bytes": out.stat().st_size})
+        report(f"{out.name} ({segment['duration'] / 60:.1f} min)",
+               current=position, total=len(segments))
+
+    if failures and not written:
+        raise ExportError(f"Every chapter failed to encode. First: {failures[0]['error']}")
+
+    size = sum(f["bytes"] for f in written)
+    report(f"Wrote {len(written)} file(s) to {destination.name} -- {size / 1e6:.0f} MB, "
+           f"{total_seconds / 3600:.2f}h." + (f" {len(failures)} failed." if failures else ""),
+           current=len(segments), total=len(segments))
+    return {"volume": volume, "directory": str(destination), "files": written,
+            "chapters": len(written), "failed": failures, "bytes": size,
+            "seconds": total_seconds, "titles": [f["title"] for f in written]}
 
 
 # -- cover art ---------------------------------------------------------------

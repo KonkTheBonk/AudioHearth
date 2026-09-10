@@ -613,6 +613,8 @@ async function loadExportStatus() {
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
           <button class="btn btn-primary" data-export-run="${v.volume}">Export book ${v.volume}</button>
+          <button class="btn btn-secondary" data-export-chapters="${v.volume}"
+                  title="One .m4a per chapter in a folder, cut at the same marks the .m4b embeds.">One file per chapter</button>
           <button class="btn btn-secondary" data-export-cover="${v.volume}">${v.cover ? "Replace cover" : "Add cover"}</button>
           <input type="file" accept="image/jpeg,image/png" data-export-cover-input="${v.volume}" style="display:none">
           ${v.exported ? `<a class="btn btn-secondary" href="/api/export/download?volume=${v.volume}" download>Download</a>` : ""}
@@ -662,29 +664,38 @@ async function loadExportStatus() {
     });
   }
 
+  // Both delivery shapes take the same request and the same job panel; they
+  // differ only in which endpoint packages the audio.
+  async function startExport(endpoint, volume) {
+    // Blur first so an edit still focused is saved before the encode reads it.
+    if (document.activeElement && document.activeElement.dataset.exportField) document.activeElement.blur();
+    await new Promise(r => setTimeout(r, 120));
+    for (const b of list.querySelectorAll(EXPORT_BUTTONS)) b.disabled = true;
+    try {
+      const { job_id, destination } = await api(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          volume: Number(volume),
+          destination: document.getElementById("export-dir").value || null,
+          bitrate: document.getElementById("export-bitrate").value,
+        }),
+      });
+      consoleLog(`Exporting to ${destination}`);
+      attachJob("export", job_id);
+    } catch (e) {
+      document.getElementById("export-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+      for (const b of list.querySelectorAll(EXPORT_BUTTONS)) b.disabled = false;
+    }
+  }
+
   for (const btn of list.querySelectorAll("[data-export-run]")) {
-    btn.addEventListener("click", async () => {
-      // Blur first so an edit still focused is saved before the encode reads it.
-      if (document.activeElement && document.activeElement.dataset.exportField) document.activeElement.blur();
-      await new Promise(r => setTimeout(r, 120));
-      for (const b of list.querySelectorAll("[data-export-run]")) b.disabled = true;
-      try {
-        const { job_id, destination } = await api("/api/export/volume", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            volume: Number(btn.dataset.exportRun),
-            destination: document.getElementById("export-dir").value || null,
-            bitrate: document.getElementById("export-bitrate").value,
-          }),
-        });
-        consoleLog(`Exporting to ${destination}`);
-        attachJob("export", job_id);
-      } catch (e) {
-        document.getElementById("export-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
-        for (const b of list.querySelectorAll("[data-export-run]")) b.disabled = false;
-      }
-    });
+    btn.addEventListener("click", () =>
+      reportFailure(startExport("/api/export/volume", btn.dataset.exportRun)));
+  }
+  for (const btn of list.querySelectorAll("[data-export-chapters]")) {
+    btn.addEventListener("click", () =>
+      reportFailure(startExport("/api/export/chapters", btn.dataset.exportChapters)));
   }
 }
 
@@ -2738,6 +2749,10 @@ function renderSummary(el, payload, summaries) {
 // and by reattachActiveJobs() (re-attaching to one already running after a
 // page reload, since jobs.py now keeps full history instead of a one-shot
 // queue a reload could silently drain).
+// Both export buttons are disabled for the duration of either export: they
+// write into the same destination and share one job panel.
+const EXPORT_BUTTONS = "[data-export-run], [data-export-chapters]";
+
 const JOB_UI = {
   // A crawl is the only job that can run before the project holds a book, so
   // its progress belongs in the import panel rather than a stage panel.
@@ -2893,11 +2908,18 @@ const JOB_UI = {
     onDone: async (payload) => {
       if (payload.status !== "failed" && payload.result) {
         const r = payload.result;
+        // Two shapes: one .m4b (`path`) or a folder of chapter files
+        // (`directory`). Reading r.path unconditionally threw on the latter.
+        const what = r.directory
+          ? `${r.chapters} file(s) into ${escapeHtml(r.directory.split("/").pop())}/`
+          : `${escapeHtml(String(r.path || "").split("/").pop())}`;
+        const failed = (r.failed || []).length
+          ? ` <b>${r.failed.length} chapter(s) failed to encode.</b>` : "";
         document.getElementById("export-summary").innerHTML =
-          `<div class="ab-summary">Wrote ${r.path.split("/").pop()} &mdash; ${(r.bytes / 1e6).toFixed(0)} MB, ` +
-          `${r.chapters} chapter(s), ${(r.seconds / 3600).toFixed(2)}h.</div>`;
+          `<div class="ab-summary">Wrote ${what} &mdash; ${(r.bytes / 1e6).toFixed(0)} MB, ` +
+          `${r.chapters} chapter(s), ${(r.seconds / 3600).toFixed(2)}h.${failed}</div>`;
       }
-      for (const b of document.querySelectorAll("[data-export-run]")) b.disabled = false;
+      for (const b of document.querySelectorAll(EXPORT_BUTTONS)) b.disabled = false;
       state.exportLoaded = false;
       await loadExportStatus();
     },

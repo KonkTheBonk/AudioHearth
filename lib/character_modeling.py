@@ -10,6 +10,7 @@ from pathlib import Path
 
 import characters_store
 import fileio
+import errlog
 import generic_cast
 import llm
 import paragraphs
@@ -2363,10 +2364,17 @@ def resolve_orphan_speakers(
                 _, info, result = future.result()
             except Exception as e:
                 progress_callback({"message": f"[{completed}/{len(orphans)}] {label}: failed ({e!r})", "current": completed, "total": len(orphans)})
+                # A whole run failing identically is almost never the model
+                # being indecisive -- it is one cause repeated. Recording the
+                # exception is what tells those two apart afterwards.
+                errlog.record("orphan_speaker", f"{label}: demographics inference raised",
+                              exc=e, book=book_name, label=label)
                 failed.append(label)
                 continue
             if result is None:
                 progress_callback({"message": f"[{completed}/{len(orphans)}] {label}: failed (every retry returned an invalid response)", "current": completed, "total": len(orphans)})
+                errlog.record("orphan_speaker", f"{label}: every retry returned an invalid response",
+                              book=book_name, label=label, model=llm.DEFAULT_MODEL)
                 failed.append(label)
                 continue
             demographics[label] = result

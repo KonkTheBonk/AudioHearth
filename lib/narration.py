@@ -15,6 +15,7 @@ The emotion lives in *which* reference clip is cloned from, not in an
 instruct at clone time -- voice_clone's `instruct` is confirmed inert on
 this deployment regardless of what's passed, so it isn't passed at all.
 """
+import errlog
 import hashlib
 import json
 import os
@@ -668,6 +669,14 @@ def _repair_runaway_unit(
         if recovered is None:
             if progress_callback:
                 progress_callback({"message": f"chunk {unit['index']}: sentence {i + 1}/{len(sentences)} ran away on every seed tried -- leaving the chunk failed."})
+            # A chunk abandoned here leaves a jump-cut in the finished audio
+            # and nothing in the file says so: assembly concatenates the
+            # chunks that succeeded and moves on. The console line scrolls
+            # past during a run hours long, so it is recorded too.
+            errlog.record("narration_chunk",
+                          f"chunk {unit['index']}: sentence {i + 1}/{len(sentences)} ran away on every seed",
+                          chunk=unit.get("index"), voice=voice_name, seed=seed,
+                          sentences=len(sentences), chars=len(sentence))
             _cleanup()
             return False
         pieces.append(recovered)

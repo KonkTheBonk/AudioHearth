@@ -124,7 +124,7 @@ def _resolve(base_url: str = None) -> str:
 # resolution at ~20,800, both far inside it once resolve_max_tokens has taken
 # its cut. Stages needing one enormous slot use BIG_CONTEXT_MODEL instead,
 # which is unaffected by this.
-DEFAULT_MODEL = "Gemma 4 12B (QAT) - MTP - 5 Workers"
+DEFAULT_MODEL = "Gemma 4 12B QAT Q4_K_XL - 60k x5 - MTP"
 DEFAULT_MODEL_PARALLEL_SLOTS = 5
 # NOTE: this string must match a preset the router actually serves. It did
 # not for six days: the preset was renamed to "... - MTP - Big Context MTP"
@@ -535,7 +535,18 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
     # Before spending retries: a name the router does not serve can never
     # succeed, and the resulting silent fallback is far more expensive to
     # diagnose than a loud failure here.
-    assert_model_available(chat_kwargs.get("model"), chat_kwargs.get("base_url"))
+    #
+    # `or DEFAULT_MODEL` is the whole point. chat() defaults its `model`
+    # argument to DEFAULT_MODEL, so a caller that names no preset is still
+    # asking for a specific one -- and passing the bare None straight through
+    # meant the guard returned immediately and never checked the name almost
+    # every stage actually uses. Found live: DEFAULT_MODEL was left pointing
+    # at a preset that had been renamed, and instead of one loud
+    # ModelNotServedError, every orphan-speaker inference failed
+    # individually and reported itself as "every retry returned an invalid
+    # response" -- a config error wearing the costume of a model that could
+    # not make up its mind.
+    assert_model_available(chat_kwargs.get("model") or DEFAULT_MODEL, chat_kwargs.get("base_url"))
 
     # The caller's max_tokens is a CEILING (its own latency tolerance), not
     # the budget. The budget is whatever the slot can actually serve after

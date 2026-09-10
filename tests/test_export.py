@@ -156,5 +156,153 @@ def main() -> int:
     return 1 if failures else 0
 
 
+# -- one file per chapter ----------------------------------------------------
+# ffmpeg is stubbed throughout: what is under test is where the cuts land and
+# what each file is told about itself, not whether the encoder works.
+
+def _entry(label, seconds, marks):
+    return {"label": label, "title": f"Chapter {label}", "path": Path(f"/audio/{label}.wav"),
+            "seconds": seconds, "marks": marks}
+
+
+def test_chapter_files_sort_in_reading_order():
+    """Zero-padded because a plain alphabetical listing is the only ordering
+    some older players offer -- "10" must not land between "1" and "2"."""
+    check("padding at 9", export.chapter_filename(1, "One", 9), "01 - One.m4a")
+    check("padding at 120", export.chapter_filename(7, "Seven", 120), "007 - Seven.m4a")
+    names = [export.chapter_filename(i, f"C{i}", 12) for i in (1, 2, 10, 12)]
+    check("sorts as written", sorted(names), names)
+
+
+def test_a_chapter_title_is_made_safe_for_a_filesystem():
+    check("separators dropped", export.chapter_filename(1, "Book 1/2: what?", 5),
+          "01 - Book 12 what.m4a")
+    check("trailing dot trimmed", export.chapter_filename(2, "Mr. Smith.", 5),
+          "02 - Mr. Smith.m4a")
+    check("empty title falls back", export.chapter_filename(3, "///", 5), "03 - Chapter 3.m4a")
+
+
+def test_a_unit_holding_several_chapters_becomes_several_files():
+    """Short chapters are merged into one extraction unit, so one wav can hold
+    several of the book's own chapters. Each becomes its own file, cut at the
+    mark the .m4b would have embedded."""
+    segments = export.chapter_segments([_entry("1-3", 900.0, [(0.0, "One"), (300.0, "Two"), (600.0, "Three")])])
+    check("three files", [s["title"] for s in segments], ["One", "Two", "Three"])
+    check("starts", [s["start"] for s in segments], [0.0, 300.0, 600.0])
+    check("durations", [s["duration"] for s in segments], [300.0, 300.0, 300.0])
+    check("last runs to the end of the file", segments[-1]["start"] + segments[-1]["duration"], 900.0)
+
+
+def test_a_unit_with_one_mark_exports_whole():
+    """When the marks could not be trusted, volume_chapters collapses them to
+    a single mark at 0. Exporting the unit intact is the right answer there --
+    better one file than a cut at a guessed offset."""
+    segments = export.chapter_segments([_entry("7", 1200.0, [(0.0, "Seven")])])
+    check("one file", len(segments), 1)
+    check("covers the whole unit", segments[0]["duration"], 1200.0)
+
+
+def test_a_marker_on_top_of_another_does_not_become_its_own_file():
+    """Reconstructed offsets can land two marks within a second of each other.
+    That is an artifact, and emitting it puts a two-second file between two
+    real chapters."""
+    segments = export.chapter_segments([_entry("1", 600.0, [(0.0, "One"), (1.5, "Stray"), (300.0, "Two")])])
+    check("the stray mark is dropped", [s["title"] for s in segments], ["One", "Two"])
+    check("and its time stays with the chapter that opened", segments[0]["duration"], 300.0)
+
+
+def test_every_unit_in_the_volume_is_carried_through():
+    segments = export.chapter_segments([
+        _entry("1", 100.0, [(0.0, "One")]),
+        _entry("2-3", 200.0, [(0.0, "Two"), (100.0, "Three")]),
+    ])
+    check("four chapters across two units", [s["title"] for s in segments], ["One", "Two", "Three"])
+    check("each names its source wav", [s["path"].name for s in segments],
+          ["1.wav", "2-3.wav", "2-3.wav"])
+
+
+class _FakeRun:
+    """Records the ffmpeg command lines and writes a plausible output file."""
+
+    def __init__(self):
+        self.commands = []
+
+    def __call__(self, command, **kwargs):
+        self.commands.append(command)
+        Path(command[-1]).write_bytes(b"\0" * 1024)
+        class Result:
+            returncode = 0
+            stderr = ""
+        return Result()
+
+
+def _run_export(tmp, entries, tags=None, cover=None):
+    import subprocess as real_subprocess
+    fake = _FakeRun()
+    saved_run, saved_chapters = export.subprocess.run, export.volume_chapters
+    export.subprocess.run = fake
+    export.volume_chapters = lambda *a, **k: entries
+    try:
+        result = export.export_chapters(Path("/vault"), "Book", "text", [], 1,
+                                        destination=Path(tmp), tags=tags or {}, cover=cover)
+    finally:
+        export.subprocess.run = saved_run
+        export.volume_chapters = saved_chapters
+    return fake, result
+
+
+def test_each_file_is_cut_at_its_own_offset():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        fake, result = _run_export(tmp, [_entry("1-2", 600.0, [(0.0, "One"), (240.0, "Two")])])
+        check("two files written", result["chapters"], 2)
+        first, second = fake.commands
+        check("first starts at 0", first[first.index("-ss") + 1], "0.000")
+        check("first runs to the mark", first[first.index("-t") + 1], "240.000")
+        check("second starts at the mark", second[second.index("-ss") + 1], "240.000")
+        check("second runs to the end", second[second.index("-t") + 1], "360.000")
+        # -ss must precede -i, or it seeks the output rather than the input.
+        assert first.index("-ss") < first.index("-i"), "-ss landed after -i"
+
+
+def test_every_file_carries_the_album_tags_that_group_it():
+    """A folder of loose tracks is not an audiobook. The album, the author and
+    a track number out of the total are what make a player show them as one."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tags = {"title": "Zenith", "album": "Zenith", "artist": "Nobody", "album_artist": "Nobody"}
+        fake, result = _run_export(tmp, [_entry("1-2", 600.0, [(0.0, "One"), (300.0, "Two")])], tags=tags)
+        for position, command in enumerate(fake.commands, start=1):
+            meta = [command[i + 1] for i, a in enumerate(command) if a == "-metadata"]
+            check(f"track {position}", f"track={position}/2" in meta, True)
+            check(f"album on {position}", "album=Zenith" in meta, True)
+            check(f"artist on {position}", "artist=Nobody" in meta, True)
+        check("titles are per chapter",
+              [t for c in fake.commands for t in
+               [c[i + 1] for i, a in enumerate(c) if a == "-metadata"] if t.startswith("title=")],
+              ["title=One", "title=Two"])
+
+
+def test_the_cover_is_attached_to_every_file():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        cover = Path(tmp) / "cover.jpg"
+        cover.write_bytes(b"\xff\xd8\xff\xd9")
+        fake, _ = _run_export(tmp, [_entry("1", 60.0, [(0.0, "One")])], cover=cover)
+        command = fake.commands[0]
+        check("cover is an input", str(cover) in command, True)
+        check("and marked as the picture", "attached_pic" in command, True)
+
+
+def test_a_volume_with_no_rendered_audio_refuses():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            _run_export(tmp, [])
+        except export.ExportError:
+            return
+        raise AssertionError("exported a volume that has no audio")
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

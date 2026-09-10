@@ -33,6 +33,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+import errlog
 import seed_vc
 import tts
 
@@ -171,6 +172,11 @@ def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
             # job failed, and the UI just sees the console stop.
             job.error = f"{type(e).__name__}: {e}"
             job.push({"message": f"ERROR: {job.error}"})
+            # The SSE history dies with the process, and a failed run is
+            # exactly what someone reads about afterwards. errlog never
+            # raises, so this cannot make a failure worse.
+            errlog.record("job", f"{job.kind or 'job'} failed", exc=e,
+                          job_id=job.id, kind=job.kind, book=job.book_name)
             job.status = "failed"
         finally:
             # After the status assignments above, never before: this job must
