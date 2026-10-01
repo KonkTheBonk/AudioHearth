@@ -254,6 +254,9 @@ def _probe_tts(c: dict, lines: int) -> dict:
     except tts.TTSError as e:
         result = {"error": ("out of memory at this batch size -- lower the lines per batch"
                             if narration._is_oom_error(str(e)) else str(e))}
+        # Apply must not hand back a card whose server is still coming up.
+        if tts.is_restarting(str(e)) and not tts.wait_for_restart(base_url=c["url"]):
+            result["error"] += " (the TTS server restarted to release the memory and has not come back)"
     finally:
         stop.set()
         sampler.join()

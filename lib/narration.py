@@ -917,6 +917,17 @@ def _synthesize_batch_with_backoff(
             return entries
         except tts.TTSError as e:
             message = str(e)
+            restarted = tts.is_restarting(message)
+            if restarted:
+                # The server exits after an OOM so a clean process replaces it
+                # (it used to keep ~13 GB that no unload freed, and every retry
+                # failed). Wait for the new one; a server that never comes back
+                # is reported as unreachable, so the pool hands the batch on.
+                if progress_callback:
+                    progress_callback({"message": f"TTS server {base_url or ''} ran out of GPU memory and is restarting -- waiting for it..."})
+                if not tts.wait_for_restart(base_url=base_url):
+                    raise tts.TTSError(f"Cannot reach the TTS server at {base_url} -- it restarted after running "
+                                       f"out of GPU memory and did not come back ({message})")
             if _is_oom_error(message) or _is_timeout_error(message):
                 if len(batch) == 1:
                     # Confirmed live: a single item can still OOM even right
@@ -930,7 +941,8 @@ def _synthesize_batch_with_backoff(
                     if attempt < max_retries - 1:
                         if progress_callback:
                             progress_callback({"message": f"single item still hit the VRAM limit -- unloading model and retrying (attempt {attempt + 2}/{max_retries})..."})
-                        tts.unload(base_url=base_url)
+                        if not restarted:   # a new process holds nothing to unload
+                            tts.unload(base_url=base_url)
                         continue
                     chunk_hash = _hash_chunk(batch[0]["text"], batch[0]["voice_name"], batch[0]["seed"], batch[0]["temperature"])
                     reason = "out of GPU memory" if _is_oom_error(message) else "timed out"

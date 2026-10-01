@@ -134,6 +134,35 @@ def is_available(base_url: str = None) -> bool:
         return False
 
 
+def is_restarting(message: str) -> bool:
+    """Whether a failed call's message is the server's out-of-memory 507 that
+    announces its own restart (ai-tts qwen3-tts/server/app.py, TTS_RESTART_ON_OOM)."""
+    return "TTS server is restarting" in message
+
+
+def wait_for_restart(base_url: str = None, timeout: float = 180.0) -> bool:
+    """Wait for the process that REPLACES the one that announced its restart.
+
+    Polling /health alone is not enough: right after the 507 the old process
+    may still answer for a moment. Whichever answers after the server was seen
+    down, or with a different `started` than the first answer, is the new one.
+    False if none did within `timeout` -- e.g. a container without a restart
+    policy, which stays down.
+    """
+    deadline = time.monotonic() + timeout
+    first_started, seen_down = None, False
+    while time.monotonic() < deadline:
+        try:
+            started = _get("/health", base_url).get("started")
+            if seen_down or (first_started is not None and started != first_started):
+                return True
+            first_started = started
+        except TTSError:
+            seen_down = True
+        time.sleep(1.0)
+    return False
+
+
 def list_models(base_url: str = None) -> List[Dict[str, Any]]:
     """Configured presets, each with whether it's downloaded and whether it's resident."""
     return _get("/v1/models", base_url)["data"]

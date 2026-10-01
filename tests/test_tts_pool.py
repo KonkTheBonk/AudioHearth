@@ -306,6 +306,121 @@ def test_rocm_out_of_memory_is_recognised():
     assert narration._is_oom_error("HIP out of memory. Tried to allocate 2.00 GiB")
 
 
+RESTARTING = ("/v1/voice_clone failed (507): Out of GPU memory: CUDA out of memory. "
+              "-- the TTS server is restarting to release it")
+
+
+class _OomOnce(_FakeServers):
+    """The first call on `url` fails with the server's restart-announcing 507."""
+
+    def __init__(self, root, url):
+        super().__init__(root)
+        self.oom_url, self.fired = url, False
+
+    def synthesize(self, text, voice, output_path=None, base_url=None, **params):
+        if (base_url or PRIMARY) == self.oom_url and not self.fired:
+            self.fired = True
+            raise tts.TTSError(RESTARTING)
+        return super().synthesize(text, voice, output_path=output_path, base_url=base_url, **params)
+
+
+def _with_restart(comes_back, check):
+    saved = tts.wait_for_restart
+    waited = []
+    tts.wait_for_restart = lambda base_url=None, timeout=180.0: waited.append(base_url) or comes_back
+    try:
+        check(waited)
+    finally:
+        tts.wait_for_restart = saved
+
+
+def test_an_oom_restart_is_waited_out_and_the_batch_retried():
+    """The server exits after an OOM so a clean process replaces it (it used to
+    keep ~13 GB no unload freed). Narration waits for the new process, then
+    splits the batch as for any OOM -- and does not unload a fresh process."""
+    def batch(tmp):
+        servers = _OomOnce(tmp, PRIMARY)
+
+        def run(waited):
+            results = _run(servers, _units(6), [PRIMARY])
+            assert all(r["status"] == "done" for r in results), results
+            assert waited == [PRIMARY], waited
+        _with_restart(True, run)
+
+    def single_line(tmp):
+        servers, unloads = _OomOnce(tmp, PRIMARY), []
+        saved = (narration._OUTPUT_MOUNT_ROOT, tts.synthesize, narration._qwen_tts_vram_mib, tts.unload)
+        narration._OUTPUT_MOUNT_ROOT, tts.synthesize = tmp, servers.synthesize
+        narration._qwen_tts_vram_mib = lambda: None
+        tts.unload = lambda base_url=None: unloads.append(base_url) or True
+        try:
+            def run(waited):
+                local = tmp / "narration/raw"
+                local.mkdir(parents=True)
+                entries = narration._synthesize_batch_with_backoff(
+                    _units(1), "A", 1, 0.7, local, "narration/raw/_batch_0000", base_url=PRIMARY)
+                assert [e["status"] for e in entries] == ["done"], entries
+                assert waited == [PRIMARY], waited
+            _with_restart(True, run)
+        finally:
+            narration._OUTPUT_MOUNT_ROOT, tts.synthesize, narration._qwen_tts_vram_mib, tts.unload = saved
+        assert unloads == [], f"unloaded a process that had just started: {unloads}"
+
+    _with_tmp(batch)
+    _with_tmp(single_line)
+
+
+def test_a_server_that_does_not_come_back_hands_its_batch_on():
+    def check(tmp):
+        servers = _OomOnce(tmp, EXTRA)
+        messages = []
+
+        def run(waited):
+            results = _run(servers, _units(10), [PRIMARY, EXTRA],
+                           progress_callback=lambda e: messages.append(e.get("message", "")))
+            assert all(r["status"] == "done" for r in results), results
+            assert waited == [EXTRA], waited
+        _with_restart(False, run)
+        assert any("restarting" in m for m in messages), messages
+        assert any("stopped answering" in m for m in messages), "the extra must leave the pool"
+    _with_tmp(check)
+
+
+def test_wait_for_restart_tells_the_new_process_from_the_old():
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    def waits(answers, timeout=10):
+        """answers: `started` values /health returns in turn; None = down."""
+        replies = iter(answers)
+
+        def get(path, base_url=None):
+            started = next(replies, answers[-1])
+            if started is None:
+                raise tts.TTSError("Cannot reach the TTS server")
+            return {"status": "ok", "started": started}
+        saved = tts._get, tts.time
+        tts._get, tts.time = get, Clock()
+        try:
+            return tts.wait_for_restart(PRIMARY, timeout=timeout)
+        finally:
+            tts._get, tts.time = saved
+
+    assert waits([1.0, 1.0, 2.0]), "the old process answering first must not end the wait early"
+    assert waits([None, None, 2.0]), "anything answering after the server was down is the new one"
+    assert waits([1.0, None, 1.5])
+    assert not waits([1.0]), "the old process still answering is not a restart"
+    assert not waits([None]), "a server that stays down is reported, not waited on forever"
+    assert tts.is_restarting(RESTARTING) and narration._is_oom_error(RESTARTING)
+    assert not tts.is_restarting("/v1/voice_clone failed (507): Out of GPU memory: CUDA out of memory.")
+
+
 def test_pooled_run_waits_for_the_llm_and_survives_one_bad_chapter():
     """#62: the pooled path skipped the LLM wait, and one chapter's assembly
     error failed the job with every later chapter left unassembled."""
