@@ -538,6 +538,46 @@ def test_a_duplicate_container_is_reported_as_not_bound():
         tts.list_voices, tts_mounts.project_containers = original_list, original_containers
 
 
+def test_more_services_is_not_a_duplicate():
+    """Found the day the LLM workers joined the ai-tts project (2026-10-01):
+    the check compared the container TOTAL with the TTS service count, so a
+    healthy four-container stack read as "a duplicate under the other naming
+    convention" on every project load. Duplicates are per service."""
+    root = _tmp()
+    project = projects.create(root, "A Book")
+    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+
+    import tts
+    original_list, original_containers = tts.list_voices, tts_mounts.project_containers
+    try:
+        tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
+        tts_mounts.project_containers = lambda **kw: [
+            "ai-tts_qwen3-tts_1", "ai-tts_seed-vc_1", "ai-tts_llm-4070_1", "ai-tts_llm-r9700_1"]
+        healthy = tts_mounts.verify_bound(project)
+        assert healthy["bound"] is True and "stray" not in healthy, healthy
+
+        tts_mounts.project_containers = lambda **kw: [
+            "ai-tts_qwen3-tts_1", "ai-tts_llm-4070_1", "ai-tts_llm-r9700_1",
+            "ai-tts_seed-vc_1", "ai-tts-seed-vc-1"]
+        dup = tts_mounts.verify_bound(project)
+        assert dup["bound"] is False and sorted(dup["stray"]) == ["ai-tts-seed-vc-1", "ai-tts_seed-vc_1"], dup
+    finally:
+        tts.list_voices, tts_mounts.project_containers = original_list, original_containers
+
+
+def test_a_project_switch_brings_the_llm_workers_back():
+    """`down` stops the whole compose project, LLM workers included."""
+    assert set(tts_mounts.LLM_SERVICES) <= set(tts_mounts.ALL_SERVICES)
+    calls = []
+    original = tts_mounts._compose
+    tts_mounts._compose = lambda *args, timeout: calls.append(args) or type("R", (), {"returncode": 0})()
+    try:
+        tts_mounts.start_containers()
+    finally:
+        tts_mounts._compose = original
+    assert calls and {"llm-4070", "llm-r9700", "qwen3-tts", "seed-vc"} <= set(calls[0]), calls
+
+
 def test_an_unaskable_podman_is_not_read_as_no_containers():
     """podman deadlocks under exactly the conditions this diagnoses -- it did
     during the first migration -- so an empty list there would be a lie."""

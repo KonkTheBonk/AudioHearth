@@ -118,7 +118,9 @@ Each row has a **Test** button that reports "nothing answered" separately from "
 
 Resolution order per service: an explicit argument in code → `AUDIOBOOK_LLM_URL` / `AUDIOBOOK_TTS_URL` / `AUDIOBOOK_SEED_VC_URL` → the saved config → the built-in default. An address pinned by environment shows as read-only in the UI rather than accepting an edit it would ignore.
 
-Addresses are stored as a **list** per service, of which the first enabled one is used. That is deliberate groundwork for running several backends at once (two machines sharing one queue); the scheduler for it does not exist yet, and the UI says so.
+Addresses are stored as a **list** per service. For the **LLM, every enabled backend is used**: backends that serve the same model id form a pool, and each call goes to the one with the most free slots (`lib/llm.py`, "backend pool"). The reference setup runs one Gemma 12B per GPU — ai-tts's `llm-4070` (`:8092`) and `llm-r9700` (`:8093`), five slots each — plus ai-stack's model-router (`:8080`) so the larger models stay selectable per stage. TTS and seed-vc use only their first enabled entry. The settings panel edits the first address and keeps the rest.
+
+The one-card instances bypass model-router's VRAM guard, so the pipeline does that job itself: before a model loads it unloads whatever else is resident (waiting for any answer in flight on the router), and when its last job ends it unloads its own instances. It cannot stop an OpenCode or Open WebUI request loading a model through the router *during* a text stage — avoid that mid-run.
 
 ## Exposing the UI
 

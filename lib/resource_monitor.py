@@ -1,4 +1,5 @@
 import time
+from pathlib import Path
 
 import pynvml
 
@@ -49,40 +50,121 @@ def ensure_tts_not_loaded() -> None:
 
 
 def ensure_llm_not_loaded() -> None:
-    """Raise if the LLM router currently has a model resident.
+    """Raise if any LLM is resident on any backend behind the router.
 
-    Call this once at the start of any TTS-driving pipeline stage, for the
-    same 16GB-card reason as ensure_tts_not_loaded(). Checks both of
-    ai-stack's configured presets (--models-max 1 means only one can ever
-    be resident at a time, but either could be the one currently loaded).
-
-    Unlike the TTS side, there's no client-exposed unload for the LLM
-    router -- only its own --sleep-idle-seconds timer releases it -- so a
-    caller hitting this just has to wait it out or stop the router
-    manually. If the router isn't reachable, is_model_loaded() already
-    returns False for both, so this is a no-op rather than a false alarm.
+    Checks every model, not just this project's presets: on the pooled
+    R9700 + 4070 stack every preset spans both cards, so an OpenCode session's
+    27B (~10.7 GB on the 4070 by design) blocks TTS just as surely as the
+    pipeline's own Gemma (~4.5 GB) does.
     """
-    for model in (llm.DEFAULT_MODEL, llm.BIG_CONTEXT_MODEL):
-        if llm.is_model_loaded(model):
-            raise RuntimeError(
-                f"LLM router has {model!r} resident -- wait for its idle timer "
-                "or stop it manually before starting this TTS stage."
-            )
+    resident = llm.loaded_models()
+    if resident:
+        raise RuntimeError(
+            f"LLM resident: {', '.join(resident)} -- call wait_until_llm_unloaded() "
+            "before starting this TTS stage."
+        )
 
 
-def wait_until_llm_unloaded(timeout: float = 60.0, poll_interval: float = 2.0) -> None:
-    """Block until the LLM router's idle timer has released its model.
+def wait_until_llm_unloaded(timeout: float = 900.0, poll_interval: float = 2.0,
+                            progress_callback=None) -> None:
+    """Hand the GPUs from the LLM to TTS: unload every resident model, then
+    return once none is.
 
-    For a single script that needs both stacks in sequence (classify with
-    the LLM, then synthesize with TTS) -- there's no client-exposed unload
-    for the LLM router (see ensure_llm_not_loaded), so the only way to move
-    on to the TTS phase is to wait out its --sleep-idle-seconds timer
-    (tuned to 15s in ai-stack's docker-compose.yaml). Raises TimeoutError if
-    it doesn't clear in time, rather than silently proceeding into a VRAM
-    conflict.
+    Called at the start of every TTS-driving stage. It used to only WAIT, for
+    60 s, on the premise that the router had no client-side unload and slept
+    idle models after 15 s. Neither holds on the current ai-stack: models sleep
+    after 7200 s, so a voice job started within two hours of any LLM stage
+    timed out here, and model-router exposes POST /models/unload -- the handoff
+    its own compose file tells this pipeline to perform.
+
+    Two rules, both from model-router's design:
+      * Never cut an answer off. Wait for in-flight LLM answers to drain first
+        (/router/status), bounded by `timeout`. An answer still running at the
+        deadline raises rather than being killed.
+      * Unload everything resident, whoever loaded it, on every backend: the
+        pipeline's llm-4070 worker holds ~12 GB on the 4070 itself, and the
+        router's models span it too (x5 pooled ~4.5 GB, the 27B ~10.7 GB).
+        Unloading the R9700-only worker as well costs a few seconds' reload and
+        keeps this rule simple; placement-aware would let LLM and TTS overlap.
+
+    Not a lock: a client can load a model again after this returns. The
+    router knows nothing about TTS, so closing that needs TTS as a router lane.
+
+    Raises TimeoutError rather than proceeding into a VRAM conflict.
     """
+    def report(message):
+        if progress_callback:
+            progress_callback({"message": message})
+        else:
+            print(f"  {message}")
+
     deadline = time.monotonic() + timeout
-    while any(llm.is_model_loaded(model) for model in (llm.DEFAULT_MODEL, llm.BIG_CONTEXT_MODEL)):
+    resident = llm.loaded_models()
+    if not resident:
+        return
+
+    announced = False
+    while (busy := llm.router_inflight()):
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"LLM router still resident after {timeout}s -- didn't release in time")
+            raise TimeoutError(
+                f"{busy} LLM answer(s) still running after {timeout:.0f}s -- not cutting them off. "
+                f"Resident: {', '.join(resident)}. Retry once they finish."
+            )
+        if not announced:
+            report(f"Waiting for {busy} in-flight LLM answer(s) to finish before taking the GPUs...")
+            announced = True
         time.sleep(poll_interval)
+
+    report(f"Unloading {', '.join(resident)} to free the GPUs for TTS...")
+    for model in resident:
+        llm.unload(model)
+
+    while (resident := llm.loaded_models()):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"LLM still resident after {timeout:.0f}s: {', '.join(resident)}")
+        time.sleep(poll_interval)
+
+
+def _amd_gpus() -> list:
+    """AMD cards from sysfs -- amdgpu exposes VRAM counters there, so this
+    needs no ROCm tooling on the host (there is none: no rocm-smi/amd-smi)."""
+    gpus = []
+    for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
+        device = card / "device"
+        if "-" in card.name or not (device / "mem_info_vram_total").is_file():
+            continue
+        try:
+            if (device / "vendor").read_text().strip() != "0x1002":
+                continue
+            total = int((device / "mem_info_vram_total").read_text())
+            used = int((device / "mem_info_vram_used").read_text())
+        except (OSError, ValueError):
+            continue
+        gpus.append({"name": "AMD GPU", "pci": device.resolve().name,
+                     "total": total, "used": used, "free": total - used})
+    return gpus
+
+
+def query_gpus() -> list:
+    """Every GPU's VRAM, NVIDIA via NVML and AMD via sysfs, in bytes.
+
+    query_vram() alone reports NVML device 0 -- the 4070, which is the card
+    TTS uses but only one of the two the pooled LLM spans. Either source
+    failing drops its cards, not the whole answer.
+    """
+    gpus = []
+    try:
+        pynvml.nvmlInit()
+        try:
+            for i in range(pynvml.nvmlDeviceGetCount()):
+                handle = pynvml.nvmlDeviceGetHandleByIndex(i)
+                info = pynvml.nvmlDeviceGetMemoryInfo(handle)
+                name = pynvml.nvmlDeviceGetName(handle)
+                gpus.append({"name": name.decode() if isinstance(name, bytes) else name,
+                             "pci": pynvml.nvmlDeviceGetPciInfo(handle).busId,
+                             "total": info.total, "used": info.used, "free": info.free})
+        finally:
+            pynvml.nvmlShutdown()
+    except pynvml.NVMLError:
+        pass
+    return gpus + _amd_gpus()

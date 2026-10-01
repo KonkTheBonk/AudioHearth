@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 import errlog
+import llm
 import seed_vc
 import tts
 
@@ -133,7 +134,11 @@ def _release_gpu_when_idle() -> None:
     with _lock:
         if any(j.status == "running" for j in _jobs.values()):
             return
-    for unload in (tts.unload, seed_vc.unload):
+    # llm.release_dedicated: the one-card Gemma instances bypass model-router,
+    # so nothing else would ever evict them -- left loaded they pin ~12 GB on
+    # each card, the display card included. model-router's residents are the
+    # user's and are left alone.
+    for unload in (tts.unload, seed_vc.unload, llm.release_dedicated):
         try:
             unload()
         except Exception:

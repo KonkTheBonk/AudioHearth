@@ -60,14 +60,14 @@ _NO_INFO = (None, "", "unknown", "Unknown", [])
 
 EXTRACT_MAX_TOKENS = 16000
 EXTRACT_MAX_RETRIES = 3
-# Matches DEFAULT_MODEL's actual configured slot count (see llm.py) -- a
-# server-config fact, not something to derive from live VRAM. All of a
-# model's slots are pre-allocated in one shot at load time, so a live-free-
-# VRAM computation done *after* the model's already loaded just sees however
-# little is left over and badly undercounts (confirmed directly: it
-# computed exactly 1 worker here once the model was resident, serializing
-# what should've been real concurrent slots down to one thread).
-MAX_PHASE_A_WORKERS = llm.DEFAULT_MODEL_PARALLEL_SLOTS
+# Phase A's worker count is the preset's configured slot count, read from the
+# server per run (llm.parallel_slots) -- a server-config fact, not something
+# to derive from live VRAM. All of a model's slots are pre-allocated in one
+# shot at load time, so a live-free-VRAM computation done *after* the model's
+# already loaded just sees however little is left over and badly undercounts
+# (confirmed directly: it computed exactly 1 worker here once the model was
+# resident, serializing what should've been real concurrent slots down to one
+# thread).
 
 # Chapters shorter than this get merged with their neighbors before
 # extraction -- a lone 232-word Prologue doesn't give the model enough to
@@ -969,7 +969,7 @@ def run_phase_a(
     # picking a preset with fewer, larger slots is exactly how an oversized
     # unit becomes extractable, and submitting more requests than the server
     # has slots just queues them behind each other.
-    workers = workers or MAX_PHASE_A_WORKERS
+    workers = workers or llm.parallel_slots(model)
     results = {}
     start = time.monotonic()
     completed = 0
@@ -2262,7 +2262,6 @@ def backfill_disagreement_flags(vault_path: Path, book_name: str) -> dict:
 ORPHAN_DEMOGRAPHICS_PROMPT_TEMPLATE = llm.load_prompt("prompt_to_infer_orphan_speaker_demographics")
 ORPHAN_DEMOGRAPHICS_MAX_TOKENS = 4000
 ORPHAN_DEMOGRAPHICS_MAX_RETRIES = 3
-MAX_ORPHAN_WORKERS = llm.DEFAULT_MODEL_PARALLEL_SLOTS
 
 
 def _validate_orphan_demographics(response: str) -> dict:
@@ -2338,8 +2337,10 @@ def resolve_orphan_speakers(
         progress_callback({"message": "No unmatched speakers found -- nothing to do."})
         return {"added": [], "failed": []}
 
+    # Always DEFAULT_MODEL here; its slot count is asked of the server per run.
+    workers = llm.parallel_slots()
     progress_callback({
-        "message": f"{len(orphans)} unmatched speaker(s) found, inferring demographics with {MAX_ORPHAN_WORKERS} parallel worker(s)...",
+        "message": f"{len(orphans)} unmatched speaker(s) found, inferring demographics with {workers} parallel worker(s)...",
         "current": 0, "total": len(orphans),
     })
 
@@ -2350,7 +2351,7 @@ def resolve_orphan_speakers(
     demographics = {}
     failed = []
     completed = 0
-    with ThreadPoolExecutor(max_workers=MAX_ORPHAN_WORKERS) as executor:
+    with ThreadPoolExecutor(max_workers=workers) as executor:
         future_to_label = {}
         for label, info in orphans.items():
             if cancel_event is not None and cancel_event.is_set():

@@ -1036,7 +1036,9 @@ async function showEndpointsModal() {
     const extras = (s.backends || []).slice(1);
     const extraNote = extras.length
       ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">
-           +${extras.length} more configured (${extras.map(b => shortHost(b.base_url)).join(", ")}) -- staged, not used yet.
+           +${extras.length} more configured (${extras.map(b => shortHost(b.base_url)).join(", ")})${key === "llm"
+             ? " -- all in use: calls are spread across every enabled LLM backend. The Test button checks only this first one."
+             : " -- not used: this service uses only its first address."}
          </div>`
       : "";
     const envNote = s.locked_by_env
@@ -1068,11 +1070,13 @@ async function showEndpointsModal() {
     </div>
     <div style="display:flex;flex-direction:column;gap:var(--space-3)">${rows}</div>
     <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default;opacity:.75">
-      <div style="font-weight:700">Several backends at once</div>
+      <div style="font-weight:700">Several LLM backends at once</div>
       <div style="font-size:13px;color:var(--color-neutral-700);margin-top:2px">
-        Not built. The stored format already holds a <em>list</em> per service so two llama.cpp or
-        ollama deployments (a laptop GPU and a desktop GPU, say) can share one queue later -- what's
-        missing is the scheduler that hands work to them, not the settings.
+        Every enabled LLM backend is used. Backends serving the same model id form one pool, and each
+        call goes to the one with the most free slots -- e.g. one Gemma per GPU, five slots each.
+        Configured: ${(services.llm && services.llm.backends || []).filter(b => b.enabled !== false)
+          .map(b => escapeHtml(b.label || b.base_url)).join(" &middot; ") || "none"}.
+        This box edits only the first; TTS and seed-vc use only their first.
       </div>
     </div>
     <div id="ep-error" style="font-size:13px;color:var(--color-accent-700)"></div>
@@ -1160,7 +1164,12 @@ async function pollStatus() {
   try {
     const s = await api("/api/status");
     if (s.vram) {
-      document.getElementById("status-vram").textContent = `VRAM ${s.vram.used}/${s.vram.total} MiB`;
+      // One entry per card when the backend reports them (pooled LLM spans both);
+      // the bar stays on `vram`, the NVIDIA card TTS renders on.
+      const short = n => /NVIDIA/.test(n) ? n.replace(/^NVIDIA GeForce /, "") : n;
+      document.getElementById("status-vram").textContent = (s.gpus && s.gpus.length)
+        ? "VRAM " + s.gpus.map(g => `${short(g.name)} ${(g.used / 1024).toFixed(1)}/${(g.total / 1024).toFixed(0)} GB`).join(" · ")
+        : `VRAM ${s.vram.used}/${s.vram.total} MiB`;
       const bar = document.getElementById("vram-bar");
       bar.max = s.vram.total;
       bar.value = s.vram.used;

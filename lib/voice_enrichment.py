@@ -53,7 +53,6 @@ ENRICH_PROMPT_TEMPLATE = llm.load_prompt("prompt_to_enrich_voice_profile")
 # early.
 ENRICH_MAX_TOKENS = 8000
 ENRICH_MAX_RETRIES = 3
-MAX_WORKERS = llm.DEFAULT_MODEL_PARALLEL_SLOTS
 
 REQUIRED_FIELDS = ("is_human", "age_bucket", "age_number", "pitch", "pitch_source", "characteristics", "vocal_trait")
 
@@ -148,7 +147,7 @@ def enrich_cast(
         todo = list(enumerate(characters))
         already = []
 
-    workers = workers or MAX_WORKERS
+    workers = workers or llm.parallel_slots(model)
     progress_callback({
         "message": f"{len(already)} already enriched, {len(todo)} to process, {workers} parallel worker(s)"
                    f"{f' on {model}' if model else ''}...",

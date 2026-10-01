@@ -128,7 +128,8 @@ def test_the_configured_constants_are_served_right_now():
         print("  (router served no presets -- constants not checked)")
         return
     for label, name in (("DEFAULT_MODEL", llm.DEFAULT_MODEL),
-                        ("BIG_CONTEXT_MODEL", llm.BIG_CONTEXT_MODEL)):
+                        ("BIG_CONTEXT_MODEL", llm.BIG_CONTEXT_MODEL),
+                        ("SEQUENTIAL_MODEL", llm.SEQUENTIAL_MODEL)):
         assert name in served, (
             f"{label} is {name!r}, which this router does not serve. "
             f"Served: {sorted(served)}")

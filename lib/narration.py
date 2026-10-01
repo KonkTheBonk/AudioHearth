@@ -1624,7 +1624,7 @@ def generate_chapter_narration(
     lines = _read_script(vault_path, book_name, label)
     temperature = TEMPERATURE_DEFAULT if temperature is None else temperature
 
-    resource_monitor.wait_until_llm_unloaded()
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
     # seed-vc too, not just the LLM. It idle-unloads on its own after
     # SEEDVC_IDLE_UNLOAD_SECONDS, but a narration run started right after a
     # seed_vc step lands inside that window with both models resident --

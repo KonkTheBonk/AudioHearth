@@ -282,7 +282,10 @@ LLAMA_CPP_COMPOSE_SERVICE = "llama-cpp"
 # container that is actually running or 500s on one that does not exist.
 # tts_mounts.project_containers() asks by compose LABEL instead.
 def _tts_containers() -> list:
-    found = tts_mounts.project_containers()
+    # TTS services only: the same compose project also holds the LLM workers
+    # (llm-4070 / llm-r9700), and force-stopping TTS must not kill a text stage.
+    found = [c for c in (tts_mounts.project_containers() or [])
+             if tts_mounts.service_of(c) in tts_mounts.COMPOSE_SERVICES]
     return found if found else list(tts_mounts.COMPOSE_SERVICES)
 TTS_COMPOSE_DIR = str(tts_mounts.TTS_ROOT)
 TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
@@ -1519,16 +1522,24 @@ def get_status():
         } if _changed else None
     except Exception:
         result["code_stale"] = None
+    # `vram` stays the NVIDIA card: it is the one TTS runs on, so it is the
+    # one that decides whether a render fits. `gpus` adds every card, because
+    # the pooled LLM spans the R9700 too and the panel otherwise cannot see it.
     try:
         vram = resource_monitor.query_vram()
         result["vram"] = {k: round(v / (1024 * 1024)) for k, v in vram.items()}  # bytes -> MiB
     except Exception:
         pass
     try:
-        if llm.is_model_loaded(llm.DEFAULT_MODEL):
-            result["llm_model"] = llm.DEFAULT_MODEL
-        elif llm.is_model_loaded(llm.BIG_CONTEXT_MODEL):
-            result["llm_model"] = llm.BIG_CONTEXT_MODEL
+        result["gpus"] = [{"name": g["name"], "pci": g["pci"],
+                           **{k: round(g[k] / (1024 * 1024)) for k in ("total", "used", "free")}}
+                          for g in resource_monitor.query_gpus()]
+    except Exception:
+        result["gpus"] = []
+    # Whatever is resident, on any backend -- not just this project's presets.
+    # An OpenCode session's 27B holds the 4070 exactly as Gemma would.
+    try:
+        result["llm_model"] = ", ".join(llm.loaded_models()) or None
     except Exception:
         pass
     try:
@@ -4209,7 +4220,7 @@ def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
     # this is ~460 calls at ~4s for a two-book vault -- half an hour spent
     # keeping two of three slots idle.
     match = next((p for p in llm.list_presets() if p["id"] == req.model), None) if req.model else None
-    workers = (match or {}).get("parallel") or llm.DEFAULT_MODEL_PARALLEL_SLOTS
+    workers = (match or {}).get("parallel") or llm.parallel_slots(req.model)
 
     def run(progress_callback, cancel_event):
         progress_callback({"message": f"Using {workers} parallel worker(s) on {req.model or 'the default preset'}."})

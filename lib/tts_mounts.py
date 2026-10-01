@@ -36,6 +36,13 @@ import vault
 
 TTS_ROOT = vault.env_path("AUDIOBOOK_TTS_ROOT", "/mnt/SteamSSD/ai-tts")
 COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
+# The audiobook's own LLM workers, one Gemma per GPU (2026-10-01). Same compose
+# project, so a project switch's `down` stops them too -- start_containers must
+# bring them back, or every text stage fails with connection refused after a
+# switch. Kept apart from COMPOSE_SERVICES because the TTS-only paths (the
+# force-stop button, the voice-count check) must not touch them.
+LLM_SERVICES = ["llm-4070", "llm-r9700"]
+ALL_SERVICES = COMPOSE_SERVICES + LLM_SERVICES
 
 # link name under TTS_ROOT -> the project subfolder it points at
 LINKS = {"voices": projects.VOICES_DIR, "output": projects.AUDIO_DIR}
@@ -96,6 +103,22 @@ def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
 def compose_project() -> str:
     """Compose names its project after the directory holding the file."""
     return TTS_ROOT.name
+
+
+def service_of(container: str) -> str | None:
+    """The compose service a container belongs to, under either podman-compose
+    naming convention (`ai-tts_seed-vc_1` or `ai-tts-seed-vc-1`), or None.
+
+    Matched against the known services, longest first, rather than by
+    splitting on separators: service names contain dashes themselves.
+    """
+    prefix = compose_project()
+    for service in sorted(ALL_SERVICES, key=len, reverse=True):
+        for sep in ("_", "-"):
+            head = f"{prefix}{sep}{service}{sep}"
+            if container.startswith(head) and container[len(head):].isdigit():
+                return service
+    return None
 
 
 def project_containers(running_only: bool = False, timeout: int = 20) -> list | None:
@@ -167,7 +190,7 @@ def stop_containers(timeout: int = 90) -> None:
 
 
 def start_containers(timeout: int = 120) -> None:
-    result = _compose("up", "-d", *COMPOSE_SERVICES, timeout=timeout)
+    result = _compose("up", "-d", *ALL_SERVICES, timeout=timeout)
     if result.returncode != 0:
         raise RuntimeError("Could not bring the TTS containers back up: "
                            + result.stderr.decode(errors="replace").strip())
@@ -206,14 +229,20 @@ def verify_bound(project_dir, expected: int = None) -> dict:
                         f"Load the project again to recreate them."}
     # seed-vc has no voice-list API to count, so the count above cannot speak
     # for it -- and seed-vc is exactly where the stale container was found.
-    # What CAN be checked is that the project holds no more containers than
-    # its services: a duplicate means one of them predates the current mounts.
+    # What CAN be checked is that no service has two containers: a duplicate
+    # means one of them predates the current mounts. Per SERVICE, not a total
+    # against the service count -- that broke the day the project gained
+    # services (the LLM workers) and read a healthy stack as a duplicate.
     containers = project_containers()
-    if containers is not None and len(containers) > len(COMPOSE_SERVICES):
-        result["stray"] = containers
+    by_service = {}
+    for name in containers or []:
+        by_service.setdefault(service_of(name), []).append(name)
+    duplicated = [n for svc, names in by_service.items() if svc and len(names) > 1 for n in names]
+    if duplicated:
+        result["stray"] = duplicated
         result["detail"] = ((result["detail"] + " ") if result["detail"] else "") + (
-            f"the {compose_project()} compose project has {len(containers)} containers for "
-            f"{len(COMPOSE_SERVICES)} services ({', '.join(containers)}) -- a duplicate under "
+            f"the {compose_project()} compose project has two containers for one service "
+            f"({', '.join(duplicated)}) -- a duplicate under "
             f"the other podman-compose naming convention, which compose cannot see. The older "
             f"one still holds its original mounts.")
         result["bound"] = False

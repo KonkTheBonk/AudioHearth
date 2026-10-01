@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -124,8 +125,22 @@ def _resolve(base_url: str = None) -> str:
 # resolution at ~20,800, both far inside it once resolve_max_tokens has taken
 # its cut. Stages needing one enormous slot use BIG_CONTEXT_MODEL instead,
 # which is unaffected by this.
-DEFAULT_MODEL = "Gemma 4 12B QAT Q4_K_XL - 60k x5 - MTP"
-DEFAULT_MODEL_PARALLEL_SLOTS = 5
+# One Gemma 12B PER CARD since 2026-10-01: ai-tts's llm-4070 and llm-r9700,
+# each a llama.cpp router serving this same id at 5 x 60k. Because both serve
+# it, list_presets reports one 10-slot preset and chat() spreads calls across
+# the two by free slots (see "backend pool" below).
+#
+# Measured, same args per placement: splitting ONE copy across both cards is a
+# 2.4x LOSS -- x5 pooled 155 tok/s aggregate vs 371 on the 4070 alone and 279
+# on the R9700 alone -- because every token crosses CUDA -> host RAM -> ROCm
+# and the cards take turns. Two independent copies keep both cards busy.
+# Not ai-stack's "60k x5" preset: that one is pooled, and it is The Herald's.
+#
+# These instances bypass model-router's VRAM guard; make_room() and
+# release_dedicated() stand in for it.
+DEFAULT_MODEL = "Gemma 4 12B QAT Q4_K_XL - 60k x5 - Audiobook"
+# Fallback only, for when the servers cannot be asked -- see parallel_slots().
+DEFAULT_MODEL_PARALLEL_SLOTS = 10
 # NOTE: this string must match a preset the router actually serves. It did
 # not for six days: the preset was renamed to "... - MTP - Big Context MTP"
 # on 2026-08-15 when the MTP build replaced the non-MTP one, and this constant
@@ -136,19 +151,31 @@ DEFAULT_MODEL_PARALLEL_SLOTS = 5
 # call was skipped on every run until a re-cook changed the notes. See
 # assert_model_available below, which turns this class of mistake into an
 # immediate, named error.
-BIG_CONTEXT_MODEL = "Gemma 4 12B QAT Q4_K_XL - 256k - MTP"
-# MTP speculative decoding at the full 256k context, replacing the non-MTP
-# Big Context preset outright (removed from config.ini) after a direct
-# measurement: same prompt, same 256k ctx-size, ~2.06x throughput (62.7 ->
-# 128.9 tok/s) for only ~454MB more VRAM (~2.9GB headroom remained loaded)
-# -- no context-size tradeoff needed, so there was no reason to keep both.
+# The same preset as DEFAULT_MODEL since the move to the pooled R9700 + 4070
+# stack (2026-10-01). config-all.ini, live since 2026-09-25, never carried a
+# Gemma 256k preset, so the old "... - 256k - MTP" name had been unservable
+# from then on -- assert_model_available turned that into a loud error rather
+# than a silent fallback, which is the only reason nothing degraded unnoticed.
+#
+# A dedicated huge slot turned out not to be needed. Measured on a 255k-word
+# book (Zenith of Sorcery, 308 notes): the B1 prompt is ~6.7k tokens and the
+# largest B2 prompt ~5.5k, leaving ~49k of a 60k slot for the answer once
+# resolve_max_tokens has taken its cut. Same weights as every earlier run, so
+# clustering behaviour is unchanged; only the output ceiling is lower.
+#
+# That clamp only works because slot sizes are now read from the server (see
+# list_presets). With them unknown, CLUSTER_MAX_TOKENS would be sent raw to a
+# 60k slot, fail as context-exceeded, and B1 would fall back silently.
+#
+# If a series grows past what 60k holds, give config-all.ini a parallel=1
+# Gemma preset and name it here.
+BIG_CONTEXT_MODEL = DEFAULT_MODEL
 BIG_CONTEXT_MODEL_PARALLEL_SLOTS = 1
 # For genuinely sequential work (e.g. a single-chapter rerun via
-# scene_chunking.run_chapter_chunks, where chunks within one chapter must
-# run in order for rolling-tail continuity) -- DEFAULT_MODEL's 5-way split
-# gives one active request 1/5th the context for no benefit when nothing
-# else is running concurrently against the same 4 idle slots.
-SEQUENTIAL_MODEL = "Gemma 4 12B (QAT) - MTP - 1 Worker"
+# scene_chunking.run_chapter_chunks, where chunks within one chapter must run
+# in order for rolling-tail continuity). The old 1-worker preset no longer
+# exists; one request against DEFAULT_MODEL still gets a full 60k slot.
+SEQUENTIAL_MODEL = DEFAULT_MODEL
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "AI Prompts"
 # DEFAULT_MODEL's weight size per /v1/models. Not currently consumed by any
 # worker-sizing decision (those now use *_PARALLEL_SLOTS above instead, see
@@ -162,13 +189,96 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / name).read_text(encoding="utf-8")
 
 
-LLAMA_CONFIG_PATH = vault.env_path("AUDIOBOOK_LLAMA_CONFIG", "/mnt/SteamSSD/ai-stack/models/config.ini")
+# Fallback only: list_presets reads ctx-size/parallel from the server first.
+# config.ini was retired 2026-09-19; config-all.ini is the live preset file.
+LLAMA_CONFIG_PATH = vault.env_path("AUDIOBOOK_LLAMA_CONFIG", "/mnt/SteamSSD/ai-stack/models/config-all.ini")
+
+
+def _server_root(base_url: str = None) -> str:
+    """The server's own root, without the OpenAI `/v1` prefix.
+
+    llama.cpp's router-management routes (`/models`, `/models/unload`) and
+    model-router's `/router/status` live at the root, not under `/v1`.
+    """
+    url = _resolve(base_url).rstrip("/")
+    return url[:-3] if url.endswith("/v1") else url
+
+
+def _arg_value(args: list, *flags: str):
+    """The value following the first of `flags` in a launch argv, or None."""
+    for i, arg in enumerate(args[:-1]):
+        if arg in flags:
+            return args[i + 1]
+    return None
+
+
+def _read_config_ini() -> dict:
+    """{section: {key: value}} from LLAMA_CONFIG_PATH, or {} if unreadable."""
+    parsed = {}
+    if not LLAMA_CONFIG_PATH.is_file():
+        return parsed
+    section = None
+    try:
+        for raw in LLAMA_CONFIG_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if line.startswith(";") or line.startswith("#"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1]
+                parsed[section] = {}
+            elif section and "=" in line:
+                key, _, value = line.partition("=")
+                parsed[section][key.strip()] = value.strip()
+    except OSError:
+        return {}
+    return parsed
+
+
+def backend_urls() -> list:
+    """Every enabled LLM backend (OpenAI `/v1` base URLs), in configured order."""
+    return endpoints.enabled_base_urls("llm")
+
+
+def _backend_presets(url: str) -> list:
+    """One backend's presets with their real slot numbers -- see list_presets."""
+    try:
+        response = httpx.get(f"{url}/models", timeout=15)
+        response.raise_for_status()
+        entries = [m for m in response.json().get("data", []) if m.get("id")]
+    except (httpx.HTTPError, KeyError, ValueError):
+        return []
+    parsed = None
+    out = []
+    for entry in entries:
+        args = (entry.get("status") or {}).get("args") or []
+        ctx_raw = _arg_value(args, "--ctx-size", "-c")
+        par_raw = _arg_value(args, "--parallel", "-np")
+        if ctx_raw is None and par_raw is None:
+            if parsed is None:
+                parsed = _read_config_ini()
+            cfg = parsed.get(entry["id"], {})
+            ctx_raw, par_raw = cfg.get("ctx-size"), cfg.get("parallel")
+        try:
+            ctx = int(ctx_raw or 0)
+        except ValueError:
+            ctx = 0
+        try:
+            par = int(par_raw or 1) or 1
+        except ValueError:
+            par = 1
+        out.append({"id": entry["id"], "parallel": par, "ctx_size": ctx,
+                    "ctx_per_slot": (ctx // par) if ctx else None})
+    return out
+
+
+_PRESET_CACHE = {"key": None, "at": 0.0, "value": None}
+PRESET_CACHE_SECONDS = 20
 
 
 def list_presets(base_url: str = None) -> list:
-    """Every preset the router exposes, enriched with the two numbers that
-    actually decide whether a stage can succeed: how many requests run in
-    parallel, and how large each one's slot is.
+    """Every preset the configured backends expose, enriched with the two
+    numbers that actually decide whether a stage can succeed: how many
+    requests run in parallel, and how large each one's slot is.
 
     `ctx-size` in llama.cpp's config is the TOTAL KV allocation, divided by
     `parallel` (n_ctx_seq = ctx-size / parallel, padded) -- so the headline
@@ -178,74 +288,253 @@ def list_presets(base_url: str = None) -> list:
     extraction prompt of 20,706 tokens overflowed it before generating a
     single token.
 
-    Falls back to names-only if the config file isn't readable (it belongs
-    to the ai-stack deployment, not this project).
+    Both numbers come from the server first: llama.cpp's router reports each
+    preset's launch argv in `status.args`. The config file is only a fallback
+    for a server that does not -- reading it first is what broke when the
+    ai-stack retired config.ini for config-all.ini and nothing here noticed.
+
+    A model id served by SEVERAL backends is one pool: `parallel` is the sum,
+    `ctx_per_slot` the smallest slot among them (so a budget fits wherever a
+    call lands), and `backends` says where the slots are. That is how the two
+    one-card Gemma instances read as one 10-slot preset.
+
+    `base_url` restricts the answer to that one backend. The pooled answer is
+    cached for PRESET_CACHE_SECONDS: every chat call consults it.
     """
-    try:
-        response = httpx.get(f"{_resolve(base_url)}/models", timeout=15)
-        response.raise_for_status()
-        available = [m["id"] for m in response.json().get("data", [])]
-    except (httpx.HTTPError, KeyError, ValueError):
-        available = []
+    urls = [_resolve(base_url)] if base_url else backend_urls()
+    key = tuple(urls)
+    if (not base_url and _PRESET_CACHE["key"] == key
+            and time.monotonic() - _PRESET_CACHE["at"] < PRESET_CACHE_SECONDS):
+        return [dict(p, backends=list(p["backends"])) for p in _PRESET_CACHE["value"]]
 
-    parsed = {}
-    if LLAMA_CONFIG_PATH.is_file():
-        section = None
-        try:
-            for raw in LLAMA_CONFIG_PATH.read_text(encoding="utf-8").splitlines():
-                line = raw.strip()
-                if line.startswith(";") or line.startswith("#"):
-                    continue
-                if line.startswith("[") and line.endswith("]"):
-                    section = line[1:-1]
-                    parsed[section] = {}
-                elif section and "=" in line:
-                    key, _, value = line.partition("=")
-                    parsed[section][key.strip()] = value.strip()
-        except OSError:
-            parsed = {}
-
-    presets = []
-    for name in available:
-        cfg = parsed.get(name, {})
-        try:
-            ctx = int(cfg.get("ctx-size", 0))
-        except ValueError:
-            ctx = 0
-        try:
-            par = int(cfg.get("parallel", 1))
-        except ValueError:
-            par = 1
-        presets.append({
-            "id": name,
-            "parallel": par or 1,
-            "ctx_size": ctx,
-            "ctx_per_slot": (ctx // (par or 1)) if ctx else None,
-            "is_default": name == DEFAULT_MODEL,
-        })
+    merged = {}
+    for url in urls:
+        for preset in _backend_presets(url):
+            entry = merged.get(preset["id"])
+            if entry is None:
+                merged[preset["id"]] = {**preset, "is_default": preset["id"] == DEFAULT_MODEL,
+                                        "backends": [{"url": url, "parallel": preset["parallel"]}]}
+                continue
+            entry["parallel"] += preset["parallel"]
+            entry["ctx_size"] += preset["ctx_size"]
+            slots = [x for x in (entry["ctx_per_slot"], preset["ctx_per_slot"]) if x]
+            entry["ctx_per_slot"] = min(slots) if slots else None
+            entry["backends"].append({"url": url, "parallel": preset["parallel"]})
+    presets = list(merged.values())
+    if not base_url:
+        _PRESET_CACHE.update(key=key, at=time.monotonic(), value=presets)
     return presets
 
 
-def is_model_loaded(model: str = DEFAULT_MODEL) -> bool:
-    """Check the router's live status for `model` -- "loaded" vs "sleeping"/"unloaded".
+def parallel_slots(model: str = None, base_url: str = None) -> int:
+    """How many requests `model`'s preset serves at once -- the worker count a
+    parallel stage should run against it.
 
-    The server sleeps idle models (--sleep-idle-seconds), so whether a
-    model's weights are currently resident in VRAM can't be assumed either
-    way. Originally used to decide whether to count the model's own weight
-    size against free VRAM for a worker-count computation -- that specific
-    use was retired (see *_PARALLEL_SLOTS above), but this stays useful
-    on its own for anything that needs to know load state before acting
-    (e.g. anticipating a reload's latency cost).
+    Asked at CALL time, from the server. Every stage used to freeze
+    DEFAULT_MODEL_PARALLEL_SLOTS into a module constant at import, so raising a
+    preset's `parallel` left the extra slots idle until someone also edited the
+    code -- and picking a different preset in the UI was the only way round it.
+    Still the server's configured slot count, never a live-VRAM estimate: all
+    slots are allocated at load, so free-VRAM math undercounts once resident.
     """
+    name = model or DEFAULT_MODEL
     try:
-        response = httpx.get(f"{_resolve()}/models", timeout=10)
-        response.raise_for_status()
+        for preset in list_presets(base_url):
+            if preset["id"] == name:
+                return preset["parallel"]
+    except Exception:
+        pass
+    return DEFAULT_MODEL_PARALLEL_SLOTS
+
+
+# A model in any of these states holds VRAM. "sleeping" counts: a slept
+# instance releases its weights but keeps up to ~8 GiB of prompt cache.
+RESIDENT_STATES = frozenset({"loaded", "loading", "sleeping"})
+
+
+def _backend_residents(url: str) -> list:
+    """Ids of the models holding VRAM on ONE backend, read live.
+
+    The root `/models`, never `/v1/models`: model-router serves the latter from
+    a cached table (TABLE_TTL), while `/models` is merged live from every
+    backend. A plain llama-server with no router falls back to `/v1/models`.
+    An unreachable backend holds nothing.
+    """
+    for target in (f"{_server_root(url)}/models", f"{url}/models"):
+        try:
+            response = httpx.get(target, timeout=10)
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            return [m["id"] for m in response.json().get("data", [])
+                    if (m.get("status") or {}).get("value") in RESIDENT_STATES]
+        except (httpx.HTTPError, KeyError, ValueError):
+            return []
+    return []
+
+
+def resident_models(base_url: str = None) -> list:
+    """[(backend url, model id)] for every model holding VRAM, on every backend."""
+    urls = [_resolve(base_url)] if base_url else backend_urls()
+    return [(url, model) for url in urls for model in _backend_residents(url)]
+
+
+def loaded_models(base_url: str = None) -> list:
+    """Ids of every model currently holding VRAM, on any backend, deduplicated
+    (the same pooled model resident on two cards is one id)."""
+    seen = []
+    for _, model in resident_models(base_url):
+        if model not in seen:
+            seen.append(model)
+    return seen
+
+
+def unload(model: str, base_url: str = None) -> bool:
+    """Unload `model` now -- on `base_url`, or on every backend holding it.
+    True if every unload asked for was accepted.
+
+    model-router forwards this ungated to whichever of its backends owns the
+    model, so it also works for presets served behind it.
+    """
+    urls = [_resolve(base_url)] if base_url else [u for u, m in resident_models() if m == model]
+    ok = True
+    for url in urls:
+        try:
+            response = httpx.post(f"{_server_root(url)}/models/unload", json={"model": model}, timeout=60)
+            ok = ok and response.status_code < 400
+        except httpx.HTTPError:
+            ok = False
+    return ok
+
+
+def router_inflight(base_url: str = None) -> int | None:
+    """LLM answers in flight right now, per model-router's /router/status,
+    summed over every configured backend that IS a model-router.
+
+    Counts only LLM lanes -- ComfyUI runs on the R9700 alone and is gated by
+    the router itself. None when no backend is a model-router: "unknown", not
+    "zero". The one-card Gemma backends have no such endpoint; the only
+    client sending them work is this process, which knows what it is doing.
+    """
+    urls = [_resolve(base_url)] if base_url else backend_urls()
+    total, any_router = 0, False
+    for url in urls:
+        try:
+            response = httpx.get(f"{_server_root(url)}/router/status", timeout=5)
+            if response.status_code != 200:
+                continue
+            inflight = response.json().get("inflight") or {}
+            total += sum(v for k, v in inflight.items() if k != "comfyui")
+            any_router = True
+        except (httpx.HTTPError, ValueError, AttributeError):
+            continue
+    return total if any_router else None
+
+
+def is_router(url: str) -> bool:
+    """Whether `url` is ai-stack's model-router (shared with OpenCode and Open
+    WebUI), as opposed to a backend this pipeline has to itself."""
+    try:
+        return httpx.get(f"{_server_root(url)}/router/status", timeout=5).status_code == 200
     except httpx.HTTPError:
         return False
-    for entry in response.json().get("data", []):
-        if entry.get("id") == model:
-            return entry.get("status", {}).get("value") == "loaded"
-    return False
+
+
+def release_dedicated(progress_callback=None) -> list:
+    """Unload every model on the backends this pipeline has to itself.
+
+    Called when the last job ends. The one-card Gemma instances bypass
+    model-router, so nothing else will ever evict them: left resident, they
+    hold ~12 GB on each card -- including the display card -- until their idle
+    timer, and an OpenCode request loading through the router meanwhile can
+    OOM. Never touches model-router's residents; those are the user's.
+    """
+    released = []
+    for url, model in resident_models():
+        if is_router(url):
+            continue
+        unload(model, url)
+        released.append(model)
+    if released and progress_callback:
+        progress_callback({"message": f"Released {', '.join(sorted(set(released)))} from the pipeline's own GPUs."})
+    return released
+
+
+# -- backend pool ------------------------------------------------------------
+# Calls from this process currently running on each backend. Slots per backend
+# come from list_presets; the pick is "most free slots", so a 5 + 5 pool fills
+# alternately and ten workers settle at five per card.
+_inflight: dict = {}
+_pool_lock = threading.Lock()
+# Serializes make_room: ten workers starting together must not each decide to
+# unload, and the second must see what the first already cleared.
+_room_lock = threading.Lock()
+
+# How long a stage waits for someone else's in-flight answer before giving up.
+MAKE_ROOM_TIMEOUT = 900.0
+
+
+def _acquire_backend(model: str) -> str:
+    entry = next((p for p in list_presets() if p["id"] == model), None)
+    backends = (entry or {}).get("backends") or [{"url": _resolve(), "parallel": 1}]
+    with _pool_lock:
+        best = max(backends, key=lambda b: (b["parallel"] - _inflight.get(b["url"], 0),
+                                            -_inflight.get(b["url"], 0)))
+        _inflight[best["url"]] = _inflight.get(best["url"], 0) + 1
+        return best["url"]
+
+
+def _release_backend(url: str) -> None:
+    with _pool_lock:
+        _inflight[url] = max(0, _inflight.get(url, 0) - 1)
+
+
+def make_room(url: str, model: str, progress_callback=None, timeout: float = MAKE_ROOM_TIMEOUT) -> None:
+    """Clear the GPUs for `model` to load on `url`, unless it already has.
+
+    Unloads every resident model except copies of `model` itself (the other
+    half of a pool is not in the way, it is the point). Needed because the
+    one-card instances bypass model-router's exclusivity: the router does that
+    eviction for its own backends, but not across into these, nor from these
+    into it. Same rule as the router's: an answer in flight on the router
+    finishes first, and one still running at the deadline raises rather than
+    being cut off.
+    """
+    if model in _backend_residents(url):
+        return
+    with _room_lock:
+        if model in _backend_residents(url):
+            return
+        in_the_way = [(u, m) for u, m in resident_models() if m != model]
+        if not in_the_way:
+            return
+        deadline = time.monotonic() + timeout
+        while (busy := router_inflight()):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"{busy} answer(s) still running on model-router after {timeout:.0f}s -- not cutting them "
+                    f"off to load {model!r}. Resident: {', '.join(sorted({m for _, m in in_the_way}))}.")
+            time.sleep(2)
+        names = ", ".join(sorted({m for _, m in in_the_way}))
+        if progress_callback:
+            progress_callback({"message": f"Unloading {names} to make room for {model}..."})
+        else:
+            print(f"  Unloading {names} to make room for {model}...")
+        for u, m in in_the_way:
+            unload(m, u)
+        while any(m != model for _, m in resident_models()):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Could not clear the GPUs for {model!r} within {timeout:.0f}s.")
+            time.sleep(1)
+
+
+def is_model_loaded(model: str = DEFAULT_MODEL) -> bool:
+    """Whether `model` is currently resident -- "loaded" vs "sleeping"/"unloaded".
+
+    Reads the same live endpoint as loaded_models(); see there for why the
+    cached `/v1/models` table is not trusted for this.
+    """
+    return model in loaded_models()
 
 
 def is_context_exceeded_error(error: APIError) -> bool:
@@ -273,6 +562,7 @@ def chat(
     temperature: float = None,
     label: str = "chat",
     progress_callback=None,
+    base_url: str = None,
 ) -> str:
     """Single-turn chat call to the local llama.cpp server; returns final content.
 
@@ -300,7 +590,23 @@ def chat(
     just double-reports every call, once to its own terminal and once to
     the browser's console panel that already renders this same event.
     """
-    client = OpenAI(base_url=_resolve(), api_key="not-needed")
+    # A pinned base_url bypasses the pool (benchmarks, scratch servers).
+    # Otherwise: the least-busy backend serving this model, cleared for it.
+    url = _resolve(base_url) if base_url else _acquire_backend(model)
+    try:
+        if not base_url:
+            make_room(url, model, progress_callback=progress_callback)
+        return _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperature,
+                        label, progress_callback)
+    finally:
+        if not base_url:
+            _release_backend(url)
+
+
+def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperature, label,
+             progress_callback) -> str:
+    """chat()'s request and its reporting, against one chosen backend."""
+    client = OpenAI(base_url=url, api_key="not-needed")
     messages = []
     if system:
         messages.append({"role": "system", "content": system})

@@ -21,13 +21,12 @@ Resolution order, highest first:
   3. this module's config file
   4. the built-in default (localhost, the ports this project has always used)
 
-The stored shape is a LIST of backends per service, of which only the first
-enabled one is used today. That is deliberate: the eventual goal is running
-several llama.cpp/ollama deployments across a LAN at once (a laptop's GPU and
-a desktop's GPU pulling from the same queue), and a list that happens to have
-one entry migrates into that without a config-format change or a migration
-step. Nothing in this module distributes work across the list -- picking a
-second backend up is a scheduler's job, and that scheduler doesn't exist yet.
+The stored shape is a LIST of backends per service. For the LLM every enabled
+backend is used: llm.py pools backends that serve the same model id and hands
+each call to the one with the most free slots (since 2026-10-01: one Gemma per
+GPU, ai-tts's llm-4070 + llm-r9700, plus ai-stack's model-router for the bigger
+models). TTS and seed-vc still use only the first enabled entry. This module
+only stores and validates the list; the scheduling lives in llm.py.
 """
 import json
 import os
@@ -160,11 +159,31 @@ def base_url(service: str) -> str:
 
 
 def backends(service: str) -> list:
-    """Every configured backend for a service, in order. Only the first
-    enabled one is used today (see the module docstring) -- this exists so
-    the future multi-backend scheduler has something to read, and so the UI
-    can show what has been staged for it."""
+    """Every configured backend for a service, in order, enabled or not."""
     return load()[service]["backends"]
+
+
+def enabled_base_urls(service: str) -> list:
+    """Every address `service` may be called on, in order, deduplicated.
+
+    The environment override pins ONE address and wins outright, as for
+    base_url(). Malformed stored entries are skipped, never fatal; with
+    nothing usable this is [the built-in default].
+    """
+    override = env_override(service)
+    if override:
+        return [override]
+    urls = []
+    for backend in load()[service]["backends"]:
+        if not backend.get("enabled", True):
+            continue
+        try:
+            url = _normalize(backend["base_url"])
+        except EndpointError:
+            continue
+        if url not in urls:
+            urls.append(url)
+    return urls or [SERVICES[service]["default"]]
 
 
 def set_backends(service: str, entries: list) -> dict:

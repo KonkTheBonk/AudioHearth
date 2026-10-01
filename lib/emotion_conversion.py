@@ -387,7 +387,7 @@ def generate_emotion_pack(
     neutral_text = reference_txt_path.read_text(encoding="utf-8").strip() if reference_txt_path.is_file() else ""
 
     folder.mkdir(parents=True, exist_ok=True)
-    resource_monitor.wait_until_llm_unloaded()
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
 
     # Tier 2: files already converted on disk but not (all) registered --
     # repair the registry without spending another seed-vc call. Skipped
@@ -538,7 +538,7 @@ def regenerate_emotion_clip(
             "length_adjust": length_adjust if length_adjust is not None else V2_DEFAULTS["length_adjust"],
         }
 
-    resource_monitor.wait_until_llm_unloaded()
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
     folder.mkdir(parents=True, exist_ok=True)
 
     # Metadata written before the call -- the input config for the clip

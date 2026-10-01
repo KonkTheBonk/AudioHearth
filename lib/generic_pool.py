@@ -127,7 +127,7 @@ def generate_pool_clip(
     fields = GENERIC_IDENTITIES[identity_name]
     registry_name = voice_paths.registry_name(book_name, voice_paths.EMOTION_REFERENCES, identity_name, emotion)
 
-    resource_monitor.wait_until_llm_unloaded()
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
 
     reference_texts = json.loads(REFERENCE_TEXTS_PATH.read_text(encoding="utf-8"))
     resolved_text = text or reference_texts[emotion]
@@ -214,7 +214,7 @@ def _generate_pool_clips_batched(
             fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
             meta_entries.append((emotion, meta_path, metadata))
 
-        resource_monitor.wait_until_llm_unloaded()
+        resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
         if progress_callback:
             progress_callback({"message": f"Designing {identity_name} [{', '.join(batch_emotions)}]..."})
 

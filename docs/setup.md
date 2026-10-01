@@ -34,7 +34,9 @@ On the reference 16GB card this landed at 3 slots × 50176 tokens, using ~12.8GB
 Two model roles are configured in `lib/llm.py`:
 
 - `DEFAULT_MODEL` — many small parallel calls (chapter verification, per-chapter extraction, scene chunking)
-- `BIG_CONTEXT_MODEL` — single-shot calls that must see the whole book's notes at once (alias clustering, consolidation). One slot, maximum context.
+- `BIG_CONTEXT_MODEL` — single-shot calls that must see the whole book's notes at once (alias clustering, consolidation). Currently the same preset as `DEFAULT_MODEL`: measured on a 255k-word book, the largest of these prompts is ~6.7k tokens, leaving ~49k of a 60k slot for the answer. Point it at a dedicated `parallel = 1` preset if a long series outgrows that.
+
+Slot sizes are read from the server: llama.cpp's router reports each preset's `--ctx-size` and `--parallel` in `/models`, and `chat_with_retry` clamps every stage's output ceiling to what the slot can actually serve. The config file below is only a fallback for a server that doesn't report them.
 
 Speculative decoding (MTP) was worth roughly a 1.8× wall-clock win here at no measurable quality cost, and ~2× on the big-context role. Whether it pays on your hardware depends on your draft model and card.
 
@@ -53,7 +55,7 @@ All optional; every one has a working default.
 | `AUDIOBOOK_TTS_VOICES` | `/mnt/SteamSSD/ai-tts/voices` | the TTS deployment's voices directory — a symlink into the loaded project. Also where `.seed_registry.json` and `.archetype_seed_overrides.json` live, which is why they move together |
 | `AUDIOBOOK_TTS_OUTPUT` | `/mnt/SteamSSD/ai-tts/output` | where the TTS server writes generated audio — likewise a symlink into the loaded project |
 | `AUDIOBOOK_LLM_COMPOSE_DIR` | `/mnt/SteamSSD/ai-stack` | the compose project the Start/Stop LLM controls act on |
-| `AUDIOBOOK_LLAMA_CONFIG` | `/mnt/SteamSSD/ai-stack/models/config.ini` | read only to report each preset's real slot count in the UI |
+| `AUDIOBOOK_LLAMA_CONFIG` | `/mnt/SteamSSD/ai-stack/models/config-all.ini` | fallback only: slot counts come from the server's `/models` when it reports them |
 | `AUDIOBOOK_ENDPOINTS` | `endpoints.json` in the project root | where backend addresses are stored |
 
 The TTS defaults point at the author's layout; set them to yours. Resolution order for the vault is env → the UI's saved config → `~/AudioBookVault`, so setting it in the UI is enough and the CLI scripts will agree.
@@ -74,3 +76,5 @@ See [configuration.md](configuration.md). `AUDIOBOOK_READ_ONLY`, `AUDIOBOOK_PASS
 4. Drop in a book.
 
 The resource panel shows live VRAM and which model each service currently holds — worth watching on the first run, because the pipeline unloads and swaps models between stages deliberately, and that is the main thing that will surprise you about the timings.
+
+**Handing the GPUs to TTS.** Every TTS stage (voice design, emotion packs, narration) starts by unloading *every* resident LLM through the router's `POST /models/unload` — not just this pipeline's presets, because on a pooled multi-GPU LLM every model spans the card TTS renders on. It waits for answers already in flight to finish first and raises rather than cutting one off. That unload is deliberate: an LLM idle timer long enough for interactive use (hours) would otherwise hold the card for the whole TTS stage.

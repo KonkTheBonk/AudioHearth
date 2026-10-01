@@ -240,7 +240,7 @@ def generate_neutral_voice(
     if progress_callback:
         progress_callback({"message": f"Preparing to generate {name}'s neutral voice..."})
 
-    resource_monitor.wait_until_llm_unloaded()
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
 
     resolved_text = text or REFERENCE_TEXT
     resolved_seed = seed if seed is not None else resolve_seed(character, all_characters, book_name, category)

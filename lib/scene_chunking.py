@@ -80,11 +80,9 @@ CHUNK_MAX_TOKENS = 32000
 # parallel siblings, most likely this exact mechanism).
 CHUNK_RETRIES_BEFORE_SPLIT = 1
 ROLLING_TAIL_LINES = 3
-# Matches DEFAULT_MODEL's actual configured slot count (see llm.py) -- a
-# server-config fact, not something to derive from live VRAM (see llm.py's
-# comment on why free-VRAM math gives the wrong answer once a model's slots
-# are already resident).
-MAX_CHAPTER_WORKERS = llm.DEFAULT_MODEL_PARALLEL_SLOTS
+# Chunking's worker count is the preset's configured slot count, read from
+# the server per run (llm.parallel_slots) -- a server-config fact, not live
+# VRAM (see llm.py on why free-VRAM math is wrong once slots are resident).
 
 
 # Some sources (confirmed on Brightblade: 44 blank lines across a ~1M-char
@@ -454,11 +452,10 @@ def run_phase_4(
     """
     resource_monitor.ensure_tts_not_loaded()
     units = character_modeling.merge_short_chapters(chapters, text=text)
-    # Caller's choice wins. MAX_CHAPTER_WORKERS is the default preset's slot
-    # count, which is only the right number when the default preset is what is
-    # actually loaded -- selecting a 5-slot preset elsewhere used to leave this
-    # stage running 3 workers against it. See issue #15.
-    workers = workers or MAX_CHAPTER_WORKERS
+    # Caller's choice wins; otherwise the slot count of the preset this run
+    # actually uses, asked of the server. A fixed default used to leave a
+    # 5-slot preset running 3 workers. See issue #15.
+    workers = workers or llm.parallel_slots(model)
 
     script_dir = vault_path / book_name / "script"
     script_dir.mkdir(parents=True, exist_ok=True)
