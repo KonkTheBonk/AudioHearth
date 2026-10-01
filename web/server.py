@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 import access
 import archive
+import audio_setup
 import audio_qc
 import chapters
 import character_modeling
@@ -44,6 +45,7 @@ import generic_cast
 import generic_pool
 import jobs
 import llm
+import llm_setup
 import migration
 import narration
 import pacing
@@ -286,12 +288,29 @@ def _tts_containers() -> list:
     # (llm-4070 / llm-r9700), and force-stopping TTS must not kill a text stage.
     found = [c for c in (tts_mounts.project_containers() or [])
              if tts_mounts.service_of(c) in tts_mounts.COMPOSE_SERVICES]
+    # The R9700's TTS servers only while running: `podman restart` STARTS a
+    # stopped container, and those are on demand. A running one has to go
+    # too -- narration hands a dead server's batches to the survivors, so
+    # restarting the 4070's alone would not stop the run.
+    found += [c for c in (tts_mounts.project_containers(running_only=True) or [])
+              if tts_mounts.service_of(c) in tts_mounts.EXTRA_TTS_SERVICES]
     return found if found else list(tts_mounts.COMPOSE_SERVICES)
 TTS_COMPOSE_DIR = str(tts_mounts.TTS_ROOT)
 TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 
 
 # -- helpers -----------------------------------------------------------
+
+
+def _running_kinds(job_ids: list) -> str:
+    """What is running, for a 409. jobs.list_active() returns job IDS -- the
+    busy checks used to call .get("kind") on them, so the one moment they
+    mattered they raised AttributeError and answered 500 instead (#7)."""
+    kinds = set()
+    for job_id in job_ids:
+        job = jobs.get(job_id)
+        kinds.add((job.kind if job else None) or "job")
+    return ", ".join(sorted(kinds))
 
 
 def _book_dir(name: str) -> Path:
@@ -575,7 +594,15 @@ def create_project(req: NewProject):
     The root is validated against the same allowlist that guards
     PATCH /api/config -- this is a user-supplied absolute path that the app
     will subsequently write gigabytes into and, via reset, delete under.
+
+    Refused while any job runs, like loading one: switching recreates every
+    container, the running job's included (#7).
     """
+    active_jobs = jobs.list_active()
+    if active_jobs:
+        raise HTTPException(409, f"Cannot create a project while something is running "
+                                 f"({_running_kinds(active_jobs)}) -- switching to it restarts the "
+                                 f"containers. Wait for it to finish or cancel it first.")
     try:
         root = access.check_path(req.root, "root") if req.root else str(projects.projects_root())
     except ValueError as e:
@@ -591,7 +618,17 @@ def create_project(req: NewProject):
     config.save(cfg)
     config.set_project(project_dir)
     try:
-        tts_mounts.switch_to(project_dir)
+        llm_setup.write(None)       # a new project starts on the starting presets
+    except (llm_setup.SetupError, OSError):
+        pass                        # the previous files stay; the popup reports what runs
+    try:
+        run, stop = audio_setup.write(project_dir)     # and on every audio card
+    except (audio_setup.SetupError, OSError):
+        run, stop = None, []
+    try:
+        tts_mounts.switch_to(project_dir,
+                             extra=None if run is None else [s for s in run if s in tts_mounts.EXTRA_TTS_SERVICES],
+                             stop=stop)
     except (RuntimeError, ValueError) as e:
         raise HTTPException(500, f"Project created at {project_dir}, but the TTS mounts "
                                  f"could not be pointed at it: {e}")
@@ -609,7 +646,7 @@ def load_project(req: LoadProject):
     """
     active_jobs = jobs.list_active()
     if active_jobs:
-        kinds = ", ".join(sorted({j.get("kind") or "job" for j in active_jobs}))
+        kinds = _running_kinds(active_jobs)
         raise HTTPException(409, f"Cannot switch projects while something is running ({kinds}). "
                                  f"Wait for it to finish or cancel it first.")
     try:
@@ -618,8 +655,30 @@ def load_project(req: LoadProject):
         raise HTTPException(400, str(e))
     if not projects.is_project(path):
         raise HTTPException(400, f"{path} is not a project -- no {projects.MANIFEST_SUFFIX} manifest in it.")
+    # The project's LLM setup, written BEFORE switch_to: that recreates every
+    # container, so the LLM routers start on this project's presets with no
+    # second restart. A setup that no longer fits the machine (a card gone, a
+    # starting file changed) falls back to the starting presets, and says so.
+    llm_note = None
     try:
-        targets = tts_mounts.switch_to(path)
+        llm_setup.write(llm_setup.stored(path))
+    except (llm_setup.SetupError, OSError) as e:
+        llm_note = f"This project's LLM setup could not be applied ({e}); using the starting presets."
+        try:
+            llm_setup.write(None)
+        except (llm_setup.SetupError, OSError) as e2:
+            llm_note += f" Those failed too: {e2}"
+    # The project's TTS / seed-vc setup: which servers to bring back up after
+    # the recreate below, and which to leave stopped (a card switched off).
+    try:
+        run, stop = audio_setup.write(path)
+    except (audio_setup.SetupError, OSError) as e:
+        run, stop = None, []
+        llm_note = ((llm_note + " ") if llm_note else "") + f"Its TTS/seed-vc setup could not be applied ({e})."
+    try:
+        targets = tts_mounts.switch_to(
+            path, extra=None if run is None else [s for s in run if s in tts_mounts.EXTRA_TTS_SERVICES],
+            stop=stop)
     except (RuntimeError, ValueError) as e:
         raise HTTPException(500, str(e))
     except subprocess.TimeoutExpired:
@@ -632,7 +691,7 @@ def load_project(req: LoadProject):
     # stage works. What does not work is silent, so it has to be said.
     bound = tts_mounts.verify_bound(path)
     return {"project": str(path), "name": projects.load(path)["name"], "mounts": targets,
-            "bound": bound}
+            "bound": bound, "llm_setup": llm_note}
 
 
 @app.get("/api/projects/migration-plan")
@@ -684,7 +743,7 @@ def relocate_notes_endpoint(book_name: str | None = None):
     """
     active_jobs = jobs.list_active()
     if active_jobs:
-        kinds = ", ".join(sorted({j.get("kind") or "job" for j in active_jobs}))
+        kinds = _running_kinds(active_jobs)
         raise HTTPException(409, f"Something is still running ({kinds}) and is writing into those "
                                  f"directories. Wait for it to finish.")
     project = projects.active_project()
@@ -1662,6 +1721,140 @@ def cancel_job(job_id: str):
 
 
 # -- stage 1: ingest -----------------------------------------------------
+
+
+class LLMSetup(BaseModel):
+    ctx_per_worker: int
+    cards: dict
+
+
+def _refuse_while_busy(what: str) -> None:
+    active_jobs = jobs.list_active()
+    if active_jobs:
+        raise HTTPException(409, f"Cannot {what} while something is running ({_running_kinds(active_jobs)}): "
+                                 f"it restarts containers. Wait for it to finish or cancel it first.")
+
+
+@app.get("/api/llm/setup")
+def get_llm_setup():
+    """The loaded project's LLM setup, each card's size and current use, and
+    the coefficients the popup estimates VRAM with as the user types."""
+    project = projects.active_project()
+    try:
+        described = llm_setup.describe(project)
+    except (llm_setup.SetupError, OSError) as e:
+        raise HTTPException(500, str(e))
+    return {**described, "project": str(project) if project else None,
+            "summary": llm_setup.summary(project)}
+
+
+@app.post("/api/llm/setup")
+def apply_llm_setup(req: LLMSetup):
+    """Save this setup to the project, write the presets, recreate the
+    containers whose preset changed, and load once per card to measure.
+    Synchronous -- tens of seconds -- and refused while any job runs."""
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "Load a project first -- the LLM setup is saved per project.")
+    _refuse_while_busy("change the LLM setup")
+    try:
+        setup = llm_setup.validate(req.model_dump())
+        result = llm_setup.apply(setup)
+    except llm_setup.SetupError as e:
+        raise HTTPException(400, str(e))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        raise HTTPException(500, f"The presets were written but the containers did not restart: {e}")
+    measured = {c["service"]: {k: c[k] for k in ("measured_mib", "estimate_mib", "error") if k in c}
+                for c in result["cards"] if c["enabled"]}
+    projects.save(project, {"llm": {**setup, "measured": measured}})
+    return {**result, "summary": llm_setup.summary(project)}
+
+
+@app.post("/api/llm/setup/reset")
+def reset_llm_setup():
+    """Back to the ai-tts starting presets, for this project."""
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "No project loaded.")
+    _refuse_while_busy("reset the LLM setup")
+    try:
+        result = llm_setup.apply(None)
+    except llm_setup.SetupError as e:
+        raise HTTPException(400, str(e))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        raise HTTPException(500, f"The starting presets were restored but the containers did not restart: {e}")
+    projects.save(project, {"llm": {}})
+    return {**result, "summary": llm_setup.summary(project)}
+
+
+class AudioSetup(BaseModel):
+    cards: dict
+
+
+def _audio_kind(kind: str) -> str:
+    if kind not in audio_setup.KINDS:
+        raise HTTPException(404, f"Unknown service {kind!r}.")
+    return kind
+
+
+@app.get("/api/audio/setup/{kind}")
+def get_audio_setup(kind: str):
+    """The loaded project's TTS or seed-vc setup, each card's size and use."""
+    project = projects.active_project()
+    described = audio_setup.describe(project, _audio_kind(kind))
+    return {**described, "project": str(project) if project else None,
+            "summary": audio_setup.summary(project, kind)}
+
+
+def _save_audio(project, kind: str, setup: dict | None, measured: dict) -> None:
+    """Replace one kind's section (and its cards' measurements) in the
+    manifest's `audio`, keeping the other kind as it was."""
+    audio = dict(projects.load(project).get("audio") or {})
+    if setup is None:
+        audio.pop(kind, None)
+    else:
+        audio[kind] = setup
+    kept = {k: v for k, v in (audio.get("measured") or {}).items()
+            if k not in {c["service"] for c in audio_setup.CARDS[kind]}}
+    audio["measured"] = {**kept, **measured}
+    projects.save(project, {"audio": audio})
+
+
+@app.post("/api/audio/setup/{kind}")
+def apply_audio_setup(kind: str, req: AudioSetup):
+    """Save the setup to the project, start or stop the card's containers, and
+    for TTS render one worst-case batch per card to measure it."""
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "Load a project first -- the setup is saved per project.")
+    _refuse_while_busy(f"change the {audio_setup.LABELS[_audio_kind(kind)]} setup")
+    try:
+        setup = audio_setup.validate(kind, req.model_dump())
+        result = audio_setup.apply(project, kind, setup)
+    except audio_setup.SetupError as e:
+        raise HTTPException(400, str(e))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        raise HTTPException(500, f"The setup was not applied: {e}")
+    measured = {c["service"]: {k: c[k] for k in ("peak_mib", "estimate_mib", "lines", "lines_per_second", "error")
+                               if k in c}
+                for c in result["cards"] if c["enabled"] and ("peak_mib" in c or "error" in c)}
+    _save_audio(project, kind, setup, measured)
+    return {**result, "summary": audio_setup.summary(project, kind)}
+
+
+@app.post("/api/audio/setup/{kind}/reset")
+def reset_audio_setup(kind: str):
+    """Back to every card on at today's batch size, for this project."""
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "No project loaded.")
+    _refuse_while_busy(f"reset the {audio_setup.LABELS[_audio_kind(kind)]} setup")
+    try:
+        result = audio_setup.apply(project, kind, None, measure=False)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        raise HTTPException(500, f"The setup was not reset: {e}")
+    _save_audio(project, kind, None, {})
+    return {**result, "summary": audio_setup.summary(project, kind)}
 
 
 @app.get("/api/llm/presets")

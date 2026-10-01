@@ -27,10 +27,13 @@ CLI-wrapper split voice_enrichment.py/voice_generation.py already use.
 import contextlib
 import json
 import subprocess
+import threading
 import wave
 import time
+from collections import deque
 from pathlib import Path
 
+import endpoints
 import fileio
 import resource_monitor
 import seed_vc
@@ -343,7 +346,7 @@ def _already_registered(book_name: str, category: str, name: str, emotions: list
 
 def generate_emotion_pack(
     character: dict, *, book_name: str, category: str = voice_paths.MAIN_CHARACTERS, force: bool = False,
-    progress_callback=None, cancel_event=None,
+    progress_callback=None, cancel_event=None, base_url: str = None,
 ) -> dict:
     """Generate (or repair/regenerate) one character's 16-emotion pack.
 
@@ -419,7 +422,8 @@ def generate_emotion_pack(
     target_registry_name = voice_paths.registry_name(book_name, category, name, "neutral")
     batch_output_path = f"_batch/{target_registry_name}"
     try:
-        paths = seed_vc.convert_batch(sources=sources, target=f"{target_registry_name}.wav", output_path=batch_output_path, **V1_DEFAULTS)
+        paths = seed_vc.convert_batch(sources=sources, target=f"{target_registry_name}.wav", output_path=batch_output_path,
+                                      base_url=base_url, **V1_DEFAULTS)
     except seed_vc.SeedVCError as e:
         if progress_callback:
             progress_callback({"message": f"{name}: FAILED -- {e}"})
@@ -584,63 +588,140 @@ def regenerate_emotion_clip(
     return metadata
 
 
-def generate_all_emotion_packs(
-    characters_path: Path, *, book_name: str, progress_callback=None, cancel_event=None,
-) -> dict:
-    """Generate every character's emotion pack that doesn't have one yet,
-    skipping any character on voice_mode="archetype" -- they use the shared
-    generic-cast pool instead and never need an individual pack (see
-    generic_cast.py). Brackets tts.unload()/seed_vc.unload() ONCE around
-    the whole batch, not per character -- seed-vc's v2+HuBERT load is
-    heavy, reloading it for every character in a large cast would be real,
-    avoidable overhead.
+def seed_vc_pool(progress_callback=None) -> list:
+    """The seed-vc servers emotion packs may use right now: every enabled
+    `seed_vc` entry in endpoints.json that answers with its F0 stack loaded.
 
-    Returns {"generated": [names], "already": [names], "no_anchor": [names], "failed": [names]}.
+    None is required on its own -- unlike TTS, seed-vc registers nothing, so
+    any card can do the work -- but at least one has to be up. F0 is checked
+    because packs convert with f0_condition (V1_DEFAULTS), which a server
+    started without SEEDVC_ENABLE_F0=1 rejects on every call.
     """
-    characters = [c for c in json.loads(characters_path.read_text(encoding="utf-8")) if c.get("voice_mode") != "archetype"]
+    pool = []
+    for url in endpoints.enabled_base_urls("seed_vc"):
+        try:
+            health = seed_vc.health(url)
+        except Exception as e:
+            if progress_callback:
+                progress_callback({"message": f"seed-vc server {url}: not used for this run -- not answering ({e})."})
+            continue
+        if health.get("f0_enabled") is False:
+            if progress_callback:
+                progress_callback({"message": f"seed-vc server {url}: not used -- started without its F0 stack "
+                                              f"(SEEDVC_ENABLE_F0=1), which emotion packs need."})
+            continue
+        pool.append(url)
+    if len(pool) > 1 and progress_callback:
+        progress_callback({"message": f"Converting on {len(pool)} seed-vc servers: {', '.join(pool)}."})
+    return pool
 
-    if not seed_vc.is_available():
+
+def run_emotion_packs(items: list, *, book_name: str, category: str, noun: str = "characters",
+                      progress_callback=None, cancel_event=None) -> dict:
+    """Generate the emotion pack of every item in `items`, spread over every
+    seed-vc server that is up (issue #9). Shared by the cast and the archetypes.
+
+    One thread per server, each pulling the next item when it is free: one
+    pack is one convert_batch call (~50 s on the 4070, ~90 s on the R9700), so
+    a pull queue keeps both cards busy without calibrating a split. A server
+    that stops answering hands its item back; any other failure is that
+    item's, recorded, and the run goes on -- as the one-server loop did.
+
+    Brackets the run with tts.unload_all() / seed_vc.unload_all() ONCE, not
+    per item: seed-vc's load is heavy, and reloading it per character would
+    be real, avoidable overhead.
+
+    Returns {"generated", "already", "no_anchor", "failed"}: lists of names.
+    """
+    pool = seed_vc_pool(progress_callback)
+    if not pool:
         raise seed_vc.SeedVCError(
-            "seed-vc server isn't reachable -- start it first: "
-            "COMPOSE_PROFILES=vc podman-compose -f /mnt/SteamSSD/ai-tts/docker-compose.yaml up -d seed-vc"
+            "No seed-vc server is reachable -- start it first (seed-vc Setup, or: "
+            "COMPOSE_PROFILES=vc podman-compose -f /mnt/SteamSSD/ai-tts/docker-compose.yaml up -d seed-vc)"
         )
-
     pool_info = pool_status(book_name)
     if not pool_info["ready"]:
         raise EmotionPoolNotReadyError(
             f"{book_name}'s shared emotion pool isn't complete -- generate it first (Voice tab)."
         )
 
-    tts.unload()
+    tts.unload_all()
+    queue = deque(enumerate(items, start=1))
+    lock = threading.Lock()
+    alive = set(pool)
+    out = {"generated": [], "already": [], "no_anchor": [], "failed": []}
+    state = {"done": 0, "cancelled": False}
+    total = len(items)
 
-    generated, already, no_anchor, failed = [], [], [], []
-    try:
-        for i, character in enumerate(characters, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                if progress_callback:
-                    progress_callback({"message": "Batch conversion cancelled -- not starting further characters."})
-                break
-            name = character["name"]
+    def report(event):
+        if progress_callback:
+            progress_callback(event)
+
+    def worker(url):
+        while True:
+            with lock:
+                if not queue:
+                    return
+                if cancel_event is not None and cancel_event.is_set():
+                    if not state["cancelled"]:
+                        report({"message": f"Batch conversion cancelled -- not starting further {noun}."})
+                    state["cancelled"] = True
+                    return
+                i, item = queue.popleft()
+            name = item["name"]
             try:
-                result = generate_emotion_pack(character, book_name=book_name, progress_callback=progress_callback, cancel_event=cancel_event)
+                result = generate_emotion_pack(item, book_name=book_name, category=category,
+                                               progress_callback=progress_callback, cancel_event=cancel_event,
+                                               base_url=url)
             except NoNeutralAnchorError:
-                no_anchor.append(name)
-                if progress_callback:
-                    progress_callback({
-                        "message": f"[{i}/{len(characters)}] {name}: no neutral anchor yet, skipping.",
-                        "current": i, "total": len(characters),
-                    })
+                with lock:
+                    out["no_anchor"].append(name)
+                    state["done"] += 1
+                    report({"message": f"[{i}/{total}] {name}: no neutral anchor yet, skipping.",
+                            "current": state["done"], "total": total})
                 continue
-            except seed_vc.SeedVCError:
-                failed.append(name)
+            except seed_vc.SeedVCError as e:
+                with lock:
+                    if "Cannot reach" in str(e) and len(alive) > 1:
+                        alive.discard(url)
+                        queue.appendleft((i, item))
+                        report({"message": f"seed-vc server {url} stopped answering -- continuing on "
+                                           f"{len(alive)} other(s)."})
+                        return
+                    out["failed"].append(name)
+                    state["done"] += 1
+                    report({"current": state["done"], "total": total})
                 continue
-            if result["status"] == "already":
-                already.append(name)
-            else:
-                generated.append(name)
-            if progress_callback:
-                progress_callback({"current": i, "total": len(characters)})
-    finally:
-        seed_vc.unload()
+            with lock:
+                out["already" if result["status"] == "already" else "generated"].append(name)
+                state["done"] += 1
+                report({"current": state["done"], "total": total})
 
-    return {"generated": generated, "already": already, "no_anchor": no_anchor, "failed": failed}
+    try:
+        if len(pool) == 1:
+            worker(pool[0])
+        else:
+            threads = [threading.Thread(target=worker, args=(url,), daemon=True) for url in pool]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+    finally:
+        seed_vc.unload_all()
+    return out
+
+
+def generate_all_emotion_packs(
+    characters_path: Path, *, book_name: str, progress_callback=None, cancel_event=None,
+) -> dict:
+    """Generate every character's emotion pack that doesn't have one yet,
+    skipping any character on voice_mode="archetype" -- they use the shared
+    generic-cast pool instead and never need an individual pack (see
+    generic_cast.py). Spread over every seed-vc server that is up -- see
+    run_emotion_packs.
+
+    Returns {"generated": [names], "already": [names], "no_anchor": [names], "failed": [names]}.
+    """
+    characters = [c for c in json.loads(characters_path.read_text(encoding="utf-8")) if c.get("voice_mode") != "archetype"]
+    return run_emotion_packs(characters, book_name=book_name, category=voice_paths.MAIN_CHARACTERS,
+                             progress_callback=progress_callback, cancel_event=cancel_event)

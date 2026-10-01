@@ -126,9 +126,14 @@ def _resolve(base_url: str = None) -> str:
 # its cut. Stages needing one enormous slot use BIG_CONTEXT_MODEL instead,
 # which is unaffected by this.
 # One Gemma 12B PER CARD since 2026-10-01: ai-tts's llm-4070 and llm-r9700,
-# each a llama.cpp router serving this same id at 5 x 60k. Because both serve
-# it, list_presets reports one 10-slot preset and chat() spreads calls across
-# the two by free slots (see "backend pool" below).
+# each a llama.cpp router serving this same id. Because both serve it,
+# list_presets reports one preset with every card's slots summed, and chat()
+# spreads calls across the cards by free slots (see "backend pool" below).
+#
+# The id names NO worker count or context size: those are the project's LLM
+# Setup (lib/llm_setup.py), which writes each card's preset file and can
+# change both without this name moving. It was "... - 60k x5 - Audiobook"
+# until the setup made that suffix a claim nothing enforced.
 #
 # Measured, same args per placement: splitting ONE copy across both cards is a
 # 2.4x LOSS -- x5 pooled 155 tok/s aggregate vs 371 on the 4070 alone and 279
@@ -138,7 +143,7 @@ def _resolve(base_url: str = None) -> str:
 #
 # These instances bypass model-router's VRAM guard; make_room() and
 # release_dedicated() stand in for it.
-DEFAULT_MODEL = "Gemma 4 12B QAT Q4_K_XL - 60k x5 - Audiobook"
+DEFAULT_MODEL = "Gemma 4 12B QAT - Audiobook"
 # Fallback only, for when the servers cannot be asked -- see parallel_slots().
 DEFAULT_MODEL_PARALLEL_SLOTS = 10
 # NOTE: this string must match a preset the router actually serves. It did

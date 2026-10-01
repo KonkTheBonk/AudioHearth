@@ -381,50 +381,12 @@ def discard_unused_individual_voices(book_name: str, characters_path: Path, *, p
 
 
 def generate_all_emotion_packs(book_name: str, *, progress_callback=None, cancel_event=None) -> dict:
-    """Same tts.unload()/seed_vc.unload() bracket-once-around-the-batch
-    convention as emotion_conversion.generate_all_emotion_packs, looping the
-    fixed 13-archetype list instead of reading a characters.json path.
+    """emotion_conversion.generate_all_emotion_packs for the fixed 13-archetype
+    list instead of a characters.json path -- the same pooled runner, so the
+    archetypes spread over every seed-vc server that is up too.
     Raises emotion_conversion.EmotionPoolNotReadyError if the shared source
-    pool isn't ready, propagates seed_vc.SeedVCError if the seed-vc
-    container isn't reachable.
+    pool isn't ready, seed_vc.SeedVCError if no seed-vc server is reachable.
     """
-    profiles = all_archetype_profiles()
-
-    if not seed_vc.is_available():
-        raise seed_vc.SeedVCError(
-            "seed-vc server isn't reachable -- start it first: "
-            "COMPOSE_PROFILES=vc podman-compose -f /mnt/SteamSSD/ai-tts/docker-compose.yaml up -d seed-vc"
-        )
-
-    pool_info = emotion_conversion.pool_status(book_name)
-    if not pool_info["ready"]:
-        raise emotion_conversion.EmotionPoolNotReadyError(
-            f"{book_name}'s shared emotion pool isn't complete -- generate it first (Voice tab)."
-        )
-
-    tts.unload()
-    generated, already, no_anchor, failed = [], [], [], []
-    try:
-        for i, profile in enumerate(profiles, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                if progress_callback:
-                    progress_callback({"message": "Batch conversion cancelled -- not starting further archetypes."})
-                break
-            name = profile["name"]
-            try:
-                result = emotion_conversion.generate_emotion_pack(profile, book_name=book_name, category=voice_paths.GENERIC_VOICES, progress_callback=progress_callback, cancel_event=cancel_event)
-            except emotion_conversion.NoNeutralAnchorError:
-                no_anchor.append(name)
-                if progress_callback:
-                    progress_callback({"message": f"[{i}/{len(profiles)}] {name}: no neutral anchor yet, skipping.", "current": i, "total": len(profiles)})
-                continue
-            except seed_vc.SeedVCError:
-                failed.append(name)
-                continue
-            (already if result["status"] == "already" else generated).append(name)
-            if progress_callback:
-                progress_callback({"current": i, "total": len(profiles)})
-    finally:
-        seed_vc.unload()
-
-    return {"generated": generated, "already": already, "no_anchor": no_anchor, "failed": failed}
+    return emotion_conversion.run_emotion_packs(
+        all_archetype_profiles(), book_name=book_name, category=voice_paths.GENERIC_VOICES, noun="archetypes",
+        progress_callback=progress_callback, cancel_event=cancel_event)

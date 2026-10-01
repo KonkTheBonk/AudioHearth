@@ -224,11 +224,12 @@ document.getElementById("load-project-btn").addEventListener("click", async () =
   const status = document.getElementById("project-status");
   status.textContent = "Switching -- the TTS containers are being rebound...";
   try {
-    await api("/api/projects/load", {
+    const loaded = await api("/api/projects/load", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
     });
+    if (loaded.llm_setup) alert(loaded.llm_setup);   // its LLM setup fell back to the starting one
     location.reload();                    // every panel's data belongs to the old project
   } catch (e) {
     status.textContent = e.message;
@@ -248,11 +249,12 @@ async function openProjectFromFolder() {
   if (!chosen) return;
   status.textContent = "Switching -- the TTS containers are being rebound...";
   try {
-    await api("/api/projects/load", {
+    const loaded = await api("/api/projects/load", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: chosen }),
     });
+    if (loaded.llm_setup) alert(loaded.llm_setup);   // its LLM setup fell back to the starting one
     location.reload();
   } catch (e) {
     // The endpoint says plainly when a folder holds no manifest, which is
@@ -863,8 +865,6 @@ async function proposeSpeakerIdentities() {
       reasoning_effort: state.thinkingResolve ? "low" : "none",
       dry_run: "true",
     });
-    const model = document.getElementById("resolve-model").value;
-    if (model) params.set("model", model);
     const { job_id } = await api(`/api/speakers/resolve?${params}`, { method: "POST" });
     const payload = await attachNeutralVoiceJob(job_id);   // same job/SSE plumbing
     if (payload.status === "failed") return;
@@ -1000,6 +1000,412 @@ function shortHost(url) {
   } catch (e) { return url; }
 }
 
+// -- LLM Setup ------------------------------------------------------------
+// Which cards run the model, how many workers each, and ONE context size for
+// every worker (a call is budgeted against the smallest slot in the pool, so a
+// bigger slot on one card would be VRAM spent for nothing). Saved per project;
+// Apply recreates the LLM containers and loads once per card to measure.
+
+function llmEstimateMib(card, workers, ctx) {
+  const v = card.vram;
+  return Math.round(v.fixed + v.per_1k * workers * ctx / 1000 + v.per_worker * workers);
+}
+
+const gb = mib => (mib / 1024).toFixed(1);
+
+async function refreshLLMSetupSummary() {
+  const el = document.getElementById("llm-setup-summary");
+  if (!el) return;
+  try {
+    const d = await api("/api/llm/setup");
+    el.textContent = d.summary + (d.custom ? "" : " (starting setup)");
+  } catch (e) {
+    el.textContent = "";
+  }
+}
+
+async function showLLMSetupModal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  modal.innerHTML = `<div class="ab-modal-title">LLM Setup</div><div class="ab-modal-sub">Loading...</div>`;
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener("click", e => { if (e.target === backdrop && !modal.dataset.busy) backdrop.remove(); });
+
+  let d;
+  try {
+    d = await api("/api/llm/setup");
+  } catch (e) {
+    modal.innerHTML = `<div class="ab-modal-title">LLM Setup</div><div class="ab-modal-sub">Couldn't load: ${escapeHtml(e.message)}</div>`;
+    return;
+  }
+  const lim = d.limits;
+  // What runs NOW, to take the model's own share back out of "in use" when it
+  // is resident -- otherwise the bar would count our model twice.
+  const running = Object.fromEntries(d.cards.map(c => [c.service, { workers: c.workers, ctx: d.ctx_per_worker }]));
+  const st = { ctx: d.ctx_per_worker,
+               cards: Object.fromEntries(d.cards.map(c => [c.service, { enabled: c.enabled, workers: c.workers }])) };
+
+  const cardRow = c => `
+    <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default" data-card="${c.service}">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <button class="ab-toggle${c.enabled ? " on" : ""}" data-llm-enable="${c.service}" title="Take this card out to keep it free for something else"><span class="ab-toggle-knob"></span></button>
+        <div style="font-weight:700;flex:1">${escapeHtml(c.label)}</div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)">
+          workers
+          <input class="input" type="number" min="1" max="${lim.max_workers}" step="1" value="${c.workers}"
+                 data-llm-workers="${c.service}" style="width:80px;padding:6px 8px">
+        </label>
+      </div>
+      <div style="margin-top:10px;height:14px;border-radius:7px;background:var(--color-bg);border:1px solid var(--color-neutral-300);overflow:hidden;display:flex">
+        <div data-llm-others="${c.service}" style="background:var(--color-accent-2)"></div>
+        <div data-llm-est="${c.service}" style="background:var(--color-accent)"></div>
+      </div>
+      <div data-llm-text="${c.service}" style="font-size:12px;color:var(--color-neutral-700);margin-top:6px"></div>
+      ${c.measured && c.measured.measured_mib
+        ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:2px">Last applied: measured ${gb(c.measured.measured_mib)} GB`
+          + (c.measured.estimate_mib ? ` (estimated ${gb(c.measured.estimate_mib)} GB)` : "") + `.</div>`
+        : ""}
+      ${c.reachable ? "" : `<div style="font-size:12px;color:#fb4934;margin-top:2px">This card's LLM container is not answering.</div>`}
+    </div>`;
+
+  const chips = [40000, 60000, 90000, 128000].filter(v => v >= lim.min_ctx && v <= lim.max_ctx);
+  modal.innerHTML = `
+    <div class="ab-modal-title">LLM Setup</div>
+    <div class="ab-modal-sub">
+      Which cards run <b>${escapeHtml(d.model || "the model")}</b>, and how many workers each. Every text stage runs
+      that many calls at once. One context size for every worker: calls are budgeted against the smallest, so a
+      bigger one on a single card would cost VRAM and never be used. Saved with this project.
+    </div>
+    ${d.model_error ? `<div class="ab-summary" style="color:#fb4934">${escapeHtml(d.model_error)}</div>` : ""}
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <label style="font-size:13px;color:var(--color-neutral-700)">Context per worker (tokens)</label>
+      <input class="input" type="number" id="llm-ctx" min="${lim.min_ctx}" max="${lim.max_ctx}" step="${lim.ctx_step}"
+             value="${st.ctx}" style="width:120px;padding:6px 8px">
+      ${chips.map(v => `<button class="btn btn-secondary" data-llm-chip="${v}" style="padding:4px 10px;font-size:12px">${v / 1000}k</button>`).join("")}
+    </div>
+    <div style="font-size:12px;color:var(--color-neutral-700);margin-top:-8px">
+      ${lim.min_ctx.toLocaleString()} to ${lim.max_ctx.toLocaleString()}. Below ${lim.min_ctx / 1000}k the largest calls
+      (a long chapter in the cook, speaker resolution) no longer fit and fail.
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--color-neutral-700);margin-bottom:-8px">
+      ${[["var(--color-accent-2)", "already in use (desktop, other apps)"],
+         ["var(--color-accent)", "this setup's model (estimate)"],
+         ["var(--color-bg)", "left free"]].map(([color, what]) =>
+        `<span style="display:flex;align-items:center;gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:${color};border:1px solid var(--color-neutral-300)"></span>${what}</span>`).join("")}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:var(--space-3)">${d.cards.map(cardRow).join("")}</div>
+    <div id="llm-total" style="font-size:13px"></div>
+    <div id="llm-result"></div>
+    <div class="ab-modal-actions">
+      ${d.custom ? `<button class="btn btn-secondary" id="llm-reset" style="margin-right:auto">Reset to starting setup</button>` : ""}
+      <button class="btn btn-secondary" id="llm-close" data-read-only-ok>Cancel</button>
+      <button class="btn btn-primary" id="llm-apply">Apply</button>
+    </div>`;
+
+  const update = () => {
+    let workers = 0, over = false;
+    for (const c of d.cards) {
+      const mine = st.cards[c.service];
+      const total = c.total_mib || 1;
+      const ownNow = c.llm_resident ? llmEstimateMib(c, running[c.service].workers, running[c.service].ctx) : 0;
+      const others = Math.max(0, (c.used_mib || 0) - ownNow);
+      const est = mine.enabled ? llmEstimateMib(c, mine.workers, st.ctx) : 0;
+      const doesNotFit = others + est > total;
+      over = over || (mine.enabled && doesNotFit);
+      if (mine.enabled) workers += mine.workers;
+      modal.querySelector(`[data-llm-others="${c.service}"]`).style.width = `${Math.min(100, others / total * 100)}%`;
+      const estBar = modal.querySelector(`[data-llm-est="${c.service}"]`);
+      estBar.style.width = `${Math.min(100 - Math.min(100, others / total * 100), est / total * 100)}%`;
+      estBar.style.background = doesNotFit ? "#fb4934" : "var(--color-accent)";
+      modal.querySelector(`[data-llm-workers="${c.service}"]`).disabled = !mine.enabled;
+      modal.querySelector(`[data-llm-text="${c.service}"]`).innerHTML = c.total_mib == null
+        ? "Card not found -- no VRAM reading."
+        : mine.enabled
+          ? `≈ <b>${gb(est)} GB</b> for the model &middot; ${gb(others)} GB already in use &middot; `
+            + (doesNotFit ? `<b style="color:#fb4934">${gb(others + est - total)} GB over</b> its ${gb(total)} GB -- the load will most likely fail`
+                          : `${gb(total - others - est)} GB left of ${gb(total)} GB`)
+          : `Not used -- left free (${gb(others)} GB of ${gb(total)} GB in use now).`;
+    }
+    modal.querySelector("#llm-total").innerHTML = workers
+      ? `<b>${workers} worker(s)</b> &times; ${(st.ctx / 1000).toFixed(st.ctx % 1000 ? 1 : 0)}k tokens.`
+        + (over ? ` <span style="color:#fb4934">At least one card is estimated over its memory.</span>` : "")
+      : `<span style="color:#fb4934">No card is running the model -- every text stage needs at least one.</span>`;
+  };
+
+  const ctxInput = modal.querySelector("#llm-ctx");
+  ctxInput.addEventListener("input", () => { st.ctx = parseInt(ctxInput.value, 10) || 0; update(); });
+  for (const chip of modal.querySelectorAll("[data-llm-chip]")) {
+    chip.addEventListener("click", () => { st.ctx = parseInt(chip.dataset.llmChip, 10); ctxInput.value = st.ctx; update(); });
+  }
+  for (const btn of modal.querySelectorAll("[data-llm-enable]")) {
+    btn.addEventListener("click", () => {
+      const mine = st.cards[btn.dataset.llmEnable];
+      mine.enabled = !mine.enabled;
+      btn.classList.toggle("on", mine.enabled);
+      update();
+    });
+  }
+  for (const input of modal.querySelectorAll("[data-llm-workers]")) {
+    input.addEventListener("input", () => { st.cards[input.dataset.llmWorkers].workers = parseInt(input.value, 10) || 0; update(); });
+  }
+  update();
+
+  const result = modal.querySelector("#llm-result");
+  const closeBtn = modal.querySelector("#llm-close");
+  closeBtn.addEventListener("click", () => backdrop.remove());
+
+  const showResult = r => {
+    const lines = r.cards.map(c => {
+      if (!c.enabled) return `<div>${escapeHtml(c.label)}: not used.</div>`;
+      if (c.error) return `<div style="color:#fb4934">${escapeHtml(c.label)}: ${escapeHtml(c.error)}</div>`;
+      return `<div>${escapeHtml(c.label)}: ${c.workers} worker(s), measured <b>${c.measured_mib != null ? gb(c.measured_mib) : "?"} GB</b>`
+        + ` (estimated ${gb(c.estimate_mib)} GB)${c.restarted ? "" : " -- unchanged, not restarted"}.</div>`;
+    });
+    result.innerHTML = `<div class="ab-summary">${lines.join("")}</div>`;
+  };
+
+  const run = async (path, body, busyText) => {
+    modal.dataset.busy = "1";
+    for (const b of modal.querySelectorAll("button, input")) b.disabled = true;
+    result.innerHTML = `<div class="ab-summary">${busyText}</div>`;
+    try {
+      const r = await api(path, body ? { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify(body) } : { method: "POST" });
+      showResult(r);
+      refreshLLMSetupSummary();
+      closeBtn.textContent = "Close";
+    } catch (e) {
+      result.innerHTML = `<div class="ab-summary" style="color:#fb4934">${escapeHtml(e.message)}</div>`;
+    } finally {
+      delete modal.dataset.busy;
+      for (const b of modal.querySelectorAll("button, input")) b.disabled = false;
+      update();
+    }
+  };
+
+  modal.querySelector("#llm-apply").addEventListener("click", () => {
+    if (!(st.ctx >= lim.min_ctx && st.ctx <= lim.max_ctx)) {
+      result.innerHTML = `<div class="ab-summary" style="color:#fb4934">Context per worker must be between ${lim.min_ctx.toLocaleString()} and ${lim.max_ctx.toLocaleString()}.</div>`;
+      return;
+    }
+    if (!Object.values(st.cards).some(c => c.enabled)) return;
+    if (!confirm("Apply this LLM setup?\n\nThe LLM containers restart, then each card loads the model once so its real "
+                 + "memory use can be measured -- about a minute. Nothing else may be running.")) return;
+    run("/api/llm/setup", { ctx_per_worker: st.ctx, cards: st.cards },
+        "Applying -- restarting the LLM containers and measuring each card...");
+  });
+  modal.querySelector("#llm-reset")?.addEventListener("click", () => {
+    if (!confirm("Go back to the starting setup (the hand-kept ai-tts presets) for this project?")) return;
+    run("/api/llm/setup/reset", null, "Restoring the starting setup...");
+  });
+}
+
+document.getElementById("llm-setup-btn").addEventListener("click", showLLMSetupModal);
+
+// -- TTS / seed-vc Setup ---------------------------------------------------
+// Same shape as the LLM Setup: one row per card, on/off and (TTS only) lines
+// per batch, a VRAM bar per card. Off stops that card's container. Saved per
+// project; see lib/audio_setup.py.
+
+function vramLegend() {
+  return `<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--color-neutral-700);margin-bottom:-8px">
+    ${[["var(--color-accent-2)", "already in use (desktop, other apps)"],
+       ["var(--color-accent)", "this setup's peak (estimate)"],
+       ["var(--color-bg)", "left free"]].map(([color, what]) =>
+      `<span style="display:flex;align-items:center;gap:6px"><span style="width:12px;height:12px;border-radius:3px;background:${color};border:1px solid var(--color-neutral-300)"></span>${what}</span>`).join("")}
+  </div>`;
+}
+
+async function refreshAudioSetupSummaries() {
+  for (const kind of ["tts", "seed_vc"]) {
+    const spans = document.querySelectorAll(`[data-audio-summary="${kind}"]`);
+    if (!spans.length) continue;
+    let text = "";
+    try {
+      const d = await api(`/api/audio/setup/${kind}`);
+      text = d.summary + (d.custom ? "" : " (default setup)");
+    } catch (e) { /* leave empty */ }
+    for (const span of spans) span.textContent = text;
+  }
+}
+
+async function showAudioSetupModal(kind) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "ab-modal-backdrop";
+  const modal = document.createElement("div");
+  modal.className = "ab-modal";
+  const title = kind === "tts" ? "TTS Setup" : "seed-vc Setup";
+  modal.innerHTML = `<div class="ab-modal-title">${title}</div><div class="ab-modal-sub">Loading...</div>`;
+  backdrop.appendChild(modal);
+  document.body.appendChild(backdrop);
+  backdrop.addEventListener("click", e => { if (e.target === backdrop && !modal.dataset.busy) backdrop.remove(); });
+
+  let d;
+  try {
+    d = await api(`/api/audio/setup/${kind}`);
+  } catch (e) {
+    modal.innerHTML = `<div class="ab-modal-title">${title}</div><div class="ab-modal-sub">Couldn't load: ${escapeHtml(e.message)}</div>`;
+    return;
+  }
+  const isTTS = kind === "tts";
+  const lim = d.limits;
+  const st = Object.fromEntries(d.cards.map(c => [c.service, { enabled: c.enabled, lines: c.lines }]));
+  const estimate = (c, lines) => isTTS
+    ? Math.round(c.vram.fixed + c.vram.per_char * lines * lim.chars_per_line)
+    : c.vram.fixed;
+
+  const measuredLine = c => {
+    const m = c.measured;
+    if (!m) return "";
+    if (m.error) return `<div style="font-size:12px;color:#fb4934;margin-top:2px">Last applied: ${escapeHtml(m.error)}</div>`;
+    if (m.peak_mib == null) return "";
+    return `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:2px">Last applied: peak ${gb(m.peak_mib)} GB at
+      ${m.lines} lines per batch${m.lines_per_second ? `, ${m.lines_per_second} lines/s` : ""}.</div>`;
+  };
+
+  const cardRow = c => `
+    <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <button class="ab-toggle${c.enabled ? " on" : ""}" data-audio-enable="${c.service}" ${c.primary ? "disabled" : ""}
+                title="${c.primary ? "Registers and designs every voice -- always on" : "Off stops this card's container, leaving the card free"}"><span class="ab-toggle-knob"></span></button>
+        <div style="font-weight:700;flex:1">${escapeHtml(c.label)}${c.primary ? ` <span style="font-weight:400;font-size:12px;color:var(--color-neutral-700)">(primary -- registers and designs voices)</span>` : ""}</div>
+        ${isTTS ? `<label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)">
+          lines per batch
+          <input class="input" type="number" min="${lim.min_lines}" max="${lim.max_lines}" step="1" value="${c.lines}"
+                 data-audio-lines="${c.service}" style="width:80px;padding:6px 8px">
+        </label>` : ""}
+      </div>
+      <div style="margin-top:10px;height:14px;border-radius:7px;background:var(--color-bg);border:1px solid var(--color-neutral-300);overflow:hidden;display:flex">
+        <div data-audio-others="${c.service}" style="background:var(--color-accent-2)"></div>
+        <div data-audio-est="${c.service}" style="background:var(--color-accent)"></div>
+      </div>
+      <div data-audio-text="${c.service}" style="font-size:12px;color:var(--color-neutral-700);margin-top:6px"></div>
+      ${c.greedy ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:2px">ROCm also takes spare memory for kernel
+        workspaces while this card ${isTTS ? "renders" : "converts"}, so real use can climb above the estimate, toward what is free.</div>` : ""}
+      ${measuredLine(c)}
+      ${c.enabled && !c.running ? `<div style="font-size:12px;color:#fb4934;margin-top:2px">Its container is not running -- Apply starts it.</div>` : ""}
+    </div>`;
+
+  modal.innerHTML = `
+    <div class="ab-modal-title">${title}</div>
+    <div class="ab-modal-sub">${isTTS
+      ? "Which cards narrate, and how many lines each one renders per batch. Bigger batches render faster and need more VRAM (measured on the R9700: 1.0 lines/s at 12, 2.2 at 48). Voice design always runs on the primary."
+      : "Which cards convert emotion packs. Each character's pack goes to whichever card is free (~50 s on the 4070, ~90 s on the R9700)."}
+      Switching a card off stops its container. Saved with this project.</div>
+    ${vramLegend()}
+    <div style="display:flex;flex-direction:column;gap:var(--space-3)">${d.cards.map(cardRow).join("")}</div>
+    <div id="audio-result"></div>
+    <div class="ab-modal-actions">
+      ${d.custom ? `<button class="btn btn-secondary" id="audio-reset" style="margin-right:auto">Reset to default</button>` : ""}
+      <button class="btn btn-secondary" id="audio-close" data-read-only-ok>Cancel</button>
+      <button class="btn btn-primary" id="audio-apply">Apply</button>
+    </div>`;
+
+  const update = () => {
+    for (const c of d.cards) {
+      const mine = st[c.service];
+      const total = c.total_mib || 1;
+      // A model already loaded on this card is part of used_mib; take its
+      // resident share back out so the bar does not count this server twice.
+      const others = Math.max(0, (c.used_mib || 0) - (c.resident ? c.vram.fixed : 0));
+      const est = mine.enabled ? estimate(c, mine.lines) : 0;
+      const doesNotFit = others + est > total;
+      const othersPct = Math.min(100, others / total * 100);
+      modal.querySelector(`[data-audio-others="${c.service}"]`).style.width = `${othersPct}%`;
+      const bar = modal.querySelector(`[data-audio-est="${c.service}"]`);
+      bar.style.width = `${Math.min(100 - othersPct, est / total * 100)}%`;
+      bar.style.background = doesNotFit ? "#fb4934" : "var(--color-accent)";
+      const linesInput = modal.querySelector(`[data-audio-lines="${c.service}"]`);
+      if (linesInput) linesInput.disabled = !mine.enabled;
+      modal.querySelector(`[data-audio-text="${c.service}"]`).innerHTML = c.total_mib == null
+        ? "Card not found -- no VRAM reading."
+        : mine.enabled
+          ? `≈ <b>${gb(est)} GB</b> at peak &middot; ${gb(others)} GB already in use &middot; `
+            + (doesNotFit ? `<b style="color:#fb4934">${gb(others + est - total)} GB over</b> its ${gb(total)} GB -- expect out-of-memory retries`
+                          : `${gb(total - others - est)} GB left of ${gb(total)} GB`)
+          : `Off -- container stopped, card left free (${gb(others)} GB of ${gb(total)} GB in use now).`;
+    }
+  };
+
+  for (const btn of modal.querySelectorAll("[data-audio-enable]")) {
+    btn.addEventListener("click", () => {
+      const mine = st[btn.dataset.audioEnable];
+      mine.enabled = !mine.enabled;
+      btn.classList.toggle("on", mine.enabled);
+      update();
+    });
+  }
+  for (const input of modal.querySelectorAll("[data-audio-lines]")) {
+    input.addEventListener("input", () => { st[input.dataset.audioLines].lines = parseInt(input.value, 10) || 0; update(); });
+  }
+  update();
+
+  const result = modal.querySelector("#audio-result");
+  const closeBtn = modal.querySelector("#audio-close");
+  closeBtn.addEventListener("click", () => backdrop.remove());
+
+  const showResult = r => {
+    const lines = r.cards.map(c => {
+      const what = c.stopped ? "off, container stopped" : c.started ? "on, container started" : (c.enabled ? "on" : "off");
+      if (c.error) return `<div style="color:#fb4934">${escapeHtml(c.label)}: ${escapeHtml(c.error)}</div>`;
+      if (isTTS && c.enabled && c.peak_mib != null) {
+        return `<div>${escapeHtml(c.label)}: ${c.lines} lines per batch, peak <b>${gb(c.peak_mib)} GB</b>`
+          + ` (estimated ${gb(c.estimate_mib)} GB), ${c.lines_per_second} lines/s.</div>`;
+      }
+      return `<div>${escapeHtml(c.label)}: ${what}${c.note ? ` -- ${escapeHtml(c.note)}` : ""}.</div>`;
+    });
+    result.innerHTML = `<div class="ab-summary">${lines.join("")}</div>`;
+  };
+
+  const run = async (path, body, busyText) => {
+    modal.dataset.busy = "1";
+    for (const b of modal.querySelectorAll("button, input")) b.disabled = true;
+    result.innerHTML = `<div class="ab-summary">${busyText}</div>`;
+    try {
+      const r = await api(path, body ? { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify(body) } : { method: "POST" });
+      showResult(r);
+      refreshAudioSetupSummaries();
+      closeBtn.textContent = "Close";
+    } catch (e) {
+      result.innerHTML = `<div class="ab-summary" style="color:#fb4934">${escapeHtml(e.message)}</div>`;
+    } finally {
+      delete modal.dataset.busy;
+      for (const b of modal.querySelectorAll("button, input")) {
+        b.disabled = b.dataset.audioEnable ? d.cards.find(c => c.service === b.dataset.audioEnable)?.primary : false;
+      }
+      update();
+    }
+  };
+
+  modal.querySelector("#audio-apply").addEventListener("click", () => {
+    if (isTTS && Object.values(st).some(c => c.enabled && !(c.lines >= lim.min_lines && c.lines <= lim.max_lines))) {
+      result.innerHTML = `<div class="ab-summary" style="color:#fb4934">Lines per batch must be between ${lim.min_lines} and ${lim.max_lines}.</div>`;
+      return;
+    }
+    if (!Object.values(st).some(c => c.enabled)) {
+      result.innerHTML = `<div class="ab-summary" style="color:#fb4934">At least one card has to stay on.</div>`;
+      return;
+    }
+    if (!confirm(isTTS
+      ? `Apply this TTS setup?\n\nCards switched on or off have their containers started or stopped, and each card renders one worst-case batch so its real peak can be measured -- under a minute. Nothing else may be running.`
+      : `Apply this seed-vc setup?\n\nCards switched on or off have their containers started or stopped. Nothing else may be running.`)) return;
+    run(`/api/audio/setup/${kind}`, { cards: st },
+        isTTS ? "Applying -- starting/stopping containers and measuring each card..." : "Applying -- starting/stopping containers...");
+  });
+  modal.querySelector("#audio-reset")?.addEventListener("click", () => {
+    if (!confirm(`Go back to the default ${isTTS ? "TTS" : "seed-vc"} setup (every card on${isTTS ? ", 12 lines per batch" : ""}) for this project?`)) return;
+    run(`/api/audio/setup/${kind}/reset`, null, "Restoring the default setup...");
+  });
+}
+
+for (const btn of document.querySelectorAll("[data-audio-setup]")) {
+  btn.addEventListener("click", () => showAudioSetupModal(btn.dataset.audioSetup));
+}
+
 async function refreshEndpointsSummary() {
   const summary = document.getElementById("endpoints-summary");
   try {
@@ -1030,14 +1436,15 @@ async function showEndpointsModal() {
   }
 
   const rows = Object.entries(services).map(([key, s]) => {
-    // Extra backends are shown but not editable here -- nothing consumes
-    // them yet (see lib/endpoints.py), so offering an editor would imply a
-    // capability that doesn't exist.
+    // Extra backends are shown but not edited here (endpoints.json holds
+    // the list). The LLM uses all of them, TTS narration too (lib/endpoints.py).
     const extras = (s.backends || []).slice(1);
     const extraNote = extras.length
       ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">
            +${extras.length} more configured (${extras.map(b => shortHost(b.base_url)).join(", ")})${key === "llm"
              ? " -- all in use: calls are spread across every enabled LLM backend. The Test button checks only this first one."
+             : key === "tts"
+             ? " -- narration only: chapters render on every enabled server that is up; this first one alone registers and designs voices."
              : " -- not used: this service uses only its first address."}
          </div>`
       : "";
@@ -1076,7 +1483,8 @@ async function showEndpointsModal() {
         call goes to the one with the most free slots -- e.g. one Gemma per GPU, five slots each.
         Configured: ${(services.llm && services.llm.backends || []).filter(b => b.enabled !== false)
           .map(b => escapeHtml(b.label || b.base_url)).join(" &middot; ") || "none"}.
-        This box edits only the first; TTS and seed-vc use only their first.
+        This box edits only the first. Narration likewise spreads over every enabled TTS server;
+        seed-vc uses only its first.
       </div>
     </div>
     <div id="ep-error" style="font-size:13px;color:var(--color-accent-700)"></div>
@@ -1163,14 +1571,20 @@ function renderCodeStale(stale) {
 async function pollStatus() {
   try {
     const s = await api("/api/status");
-    if (s.vram) {
-      // One entry per card when the backend reports them (pooled LLM spans both);
-      // the bar stays on `vram`, the NVIDIA card TTS renders on.
+    if (s.gpus && s.gpus.length) {
+      // One reading and one bar per card: the LLM, TTS and seed-vc all span
+      // both now, and a single bar could only ever describe one of them.
       const short = n => /NVIDIA/.test(n) ? n.replace(/^NVIDIA GeForce /, "") : n;
-      document.getElementById("status-vram").textContent = (s.gpus && s.gpus.length)
-        ? "VRAM " + s.gpus.map(g => `${short(g.name)} ${(g.used / 1024).toFixed(1)}/${(g.total / 1024).toFixed(0)} GB`).join(" · ")
-        : `VRAM ${s.vram.used}/${s.vram.total} MiB`;
+      document.getElementById("status-vram").innerHTML = "VRAM " + s.gpus.map(g =>
+        `<span style="display:inline-flex;align-items:center;gap:5px;margin-left:8px">${escapeHtml(short(g.name))} `
+        + `${(g.used / 1024).toFixed(1)}/${(g.total / 1024).toFixed(0)} GB`
+        + `<progress class="ab-vram-bar${g.used / g.total > 0.85 ? " high" : ""}" max="${g.total}" value="${g.used}"></progress></span>`
+      ).join("");
+      document.getElementById("vram-bar").style.display = "none";
+    } else if (s.vram) {
+      document.getElementById("status-vram").textContent = `VRAM ${s.vram.used}/${s.vram.total} MiB`;
       const bar = document.getElementById("vram-bar");
+      bar.style.display = "";
       bar.max = s.vram.total;
       bar.value = s.vram.used;
       bar.classList.toggle("high", s.vram.used / s.vram.total > 0.85);
@@ -1274,20 +1688,20 @@ wireThinkingToggle("toggle-thinking-resolve", "thinkingResolve", true);
 // displaying cannot disagree about it.
 const STAGE_CONTROLS = {
   verify:  { toggle: "toggle-thinking-verify",  key: "thinkingVerify" },
-  cook:    { toggle: "toggle-thinking-cook",    key: "thinkingCook",    select: "cook-model" },
-  enrich:  { toggle: "toggle-thinking-enrich",  key: "thinkingEnrich",  select: "enrich-model" },
-  chunk:   { toggle: "toggle-thinking-chunk",   key: "thinkingChunk",   select: "chunk-model" },
-  resolve: { toggle: "toggle-thinking-resolve", key: "thinkingResolve", select: "resolve-model" },
+  cook:    { toggle: "toggle-thinking-cook",    key: "thinkingCook" },
+  enrich:  { toggle: "toggle-thinking-enrich",  key: "thinkingEnrich" },
+  chunk:   { toggle: "toggle-thinking-chunk",   key: "thinkingChunk" },
+  resolve: { toggle: "toggle-thinking-resolve", key: "thinkingResolve" },
   // Wired separately below, with its own id -- listed here so restoring it
   // is not forgotten.
-  enhance: { toggle: "enhance-thinking", key: "thinkingEnhance", select: "enhance-model" },
+  enhance: { toggle: "enhance-thinking", key: "thinkingEnhance" },
 };
 
 // Put the controls back to what actually produced this project's artifacts.
 // Recorded per stage when the stage RUNS, so a series reopened a year later
 // generates volume 4 the way volumes 1-3 were generated rather than with
-// whatever the shipped defaults have become. Called after loadModelPresets,
-// which rebuilds the <option> lists and would otherwise overwrite this.
+// whatever the shipped defaults have become. The model is no longer per stage:
+// every stage runs on the project's LLM Setup (see showLLMSetupModal).
 async function restoreProjectSettings() {
   let settings;
   try {
@@ -1306,12 +1720,6 @@ async function restoreProjectSettings() {
       state[ctl.key] = on;
       const btn = document.getElementById(ctl.toggle);
       if (btn) btn.classList.toggle("on", on);
-    }
-    if (stored.model && ctl.select) {
-      const sel = document.getElementById(ctl.select);
-      // Only if the preset still exists -- a model renamed or removed since
-      // must not silently select nothing and send null.
-      if (sel && [...sel.options].some(o => o.value === stored.model)) sel.value = stored.model;
     }
   }
 
@@ -1373,7 +1781,6 @@ async function checkResumable(bookName) {
   renderChunkStatus(status);
   renderCastIssues(status.cast_issues);
   loadEnhancements();     // fire-and-forget: the panel is independent of the resume banner
-  loadEnhanceModels();
   const hasProgress = doneA > 0 || totalB > 0 || (status.characters_enriched || 0) > 0;
   if (!hasProgress) {
     banner.style.display = "none";
@@ -1734,16 +2141,6 @@ async function loadEnhancements() {
   statusEl.innerHTML = parts.join("<br>");
 }
 
-async function loadEnhanceModels() {
-  const sel = document.getElementById("enhance-model");
-  if (sel.options.length) return;
-  try {
-    const { presets } = await api("/api/llm/presets");
-    sel.innerHTML = presets.map(p =>
-      `<option value="${p.id}"${p.is_default ? " selected" : ""}>${p.id} (${p.parallel}x ${p.ctx_per_slot} ctx)</option>`).join("");
-  } catch { /* llama.cpp down -- leave empty, the run falls back to the default */ }
-}
-
 // Word-level diff so a one-word edit buried in a 300-char paragraph is
 // visible. Without it the two columns read as identical and the review gate
 // stops working -- you cannot approve what you cannot see changed.
@@ -1890,7 +2287,6 @@ document.getElementById("enhance-thinking").addEventListener("click", () => {
 
 function enhanceRunSettings() {
   return {
-    model: document.getElementById("enhance-model").value || null,
     reasoning_effort: state.thinkingEnhance ? "low" : "none",
   };
 }
@@ -2803,7 +3199,7 @@ const JOB_UI = {
       if (r.refused) {
         box.innerHTML = `<div class="ab-summary" style="color:#d08770"><b>The model refused this instruction.</b> Nothing was changed.<br>` +
           `It said: <i>${(r.refusal_text || "").replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]))}</i><br>` +
-          `Reword the prompt, or pick a different model preset above &mdash; how strictly this is refused varies between them.</div>`;
+          `Reword the prompt &mdash; how strictly a request like this is refused depends on its wording.</div>`;
       } else if (r.refused_batches) {
         box.innerHTML = `<div class="ab-summary" style="color:#d08770"><b>Partially refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, ` +
           `so parts of the book were left unchanged. Review carefully before accepting &mdash; the diff will look fine, it will just be incomplete.</div>`;
@@ -3004,7 +3400,6 @@ document.getElementById("cook-btn").addEventListener("click", async () => {
       body: JSON.stringify({
         force: state.forceFresh,
         reasoning_effort: state.thinkingCook ? "low" : "none",
-        model: document.getElementById("cook-model").value || null,
       }),
     });
     state.forceFresh = false;
@@ -3036,37 +3431,6 @@ document.getElementById("reset-btn").addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
-
-async function loadModelPresets() {
-  // Every stage that can choose one, not just the cook: enrichment and
-  // scene chunking accept a preset too, and until they had a selector the
-  // backend simply never received one and fell back to the default preset's
-  // slot count -- three workers regardless of what was loaded.
-  const sels = ["cook-model", "enrich-model", "chunk-model", "resolve-model"]
-    .map((id) => document.getElementById(id))
-    .filter(Boolean);
-  if (!sels.length) return;
-  try {
-    const { presets, default: def } = await api("/api/llm/presets");
-    for (const sel of sels) {
-    sel.innerHTML = "";
-    for (const p of presets) {
-      const opt = document.createElement("option");
-      opt.value = p.id;
-      // ctx_per_slot, not ctx_size: llama.cpp divides the configured
-      // ctx-size by `parallel`, and the per-slot figure is the one that
-      // decides whether a long extraction unit fits at all.
-      const ctx = p.ctx_per_slot ? `${(p.ctx_per_slot / 1000).toFixed(0)}k ctx/slot` : "ctx ?";
-      opt.textContent = `${p.id}  --  ${p.parallel} worker(s), ${ctx}`;
-      if (p.id === def) opt.selected = true;
-      sel.appendChild(opt);
-    }
-    sel.title = "Fewer workers with a larger per-slot context can extract long chapters that otherwise fail outright; more workers is faster when every unit already fits.";
-    }
-  } catch (e) {
-    for (const sel of sels) sel.innerHTML = '<option value="">(default preset)</option>';
-  }
-}
 
 async function loadCharacters() {
   const { characters, stats } = await api("/api/characters");
@@ -6176,12 +6540,7 @@ document.getElementById("enrich-btn").addEventListener("click", async () => {
   document.getElementById("enrich-summary").innerHTML = "";
   try {
     const enrichEffort = state.thinkingEnrich ? "low" : "none";
-    const enrichModel = document.getElementById("enrich-model")?.value || "";
-    const { job_id } = await api(
-      `/api/characters/enrich?reasoning_effort=${enrichEffort}`
-      + (enrichModel ? `&model=${encodeURIComponent(enrichModel)}` : ""),
-      { method: "POST" },
-    );
+    const { job_id } = await api(`/api/characters/enrich?reasoning_effort=${enrichEffort}`, { method: "POST" });
     attachJob("enrich", job_id);
   } catch (e) {
     document.getElementById("enrich-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
@@ -6197,12 +6556,7 @@ document.getElementById("chunk-btn").addEventListener("click", async () => {
   document.getElementById("chunk-summary").innerHTML = "";
   try {
     const chunkEffort = state.thinkingChunk ? "low" : "none";
-    const chunkModel = document.getElementById("chunk-model")?.value || "";
-    const { job_id } = await api(
-      `/api/chunking/run?reasoning_effort=${chunkEffort}`
-      + (chunkModel ? `&model=${encodeURIComponent(chunkModel)}` : ""),
-      { method: "POST" },
-    );
+    const { job_id } = await api(`/api/chunking/run?reasoning_effort=${chunkEffort}`, { method: "POST" });
     attachJob("chunk", job_id);
   } catch (e) {
     document.getElementById("chunk-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
@@ -6214,11 +6568,9 @@ document.getElementById("chunk-btn").addEventListener("click", async () => {
 
 (async () => {
   const cfg = await refreshConfig();
-  // Awaited, then the project's recorded settings on top: loadModelPresets
-  // rebuilds every <option> list and selects the server default, so restoring
-  // before it would be silently overwritten.
-  await loadModelPresets();
   await restoreProjectSettings();
+  refreshLLMSetupSummary();
+  refreshAudioSetupSummaries();
   refreshEndpointsSummary();
   if (cfg.book_name) {
     document.getElementById("detect-chapters-btn").disabled = false;

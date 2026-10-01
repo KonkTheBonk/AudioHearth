@@ -155,6 +155,23 @@ def unload(base_url: str = None) -> bool:
     return result["unloaded"]
 
 
+def unload_all() -> list:
+    """unload() on every enabled TTS server, best-effort per server.
+
+    Narration spreads over every enabled `tts` entry in endpoints.json (see
+    narration.tts_pool), so releasing "the" TTS server releases only the first
+    of them. Returns the servers that could not be asked -- an extra card's
+    server being down is an ordinary state, not an error.
+    """
+    failed = []
+    for url in endpoints.enabled_base_urls("tts"):
+        try:
+            unload(url)
+        except TTSError:
+            failed.append(url)
+    return failed
+
+
 def require_model(model_type: str, base_url: str = None) -> None:
     """Fail early and clearly if the model a stage needs isn't downloaded.
 

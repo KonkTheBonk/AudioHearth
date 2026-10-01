@@ -138,7 +138,8 @@ def _release_gpu_when_idle() -> None:
     # so nothing else would ever evict them -- left loaded they pin ~12 GB on
     # each card, the display card included. model-router's residents are the
     # user's and are left alone.
-    for unload in (tts.unload, seed_vc.unload, llm.release_dedicated):
+    # *_all: narration and emotion packs spread over every enabled server.
+    for unload in (tts.unload_all, seed_vc.unload_all, llm.release_dedicated):
         try:
             unload()
         except Exception:

@@ -187,7 +187,7 @@ def test_handoff_with_nothing_loaded_does_nothing():
 
 # -- the two-card pool (2026-10-01) ------------------------------------------
 
-POOL = "Gemma 4 12B QAT Q4_K_XL - 60k x5 - Audiobook"
+POOL = "Gemma 4 12B QAT - Audiobook"
 NV, AMD, ROUTER = "http://127.0.0.1:8092/v1", "http://127.0.0.1:8093/v1", "http://localhost:8080/v1"
 
 

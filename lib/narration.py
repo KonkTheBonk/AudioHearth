@@ -20,11 +20,14 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import audio_mastering
 import character_modeling
+import endpoints
 import fileio
 import pacing
 import generic_cast
@@ -320,8 +323,114 @@ def _qwen_tts_vram_mib() -> float | None:
     return None
 
 
+def _vram_is_measured(base_url: str = None) -> bool:
+    """Whether `_qwen_tts_vram_mib()` describes the server at `base_url`.
+
+    It reads nvidia-smi for the process listening on 8090 inside its container,
+    which is the PRIMARY server (`endpoints.base_url("tts")`, the CUDA one on
+    the 4070). Every TTS container listens on 8090 internally, so the reading
+    cannot be matched to any other backend -- and the R9700's ROCm server is
+    invisible to nvidia-smi anyway. Applying the 4070's number to it would
+    unload a healthy server for another card's pressure, so for every other
+    backend the answer is "unknown": it runs on BATCH_CHAR_BUDGET and the OOM
+    split-and-retry alone, which is what does the real work here regardless
+    (see VRAM_UNLOAD_THRESHOLD_MIB).
+    """
+    return base_url is None or base_url == tts._resolve()
+
+
+def tts_pool(progress_callback=None) -> list:
+    """The TTS servers narration may use right now, primary first.
+
+    Every enabled `tts` entry in endpoints.json. The PRIMARY is required --
+    its failure is raised exactly as before, because it is also the server
+    that registers and designs voices. Every other entry is optional: one that
+    is down, lacks the Base model, or is bound to a different project is
+    skipped with a message, never fatal, so an extra card can only add speed.
+
+    "Bound to a different project" is checked by voice count. Podman binds a
+    container's mounts at creation (lib/tts_mounts.py), so an extra server
+    created before a project switch still serves the OLD project's voices --
+    and would write its clips into the old project's audio folder, where the
+    rename into this chapter's directory then fails chunk by chunk.
+    """
+    def report(message):
+        if progress_callback:
+            progress_callback({"message": message})
+
+    urls = endpoints.enabled_base_urls("tts")
+    primary = urls[0]
+    tts.unload(base_url=primary)
+    tts.require_model("base", base_url=primary)
+    pool = [primary]
+    extras = urls[1:]
+    if not extras:
+        return pool
+    expected = len(tts.list_voices(base_url=primary))
+    for url in extras:
+        try:
+            serving = len(tts.list_voices(base_url=url))
+            if serving != expected:
+                report(f"TTS server {url}: serving {serving} voice(s) against the primary's {expected} -- "
+                       f"it is bound to a different project. Not using it; recreate it to include it.")
+                continue
+            tts.unload(base_url=url)
+            tts.require_model("base", base_url=url)
+        except tts.TTSError as e:
+            report(f"TTS server {url}: not used for this run -- {e}")
+            continue
+        pool.append(url)
+    if len(pool) > 1:
+        report(f"Narrating on {len(pool)} TTS servers: {', '.join(pool)}.")
+    return pool
+
+
+def _batch_limits() -> dict:
+    """{server url: (max lines, char budget)} from the project's TTS Setup.
+    Imported late: audio_setup imports this module for its defaults. Any
+    failure means the defaults, which is what narration always used."""
+    try:
+        import audio_setup
+        return audio_setup.batch_limits()
+    except Exception:
+        return {}
+
+
+def _prepare_narration(progress_callback=None) -> list:
+    """Hand the card(s) to the TTS model and return the servers to narrate on.
+
+    Shared by the single-chapter and the pooled "Generate all" paths. The
+    pooled path used to do its own shorter version, which skipped the LLM wait
+    (#62): a run started straight after a rewrite pass or chunking then
+    narrated with the LLM still resident on the 4070 -- the OOM-partway,
+    "partial but sounds complete" failure.
+    """
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
+    # seed-vc too, not just the LLM. It idle-unloads on its own after
+    # SEEDVC_IDLE_UNLOAD_SECONDS, but a narration run started right after a
+    # seed_vc step lands inside that window with both models resident --
+    # which on a 16GB card means qwen3-tts OOMs partway through and the
+    # chapter comes out "partial" while sounding complete. Seen three times
+    # in one session once SEEDVC_ENABLE_F0 made seed-vc's footprint bigger
+    # (21 of 220 chunks lost on the last occasion). Best-effort: an
+    # unreachable seed-vc is not a reason to refuse to narrate.
+    try:
+        seed_vc.unload_all()
+    except Exception:
+        pass
+    pool = tts_pool(progress_callback)
+    _reset_unload_budget()  # one runaway-triggered unload allowed per chapter, per server
+    return pool
+
+
 def _is_oom_error(message: str) -> bool:
-    return "Out of GPU memory" in message or "CUDA out of memory" in message
+    # "Out of GPU memory" is the server's own 507 wrapper and covers ROCm too:
+    # torch raises the same OutOfMemoryError there, worded "HIP out of memory".
+    return "Out of GPU memory" in message or "CUDA out of memory" in message or "HIP out of memory" in message
+
+
+def _is_unreachable_error(message: str) -> bool:
+    return "Cannot reach" in message
 
 
 # Calibrated against every already-generated clip in this book -- 3,130 of
@@ -488,11 +597,14 @@ def _is_timeout_error(message: str) -> bool:
     return "timed out waiting for the TTS server" in message
 
 
-# One model unload per chapter, at most. An unload drops the clone-prompt
-# cache for EVERY voice, so the rest of the chapter pays the rebuild cost --
-# a chapter with several runaways would otherwise thrash the model and slow
-# every remaining chunk. Keyed by chapter so the budget resets naturally.
-_UNLOAD_BUDGET = {"used": False}
+# One model unload per chapter PER TTS SERVER, at most. An unload drops the
+# clone-prompt cache for EVERY voice, so the rest of the chapter pays the
+# rebuild cost -- a chapter with several runaways would otherwise thrash the
+# model and slow every remaining chunk. Per server because each one has its own
+# cache and its own model: a runaway on one card says nothing about the other,
+# and one shared flag would let the first server's unload spend the second's.
+_UNLOAD_BUDGET = set()          # backends that have spent their unload
+_UNLOAD_BUDGET_LOCK = threading.Lock()
 
 
 def _reset_unload_budget() -> None:
@@ -500,19 +612,22 @@ def _reset_unload_budget() -> None:
     rather than keying off the unit is deliberate: units carry no chapter
     label, so a key taken from them would be None for every chapter and the
     budget would silently become one unload per RUN instead of per chapter."""
-    _UNLOAD_BUDGET["used"] = False
+    with _UNLOAD_BUDGET_LOCK:
+        _UNLOAD_BUDGET.clear()
 
 
-def _claim_unload_budget() -> bool:
-    if _UNLOAD_BUDGET["used"]:
-        return False
-    _UNLOAD_BUDGET["used"] = True
-    return True
+def _claim_unload_budget(base_url: str = None) -> bool:
+    key = base_url or tts._resolve()
+    with _UNLOAD_BUDGET_LOCK:
+        if key in _UNLOAD_BUDGET:
+            return False
+        _UNLOAD_BUDGET.add(key)
+        return True
 
 
 def _repair_runaway_unit(
     unit: dict, voice_name: str, seed, temperature: float, local_dir: Path,
-    output_path_base: str, progress_callback=None,
+    output_path_base: str, progress_callback=None, base_url: str = None,
 ) -> bool:
     """Re-synthesize one runaway line sentence by sentence, then join the
     pieces into the single clip that line was supposed to produce.
@@ -588,13 +703,13 @@ def _repair_runaway_unit(
     # why that question is still open at n=3.
     for stage in ("retry", "unload"):
         if stage == "unload":
-            if not _claim_unload_budget():
+            if not _claim_unload_budget(base_url):
                 continue
             if progress_callback:
                 progress_callback({"message": f"chunk {unit['index']}: still running away -- unloading the TTS model to drop its "
                                               f"per-voice clone-prompt cache, then retrying once..."})
             try:
-                tts.unload()
+                tts.unload(base_url=base_url)
             except tts.TTSError:
                 continue
         elif progress_callback:
@@ -602,7 +717,7 @@ def _repair_runaway_unit(
         try:
             result = tts.synthesize(
                 text=[unit["text"]], voice=voice_name, output_path=f"{output_path_base}_plain{unit['index']:04d}",
-                seed=seed, temperature=temperature, max_new_tokens=_token_cap(unit["text"]),
+                seed=seed, temperature=temperature, max_new_tokens=_token_cap(unit["text"]), base_url=base_url,
             )
         except tts.TTSError:
             break
@@ -652,6 +767,7 @@ def _repair_runaway_unit(
                 result = tts.synthesize(
                     text=[sentence], voice=voice_name, output_path=piece_path,
                     seed=attempt_seed, temperature=temperature, max_new_tokens=_token_cap(sentence),
+                    base_url=base_url,
                 )
             except tts.TTSError:
                 _cleanup()
@@ -703,7 +819,7 @@ def _repair_runaway_unit(
 
 def _synthesize_batch_with_backoff(
     batch: list, voice_name: str, seed, temperature: float, local_dir: Path, output_path_base: str,
-    max_retries: int = 3, progress_callback=None,
+    max_retries: int = 3, progress_callback=None, base_url: str = None,
 ) -> list:
     """One batched /v1/voice_clone call for `batch`; on a CUDA-OOM error,
     or a client-side read timeout (confirmed live: under VRAM pressure a
@@ -737,11 +853,11 @@ def _synthesize_batch_with_backoff(
     # recursion at all. Checking on every attempt/recursive call instead
     # catches VRAM growth that happens DURING a stuck batch, not just
     # between batches.
-    current_vram = _qwen_tts_vram_mib()
+    current_vram = _qwen_tts_vram_mib() if _vram_is_measured(base_url) else None
     if current_vram is not None and current_vram >= VRAM_UNLOAD_THRESHOLD_MIB:
         if progress_callback:
             progress_callback({"message": f"VRAM at {current_vram:.0f}MiB -- proactively unloading to clear the accumulated voice-prompt cache..."})
-        tts.unload()
+        tts.unload(base_url=base_url)
 
     for attempt in range(max_retries):
         try:
@@ -754,6 +870,7 @@ def _synthesize_batch_with_backoff(
                 # by the per-clip _is_runaway check below, which compares
                 # against that line's own expected duration.
                 max_new_tokens=max(_token_cap(u["text"]) for u in batch),
+                base_url=base_url,
             )
             clips = result.get("clips", [])
             base_name = Path(output_path_base).name
@@ -777,7 +894,8 @@ def _synthesize_batch_with_backoff(
                 # the chapter as "done" and only turns up by listening.
                 if _is_runaway(u["text"], clips[i].get("duration")):
                     dst.unlink(missing_ok=True)
-                    if _repair_runaway_unit(u, voice_name, seed, temperature, local_dir, output_path_base, progress_callback):
+                    if _repair_runaway_unit(u, voice_name, seed, temperature, local_dir, output_path_base,
+                                            progress_callback, base_url=base_url):
                         entries.append({"index": u["index"], "hash": chunk_hash, "status": "done", "error": None})
                     else:
                         # Batch position is recorded because it is the only
@@ -812,7 +930,7 @@ def _synthesize_batch_with_backoff(
                     if attempt < max_retries - 1:
                         if progress_callback:
                             progress_callback({"message": f"single item still hit the VRAM limit -- unloading model and retrying (attempt {attempt + 2}/{max_retries})..."})
-                        tts.unload()
+                        tts.unload(base_url=base_url)
                         continue
                     chunk_hash = _hash_chunk(batch[0]["text"], batch[0]["voice_name"], batch[0]["seed"], batch[0]["temperature"])
                     reason = "out of GPU memory" if _is_oom_error(message) else "timed out"
@@ -820,8 +938,10 @@ def _synthesize_batch_with_backoff(
                 if progress_callback:
                     progress_callback({"message": f"batch of {len(batch)} hit the VRAM limit -- splitting into smaller batches and retrying..."})
                 mid = len(batch) // 2
-                left = _synthesize_batch_with_backoff(batch[:mid], voice_name, seed, temperature, local_dir, f"{output_path_base}a", max_retries, progress_callback)
-                right = _synthesize_batch_with_backoff(batch[mid:], voice_name, seed, temperature, local_dir, f"{output_path_base}b", max_retries, progress_callback)
+                left = _synthesize_batch_with_backoff(batch[:mid], voice_name, seed, temperature, local_dir, f"{output_path_base}a",
+                                                      max_retries, progress_callback, base_url=base_url)
+                right = _synthesize_batch_with_backoff(batch[mid:], voice_name, seed, temperature, local_dir, f"{output_path_base}b",
+                                                       max_retries, progress_callback, base_url=base_url)
                 return left + right
             if "not downloaded" in message or "Cannot reach" in message or "not registered" in message:
                 raise
@@ -881,7 +1001,7 @@ def _plan_batches(group_units: list, max_items: int, char_budget: int) -> list:
 
 def _generate_units_batched(
     units: list, output_dir_prefix: str, batch_size: int, progress_callback=None, cancel_event=None, on_batch_done=None,
-    char_budget: int = None,
+    char_budget: int = None, backends: list = None, limits: dict = None,
 ) -> list:
     """Generate a list of resolve_chapter_units() units via batched /v1/
     voice_clone calls -- groups by (voice_name, seed, temperature) (a batch
@@ -924,6 +1044,15 @@ def _generate_units_batched(
     batch (not each split, not each unit) with that batch's own result
     entries -- lets a caller persist a manifest incrementally at batch
     granularity instead of holding everything until this function returns.
+    It is never called concurrently with itself.
+
+    `backends` are TTS server URLs (see tts_pool); None means the primary
+    alone. `limits` maps a server URL to its own (max lines, padded-character
+    budget) -- the project's TTS Setup; a server not in it uses
+    `batch_size`/`char_budget`. With several, each server gets a thread that pulls the next batch
+    as soon as it is free (issue #9). They share one output directory, which
+    is why every server must mount the same ai-tts/output -- a clip is renamed
+    in place by whichever thread received it.
 
     Returns [{"index", "hash", "status", "error"}, ...], one entry per
     input unit, in `units`' original order -- same manifest-entry shape
@@ -936,44 +1065,111 @@ def _generate_units_batched(
         key = (unit["voice_name"], unit["seed"], unit["temperature"])
         groups.setdefault(key, []).append(unit)
 
-    results_by_index = {}
-    batch_num = 0
-    total = len(units)
-    completed = 0
-    budget = BATCH_CHAR_BUDGET if char_budget is None else char_budget
-    for (voice_name, seed, temperature), group_units in groups.items():
-        for batch in _plan_batches(group_units, max_items=batch_size, char_budget=budget):
-            if cancel_event is not None and cancel_event.is_set():
-                if progress_callback:
-                    progress_callback({"message": "Batched generation cancelled -- not submitting further batches."})
-                return [results_by_index[u["index"]] for u in units if u["index"] in results_by_index]
+    # Each voice group sorted short to long, as _plan_batches does; a server
+    # cuts its next batch off the front when it pulls, at ITS OWN limits (the
+    # project's TTS Setup: lines per batch per card). With one server that
+    # yields exactly _plan_batches' batches. Numbered at pull time from one
+    # counter, so no two batches share an output name in the shared directory.
+    default_limits = (batch_size, BATCH_CHAR_BUDGET if char_budget is None else char_budget)
+    limits = limits or {}
+    pending = deque((key, sorted(group, key=lambda u: len(u["text"]))) for key, group in groups.items())
+    numbered = [0]
 
+    def next_batch(base_url):
+        """Cut the next batch for `base_url` off the front. Caller holds the lock."""
+        max_items, budget = limits.get(base_url, default_limits)
+        key, group = pending[0]
+        size = len(_plan_batches(group[:max_items], max_items=max_items, char_budget=budget)[0])
+        batch, rest = group[:size], group[size:]
+        if rest:
+            pending[0] = (key, rest)
+        else:
+            pending.popleft()
+        numbered[0] += 1
+        return numbered[0], key, batch
+
+    backends = list(backends or [None])
+    lock = threading.Lock()
+    alive = set(backends)
+    results_by_index = {}
+    state = {"completed": 0, "cancelled": False, "error": None}
+    total = len(units)
+
+    def worker(base_url):
+        """Pull batches until none are left. Pull, not a fixed split: the
+        cards differ in speed (the R9700 renders new lines at ~80% of the 4070's rate),
+        and a static half each would finish when the slower one does."""
+        while True:
+            with lock:
+                if state["error"] is not None or not pending:
+                    return
+                if cancel_event is not None and cancel_event.is_set():
+                    if not state["cancelled"] and progress_callback:
+                        progress_callback({"message": "Batched generation cancelled -- not submitting further batches."})
+                    state["cancelled"] = True
+                    return
+                batch_num, key, batch = next_batch(base_url)
+            voice_name, seed, temperature = key
             # VRAM check lives inside _synthesize_batch_with_backoff now
             # (runs on every attempt/recursive call, not just once here) --
             # see that function's comment for why checking only at this
             # outer level missed growth happening mid-batch.
-            batch_num += 1
-            batch_base = f"_batch_{batch_num:04d}"
             started = time.monotonic()
-            batch_entries = _synthesize_batch_with_backoff(
-                batch, voice_name, seed, temperature, local_dir, f"{output_dir_prefix}/{batch_base}",
-                progress_callback=progress_callback,
-            )
+            try:
+                batch_entries = _synthesize_batch_with_backoff(
+                    batch, voice_name, seed, temperature, local_dir, f"{output_dir_prefix}/_batch_{batch_num:04d}",
+                    progress_callback=progress_callback, base_url=base_url,
+                )
+            except Exception as e:
+                with lock:
+                    # A server that went away hands its batch back to the others
+                    # rather than failing the run -- as long as one is left.
+                    # Anything else (an unregistered voice, a missing model) is
+                    # wrong for every server alike, and stays fatal.
+                    if isinstance(e, tts.TTSError) and _is_unreachable_error(str(e)) and len(alive) > 1:
+                        alive.discard(base_url)
+                        pending.appendleft((key, batch))   # re-cut by whoever takes it next
+                        if progress_callback:
+                            progress_callback({"message": f"TTS server {base_url} stopped answering -- "
+                                                          f"continuing on {len(alive)} other(s). ({e})"})
+                        return
+                    if state["error"] is None:
+                        state["error"] = e
+                return
             elapsed = time.monotonic() - started
-            completed += len(batch)
-            batch_results = []
-            for entry in batch_entries:
-                results_by_index[entry["index"]] = entry
-                batch_results.append(entry)
+            with lock:
+                state["completed"] += len(batch)
+                for entry in batch_entries:
+                    results_by_index[entry["index"]] = entry
+                if progress_callback:
+                    where = f", on {base_url}" if len(backends) > 1 else ""
+                    progress_callback({
+                        "message": f"batch {batch_num}: {len(batch)} item(s), {elapsed:.1f}s, voice={voice_name}{where}",
+                        "current": state["completed"], "total": total,
+                    })
+                # Under the lock: callers persist a manifest here, and two
+                # servers finishing together must not interleave those writes.
+                if on_batch_done:
+                    try:
+                        on_batch_done(list(batch_entries))
+                    except Exception as e:
+                        if state["error"] is None:
+                            state["error"] = e
+                        return
 
-            if progress_callback:
-                progress_callback({
-                    "message": f"batch {batch_num}: {len(batch)} item(s), {elapsed:.1f}s, voice={voice_name}",
-                    "current": completed, "total": total,
-                })
-            if on_batch_done:
-                on_batch_done(batch_results)
+    if len(backends) == 1:
+        worker(backends[0])     # in the caller's thread: one server behaves exactly as before
+    else:
+        threads = [threading.Thread(target=worker, args=(url,), daemon=True) for url in backends]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
 
+    if state["error"] is not None:
+        raise state["error"]
+    if state["cancelled"]:
+        return [results_by_index[u["index"]] for u in units if u["index"] in results_by_index]
     return [results_by_index[u["index"]] for u in units]
 
 
@@ -1624,22 +1820,7 @@ def generate_chapter_narration(
     lines = _read_script(vault_path, book_name, label)
     temperature = TEMPERATURE_DEFAULT if temperature is None else temperature
 
-    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
-    # seed-vc too, not just the LLM. It idle-unloads on its own after
-    # SEEDVC_IDLE_UNLOAD_SECONDS, but a narration run started right after a
-    # seed_vc step lands inside that window with both models resident --
-    # which on a 16GB card means qwen3-tts OOMs partway through and the
-    # chapter comes out "partial" while sounding complete. Seen three times
-    # in one session once SEEDVC_ENABLE_F0 made seed-vc's footprint bigger
-    # (21 of 220 chunks lost on the last occasion). Best-effort: an
-    # unreachable seed-vc is not a reason to refuse to narrate.
-    try:
-        seed_vc.unload()
-    except Exception:
-        pass
-    tts.unload()
-    tts.require_model("base")
-    _reset_unload_budget()  # one runaway-triggered unload allowed per chapter
+    backends = _prepare_narration(progress_callback)
 
     registered_voices = _registered_voices()
     resolved = resolve_chapter_units(book_name, label, lines, characters, registered_voices)
@@ -1760,6 +1941,7 @@ def generate_chapter_narration(
         _generate_units_batched(
             todo_units, output_dir_prefix=f"narration/{book_name}/{label}/raw", batch_size=BATCH_SIZE,
             progress_callback=progress_callback, cancel_event=cancel_event, on_batch_done=_persist_batch,
+            backends=backends, limits=_batch_limits(),
         )
 
     done_entries = [c for c in chunks_manifest if c["status"] == "done"]
@@ -1795,7 +1977,7 @@ def generate_chapter_narration(
 
 
 def _pooled_batch_narration(vault_path: Path, book_name: str, works: list, *,
-                            progress_callback=None, cancel_event=None) -> None:
+                            progress_callback=None, cancel_event=None, backends: list = None) -> None:
     """Synthesize the todo units of MANY chapters as one pooled pass.
 
     Batches take exactly one voice and are capped at BATCH_SIZE, so their
@@ -1857,6 +2039,7 @@ def _pooled_batch_narration(vault_path: Path, book_name: str, works: list, *,
     _generate_units_batched(
         pooled, output_dir_prefix=staging_prefix, batch_size=BATCH_SIZE,
         progress_callback=progress_callback, cancel_event=cancel_event, on_batch_done=_distribute,
+        backends=backends, limits=_batch_limits(),
     )
 
 
@@ -2090,21 +2273,25 @@ def _try_pooled_run(vault_path: Path, book_name: str, labels: list, characters: 
     if len(works) < POOLED_MIN_CHAPTERS or not pending:
         return None
 
-    seed_vc_unloaded = True
-    try:
-        seed_vc.unload()
-    except Exception:
-        seed_vc_unloaded = False
-    tts.unload()
-    tts.require_model("base")
-    _reset_unload_budget()
-
-    _pooled_batch_narration(vault_path, book_name, works,
-                            progress_callback=progress_callback, cancel_event=cancel_event)
+    backends = _prepare_narration(progress_callback)
+    _pooled_batch_narration(vault_path, book_name, works, progress_callback=progress_callback,
+                            cancel_event=cancel_event, backends=backends)
 
     partial, failed_chapters = [], []
     for i, work in enumerate(works, start=1):
-        result = _assemble_chapter(vault_path, book_name, work, progress_callback)
+        # Per chapter, as the chapter-by-chapter loop does: an ffmpeg failure
+        # or pacing's "Every clip was silent" in one chapter used to fail the
+        # whole job and leave every later chapter's fresh clips unassembled,
+        # without naming the chapter that broke (#62).
+        try:
+            result = _assemble_chapter(vault_path, book_name, work, progress_callback)
+        except Exception as e:
+            failed_chapters.append(work["label"])
+            errlog.record("narration_assembly", f"Chapter {work['label']}: assembly failed", exc=e,
+                          label=work["label"], book=book_name)
+            if progress_callback:
+                progress_callback({"message": f"Chapter {work['label']}: assembly FAILED -- {e!r}"})
+            continue
         (done if result["status"] == "done" else partial).append(work["label"])
         if progress_callback:
             progress_callback({

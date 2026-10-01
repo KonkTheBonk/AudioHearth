@@ -28,6 +28,7 @@ and skips it silently, then fails to remove the pod because a container it
 does not know about is still running.
 """
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -43,6 +44,15 @@ COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 # force-stop button, the voice-count check) must not touch them.
 LLM_SERVICES = ["llm-4070", "llm-r9700"]
 ALL_SERVICES = COMPOSE_SERVICES + LLM_SERVICES
+# The same TTS servers on the R9700 (ROCm), compose profile "amd". On demand,
+# not always on: idle they still hold ~1.6 GB of the R9700 and keep it busy,
+# which costs the card's other users. qwen3-tts-amd takes narration batches
+# when listed in endpoints.json (narration.tts_pool). Profile "amd" is in
+# _compose's COMPOSE_PROFILES so a project switch's `down` REMOVES them --
+# left merely stopped, a later start would revive the previous project's
+# mounts -- and recreate_containers brings back the ones that were running.
+EXTRA_TTS_SERVICES = ["qwen3-tts-amd", "seed-vc-amd"]
+KNOWN_SERVICES = ALL_SERVICES + EXTRA_TTS_SERVICES
 
 # link name under TTS_ROOT -> the project subfolder it points at
 LINKS = {"voices": projects.VOICES_DIR, "output": projects.AUDIO_DIR}
@@ -94,9 +104,36 @@ def repoint(project_dir) -> dict:
     return current_targets()
 
 
+_SCOPE = {"checked": False, "prefix": []}
+
+
+def _scope_prefix() -> list:
+    """Run podman in its own transient systemd scope when there is a user
+    systemd to ask.
+
+    Rootless podman leaves each container's conmon and rootlessport in the
+    CALLER's cgroup. Started from this app, they died with it: the containers
+    kept running but their ports stopped forwarding, so every service looked
+    down while `podman ps` said Up (found 2026-10-01, after an editor session
+    that had started them ended). A scope of their own outlives the caller.
+    Checked once; without a user bus it falls back to running podman directly.
+    """
+    if not _SCOPE["checked"]:
+        _SCOPE["checked"] = True
+        if shutil.which("systemd-run"):
+            try:
+                probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "true"],
+                                       capture_output=True, timeout=15)
+                if probe.returncode == 0:
+                    _SCOPE["prefix"] = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    return list(_SCOPE["prefix"])
+
+
 def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
-    env = {**os.environ, "COMPOSE_PROFILES": "vc"}
-    return subprocess.run(["podman-compose", *args], cwd=str(TTS_ROOT), env=env,
+    env = {**os.environ, "COMPOSE_PROFILES": "vc,amd"}
+    return subprocess.run([*_scope_prefix(), "podman-compose", *args], cwd=str(TTS_ROOT), env=env,
                           capture_output=True, timeout=timeout)
 
 
@@ -113,7 +150,7 @@ def service_of(container: str) -> str | None:
     splitting on separators: service names contain dashes themselves.
     """
     prefix = compose_project()
-    for service in sorted(ALL_SERVICES, key=len, reverse=True):
+    for service in sorted(KNOWN_SERVICES, key=len, reverse=True):
         for sep in ("_", "-"):
             head = f"{prefix}{sep}{service}{sep}"
             if container.startswith(head) and container[len(head):].isdigit():
@@ -189,17 +226,61 @@ def stop_containers(timeout: int = 90) -> None:
                            + result.stderr.decode(errors="replace").strip())
 
 
-def start_containers(timeout: int = 120) -> None:
-    result = _compose("up", "-d", *ALL_SERVICES, timeout=timeout)
+def start_containers(timeout: int = 120, extra: list = ()) -> None:
+    """Bring the always-on services up, plus `extra` (on-demand ones)."""
+    result = _compose("up", "-d", *ALL_SERVICES, *extra, timeout=timeout)
     if result.returncode != 0:
         raise RuntimeError("Could not bring the TTS containers back up: "
                            + result.stderr.decode(errors="replace").strip())
 
 
-def recreate_containers(timeout: int = 120) -> None:
-    """down + up so the new symlink targets are actually bound."""
+def recreate_services(services: list, timeout: int = 180) -> None:
+    """Recreate just these services, e.g. after their preset file changed.
+    Recreate rather than `podman restart`: a restart reuses the container's
+    old conmon/rootlessport, which is how a port went dead before."""
+    unknown = [s for s in services if s not in KNOWN_SERVICES]
+    if unknown:
+        raise ValueError(f"Not services of {compose_project()}: {', '.join(unknown)}")
+    result = _compose("up", "-d", "--force-recreate", "--no-deps", *services, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not recreate {', '.join(services)}: "
+                           + result.stderr.decode(errors="replace").strip())
+
+
+def start_services(services: list, timeout: int = 180) -> None:
+    """Start these services (creating them if needed), leaving others alone."""
+    result = _compose("up", "-d", "--no-deps", *services, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not start {', '.join(services)}: "
+                           + result.stderr.decode(errors="replace").strip())
+
+
+def stop_services(services: list, timeout: int = 90) -> None:
+    """Stop these services' containers. Stopped, not removed: a stopped
+    container keeps the mounts it was created with, which is fine because a
+    project switch removes and recreates every container anyway."""
+    result = _compose("stop", *services, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not stop {', '.join(services)}: "
+                           + result.stderr.decode(errors="replace").strip())
+
+
+def recreate_containers(timeout: int = 120, extra: list = None, stop: list = ()) -> None:
+    """down + up so the new symlink targets are actually bound.
+
+    `extra`: the on-demand servers to bring up -- the loaded project's audio
+    setup says which. None keeps whichever were running before, so the
+    switch does not silently take a card out of narration. `stop`: services
+    the setup has switched off, stopped again once everything is up.
+    """
+    if extra is None:
+        running = {service_of(c) for c in (project_containers(running_only=True) or [])}
+        extra = [s for s in EXTRA_TTS_SERVICES if s in running]
     stop_containers(timeout=min(timeout, 90))
-    start_containers(timeout=timeout)
+    start_containers(timeout=timeout, extra=[s for s in extra if s not in ALL_SERVICES])
+    to_stop = [s for s in stop if s in ALL_SERVICES]
+    if to_stop:
+        stop_services(to_stop)
 
 
 def verify_bound(project_dir, expected: int = None) -> dict:
@@ -249,13 +330,14 @@ def verify_bound(project_dir, expected: int = None) -> dict:
     return result
 
 
-def switch_to(project_dir, restart: bool = True) -> dict:
+def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list = ()) -> dict:
     """Repoint the mounts at `project_dir` and rebind the containers.
 
     `restart=False` is for migration, which stops the containers itself
-    before it starts moving files, and for tests.
+    before it starts moving files, and for tests. `extra`/`stop`: see
+    recreate_containers.
     """
     targets = repoint(project_dir)
     if restart:
-        recreate_containers()
+        recreate_containers(extra=extra, stop=stop)
     return targets

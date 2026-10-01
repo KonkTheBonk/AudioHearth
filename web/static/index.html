@@ -254,38 +254,34 @@
       <div class="card-title">Text processing</div>
       <div class="card-body">Extract every character from the book, then cluster aliases and consolidate before scene chunking.</div>
 
-      <!-- One row per stage. Cook and enrichment each have their own model
-           preset and thinking toggle, and while they shared a single
-           flex-wrap container the two sets landed next to each other and read
-           as one control duplicated. Splitting them is sturdier than
-           relabelling, since the wrap point moves with the window width. -->
+      <!-- Two rows. Configuration first: the LLM Setup (which cards, how many
+           workers, how much context) applies to every text stage below, so it
+           sits apart from them. Then the actions, each with its own thinking
+           toggle right after it, and Reset alone at the far end so it is never
+           one slip away from Cook. The per-stage preset dropdowns are gone:
+           every stage runs on the project's one setup. -->
       <div style="margin-top:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
-        <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="cook-btn">🍳 Cook the book</button>
-        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
-          cook &mdash; model preset
-          <select class="input" id="cook-model" style="padding:6px 8px;min-width:280px"></select>
-        </label>
-        <button class="btn btn-secondary" id="cook-cancel-btn" style="display:none">Cancel</button>
-        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off is faster and was found more reliable for this kind of structured task">
-          <button class="ab-toggle on" id="toggle-thinking-cook"><span class="ab-toggle-knob"></span></button>
-          thinking
-        </label>
-        <button class="btn btn-secondary" id="advanced-prompts-btn" data-read-only-ok>Advanced -- LLM prompts</button>
+        <button class="btn btn-secondary" id="llm-setup-btn">⚙ LLM Setup</button>
+        <span id="llm-setup-summary" style="font-size:13px;color:var(--color-neutral-700)"></span>
+        <button class="btn btn-secondary" id="advanced-prompts-btn" data-read-only-ok style="margin-left:auto">Advanced -- LLM prompts</button>
       </div>
 
       <div style="margin-top:var(--space-3);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
-        <button class="btn btn-secondary" id="enrich-btn" disabled>✨ Enrich voice profiles</button>
-        <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
-          enrichment &mdash; model preset
-          <select class="input" id="enrich-model" style="padding:6px 8px;min-width:280px"></select>
+        <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="cook-btn">🍳 Cook the book</button>
+        <button class="btn btn-secondary" id="cook-cancel-btn" style="display:none">Cancel</button>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Thinking for the cook. Off is faster and was found more reliable for this kind of structured task">
+          <button class="ab-toggle on" id="toggle-thinking-cook"><span class="ab-toggle-knob"></span></button>
+          thinking
         </label>
+        <span style="width:var(--space-4)"></span>
+        <button class="btn btn-secondary" id="enrich-btn" disabled>✨ Enrich voice profiles</button>
         <button class="btn btn-secondary" id="enrich-cancel-btn" style="display:none">Cancel</button>
-        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off is faster and was found more reliable for this kind of structured task">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Thinking for enrichment. Off is faster and was found more reliable for this kind of structured task">
           <button class="ab-toggle on" id="toggle-thinking-enrich"><span class="ab-toggle-knob"></span></button>
           thinking
         </label>
         <button class="btn btn-secondary" id="merge-btn" style="display:none">🔗 Merge selected</button>
-        <button class="btn ab-btn-danger" id="reset-btn" disabled title="Deletes all extracted/consolidated character data on disk for this book -- source text and chapters are kept">🗑 Reset &amp; clean up</button>
+        <button class="btn ab-btn-danger" id="reset-btn" disabled style="margin-left:auto" title="Deletes all extracted/consolidated character data on disk for this book -- source text and chapters are kept">🗑 Reset &amp; clean up</button>
       </div>
       <div id="cook-progress-wrap" style="display:none;margin-top:var(--space-3)">
         <progress class="ab-progress" id="cook-progress" value="0" max="100"></progress>
@@ -323,10 +319,6 @@
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:var(--space-3)">
           <button class="btn btn-primary" id="chunk-btn" disabled>Run scene chunking</button>
           <button class="btn btn-secondary" id="chunk-cancel-btn" style="display:none">Cancel</button>
-          <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
-            model preset
-            <select class="input" id="chunk-model" style="padding:6px 8px;min-width:280px"></select>
-          </label>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Off by default -- found live that 'low' isn't a reliable low ceiling for this task on this server, and off is both faster and more reliable">
             <button class="ab-toggle" id="toggle-thinking-chunk"><span class="ab-toggle-knob"></span></button>
             thinking
@@ -365,7 +357,6 @@
           <div id="resolve-summary" style="font-size:13px;margin-bottom:10px">&mdash;</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button class="btn btn-primary" id="resolve-propose-btn">Propose identities (dry run)</button>
-            <select class="input" id="resolve-model" style="max-width:420px;padding:6px 8px"></select>
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--color-neutral-700)" title="Thinking costs roughly 10x the tokens. These are the cases the cheap pass already failed, so it is the right place to spend it.">
               <button class="ab-toggle on" id="toggle-thinking-resolve"><span class="ab-toggle-knob"></span></button>
               thinking
@@ -419,8 +410,6 @@
         All enabled prompts are applied together in a single pass. <b>Run these before narrating</b> &mdash; they use the LLM, which shares the GPU with the TTS stack, and any chapter rendered first would have to be re-rendered.</div>
       <div id="enhance-list" style="display:flex;flex-direction:column;gap:var(--space-2);margin-top:var(--space-4)"></div>
       <div style="display:flex;align-items:center;gap:var(--space-3);margin-top:var(--space-4)">
-        <span style="font-size:13px;color:var(--color-neutral-700)">model</span>
-        <select class="input" id="enhance-model" style="flex:1;min-width:0;padding:6px 8px"></select>
         <button class="ab-toggle" id="enhance-thinking"><span class="ab-toggle-knob"></span></button>
         <span style="font-size:13px;color:var(--color-neutral-700)">thinking</span>
       </div>
@@ -456,6 +445,10 @@
       <div class="card-kicker">Step 3</div>
       <div class="card-title">Voice</div>
       <div class="card-body">Generate each character's neutral voice anchor -- the acoustic identity later stages clone from.</div>
+      <div style="margin-top:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+        <button class="btn btn-secondary" data-audio-setup="tts">⚙ TTS Setup</button>
+        <span data-audio-summary="tts" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
 
       <div style="margin-top:var(--space-6)">
         <div class="card-kicker">Neutral voices</div>
@@ -532,6 +525,10 @@
       <div id="emotion-pool-banner" class="ab-summary" style="display:none;border-color:var(--color-accent-500);background:var(--color-accent-100)"></div>
 
       <div id="seedvc-defaults" class="ab-summary" style="margin-top:var(--space-4);font-size:13px"></div>
+      <div style="margin-top:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+        <button class="btn btn-secondary" data-audio-setup="seed_vc">⚙ seed-vc Setup</button>
+        <span data-audio-summary="seed_vc" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
 
       <div style="margin-top:var(--space-5);display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
         <button class="btn btn-primary" id="emotion-pack-generate-all-btn" style="padding:8px 16px" disabled>Generate all missing</button>
@@ -551,6 +548,10 @@
       <div class="card-kicker">Step 5</div>
       <div class="card-title">Recording booth</div>
       <div class="card-body">Synthesize each chapter's chunked script into final narrated audio, one clip per line-chunk in the resolved character's voice, then normalize and assemble into a finished chapter.</div>
+      <div style="margin-top:var(--space-5);display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap">
+        <button class="btn btn-secondary" data-audio-setup="tts">⚙ TTS Setup</button>
+        <span data-audio-summary="tts" style="font-size:13px;color:var(--color-neutral-700)"></span>
+      </div>
 
       <div style="margin-top:var(--space-5);display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3)">
         <button class="btn btn-primary" style="padding:12px 28px;font-size:16px" id="narration-generate-all-btn">🎙 Generate all chapters</button>

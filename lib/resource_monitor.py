@@ -140,7 +140,7 @@ def _amd_gpus() -> list:
             used = int((device / "mem_info_vram_used").read_text())
         except (OSError, ValueError):
             continue
-        gpus.append({"name": "AMD GPU", "pci": device.resolve().name,
+        gpus.append({"name": "AMD GPU", "vendor": "amd", "pci": device.resolve().name,
                      "total": total, "used": used, "free": total - used})
     return gpus
 
@@ -161,7 +161,7 @@ def query_gpus() -> list:
                 info = pynvml.nvmlDeviceGetMemoryInfo(handle)
                 name = pynvml.nvmlDeviceGetName(handle)
                 gpus.append({"name": name.decode() if isinstance(name, bytes) else name,
-                             "pci": pynvml.nvmlDeviceGetPciInfo(handle).busId,
+                             "vendor": "nvidia", "pci": pynvml.nvmlDeviceGetPciInfo(handle).busId,
                              "total": info.total, "used": info.used, "free": info.free})
         finally:
             pynvml.nvmlShutdown()

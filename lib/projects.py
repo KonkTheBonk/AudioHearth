@@ -118,6 +118,15 @@ def defaults() -> dict:
         # safely reuse a seed. The machine-wide half of the old registry --
         # seeds that render wrong against the MODEL -- stays in seed_registry.
         "used_seeds": {},
+        # The LLM Setup (lib/llm_setup.py): {"ctx_per_worker", "cards":
+        # {service: {"enabled", "workers"}}, "measured": {service: {...}}}.
+        # Empty = the ai-tts starting presets. Applied when the project loads.
+        "llm": {},
+        # The TTS / seed-vc Setup (lib/audio_setup.py): {"tts": {"cards":
+        # {service: {"enabled", "lines"}}}, "seed_vc": {"cards": {service:
+        # {"enabled"}}}, "measured": {service: {...}}}. A kind left out means
+        # every card on at today's batch size.
+        "audio": {},
     }
 
 
@@ -150,6 +159,10 @@ def _merge(stored: dict, base: dict) -> dict:
             continue
         if key == "used_seeds":
             out[key] = {str(k): v for k, v in (value or {}).items()} if isinstance(value, dict) else {}
+        elif key in ("llm", "audio"):
+            # Replaced whole, never merged: Reset saves {} and must clear it,
+            # and a card dropped from a setup must not survive from the last.
+            out[key] = dict(value) if isinstance(value, dict) else {}
         elif key == "stages":
             # Merged per stage, so recording one does not erase the others.
             merged = dict(out.get(key) or {})

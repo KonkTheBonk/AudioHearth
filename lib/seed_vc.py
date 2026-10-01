@@ -155,6 +155,18 @@ def unload(base_url: str = None) -> bool:
     return unloaded
 
 
+def unload_all() -> list:
+    """unload() on every enabled seed-vc server, best-effort per server.
+    Returns the servers that could not be asked."""
+    failed = []
+    for url in endpoints.enabled_base_urls("seed_vc"):
+        try:
+            unload(url)
+        except Exception:
+            failed.append(url)
+    return failed
+
+
 def convert_one(
     source: str,
     target: str,

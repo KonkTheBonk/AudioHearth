@@ -25,8 +25,11 @@ The stored shape is a LIST of backends per service. For the LLM every enabled
 backend is used: llm.py pools backends that serve the same model id and hands
 each call to the one with the most free slots (since 2026-10-01: one Gemma per
 GPU, ai-tts's llm-4070 + llm-r9700, plus ai-stack's model-router for the bigger
-models). TTS and seed-vc still use only the first enabled entry. This module
-only stores and validates the list; the scheduling lives in llm.py.
+models). TTS narration uses every enabled entry too (narration.tts_pool): the
+first is the PRIMARY -- it alone registers and designs voices -- and the rest
+take narration batches alongside it. Everything else on TTS, and seed-vc, uses
+the first enabled entry only. This module only stores and validates the list;
+the scheduling lives in llm.py and narration.py.
 """
 import json
 import os
