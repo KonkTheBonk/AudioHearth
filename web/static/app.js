@@ -274,11 +274,12 @@ document.getElementById("new-project-btn").addEventListener("click", async () =>
   const status = document.getElementById("project-status");
   status.textContent = "Creating...";
   try {
-    await api("/api/projects", {
+    const created = await api("/api/projects", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, root }),
     });
+    if (created.note) alert(created.note);
     location.reload();
   } catch (e) {
     status.textContent = e.message;

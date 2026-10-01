@@ -30,6 +30,7 @@ import asyncio
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -146,6 +147,43 @@ def _release_gpu_when_idle() -> None:
             pass
 
 
+class JobsRunningError(BookBusyError):
+    """exclusive() refused: jobs are running. `kinds` says which."""
+
+    def __init__(self, kinds: list):
+        self.kinds = kinds
+        super().__init__(f"Something is running ({', '.join(kinds)}).")
+
+
+# Set while exclusive() holds the machine: a project switch, a setup being
+# applied. start() refuses then, under the same lock exclusive() checked in.
+_exclusive = {"what": None}
+
+
+@contextmanager
+def exclusive(what: str):
+    """Run the body with no job running and none able to start (#7, #34).
+
+    The check and the hold are ONE critical section with start(): checking
+    list_active() and then switching left a window where a job could start in
+    between and have its containers recreated under it. Raises
+    JobsRunningError if any job is running, BookBusyError if something else
+    holds it already.
+    """
+    with _lock:
+        running = sorted({j.kind or "job" for j in _jobs.values() if j.status == "running"})
+        if running:
+            raise JobsRunningError(running)
+        if _exclusive["what"]:
+            raise BookBusyError(f"{_exclusive['what']} is in progress -- try again when it finishes.")
+        _exclusive["what"] = what
+    try:
+        yield
+    finally:
+        with _lock:
+            _exclusive["what"] = None
+
+
 def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
     """Run `fn(progress_callback=..., cancel_event=...)` in a background
     thread, return its job id. `fn` should be a small lambda/partial closing
@@ -159,6 +197,8 @@ def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
     """
     job = Job(id=str(uuid.uuid4()), book_name=book_name, kind=kind)
     with _lock:
+        if _exclusive["what"]:
+            raise BookBusyError(f"{_exclusive['what']} is in progress -- start this when it finishes.")
         if book_name is not None and any(
             j.status == "running" and j.book_name == book_name for j in _jobs.values()
         ):

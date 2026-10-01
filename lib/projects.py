@@ -294,6 +294,33 @@ def discover(root) -> list:
 _NOTE_MARKERS = ("characters.json", ".clusters.json", "script", "narration", "Characters")
 
 
+def book_of(project_dir) -> str | None:
+    """The book a project holds -- what loading it has to select (#7).
+
+    The manifest's `source.title` (config.set_book writes it at ingest),
+    confirmed by the book's own folder (`<project>/<title>/<title>.txt`).
+    Without that, the one folder in the project that holds a book text --
+    a project whose title was never recorded, or whose folder was renamed by
+    hand. None for an empty project: nothing ingested, nothing to select.
+
+    Loading used to leave the previous project's book selected, so every
+    path then resolved, or was created, as `<new project>/<old book>/`.
+    """
+    project_dir = Path(project_dir)
+    title = (load(project_dir).get("source") or {}).get("title") or ""
+    if title and (project_dir / title / f"{title}.txt").is_file():
+        return title
+    found = sorted(d.name for d in project_dir.iterdir()
+                   if d.is_dir() and d.name not in SUBDIRS and (d / f"{d.name}.txt").is_file())
+    if len(found) == 1:
+        return found[0]
+    if not title and notes_at_project_root(project_dir):
+        # Predates the book-named folder: the book was named after the
+        # project, which is also what relocate_notes falls back to.
+        return project_dir.name
+    return title or None
+
+
 def notes_at_project_root(project_dir) -> bool:
     """Whether this project predates the book-named subfolder.
 

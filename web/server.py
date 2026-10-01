@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -302,17 +303,6 @@ TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 # -- helpers -----------------------------------------------------------
 
 
-def _running_kinds(job_ids: list) -> str:
-    """What is running, for a 409. jobs.list_active() returns job IDS -- the
-    busy checks used to call .get("kind") on them, so the one moment they
-    mattered they raised AttributeError and answered 500 instead (#7)."""
-    kinds = set()
-    for job_id in job_ids:
-        job = jobs.get(job_id)
-        kinds.add((job.kind if job else None) or "job")
-    return ", ".join(sorted(kinds))
-
-
 def _book_dir(name: str) -> Path:
     """Everything about one book: its text, upload, notes, cast, script,
     narration and export.
@@ -587,6 +577,79 @@ def list_projects(root: str | None = None):
             "legacy_notes": bool(active is not None and projects.notes_at_project_root(active))}
 
 
+@contextmanager
+def _exclusive(what: str):
+    """jobs.exclusive() as an HTTP answer: 409 naming what is running.
+
+    One critical section with job admission (#7): the old check-then-switch
+    let a job start between the check and the container recreate."""
+    try:
+        with jobs.exclusive(what):
+            yield
+    except jobs.JobsRunningError as e:
+        raise HTTPException(409, f"Cannot {what} while something is running ({', '.join(e.kinds)}). "
+                                 f"Wait for it to finish or cancel it first.")
+    except jobs.BookBusyError as e:
+        raise HTTPException(409, str(e))
+
+
+def _apply_project_files(path) -> tuple:
+    """Write `path`'s LLM and TTS/seed-vc setups -- presets, links,
+    endpoints.json -- without touching a container. Returns (extra services
+    to bring up, services to leave stopped, note for the user or None)."""
+    note = None
+    try:
+        llm_setup.write(llm_setup.stored(path))
+    except (llm_setup.SetupError, OSError) as e:
+        note = f"This project's LLM setup could not be applied ({e}); using the starting presets."
+        try:
+            llm_setup.write(None)
+        except (llm_setup.SetupError, OSError) as e2:
+            note += f" Those failed too: {e2}"
+    try:
+        run, stop = audio_setup.write(path)
+        extra = [s for s in run if s in tts_mounts.EXTRA_TTS_SERVICES]
+    except (audio_setup.SetupError, OSError) as e:
+        extra, stop = None, []
+        note = ((note + " ") if note else "") + f"Its TTS/seed-vc setup could not be applied ({e})."
+    return extra, stop, note
+
+
+def _switch_project(path: Path) -> dict:
+    """Make `path` the loaded project: its setups, mounts, containers, and
+    its OWN book (#7). Caller holds _exclusive.
+
+    All or nothing as far as it can be. The setup files are written before
+    the containers are recreated (so they start on this project's presets with
+    no second restart), and config moves to the new project only once the
+    recreate worked. If it fails, the previous project's files and mounts are
+    put back and its containers recreated, so the settings and the containers
+    cannot be left disagreeing about which project is loaded.
+    """
+    previous = projects.active_project()
+    extra, stop, note = _apply_project_files(path)
+    try:
+        targets = tts_mounts.switch_to(path, extra=extra, stop=stop)
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        why = ("podman did not respond while recreating the containers"
+               if isinstance(e, subprocess.TimeoutExpired) else str(e))
+        if previous is None:
+            back = "There was no previous project to go back to -- check `podman ps`."
+        else:
+            try:
+                p_extra, p_stop, _ = _apply_project_files(previous)
+                tts_mounts.switch_to(previous, extra=p_extra, stop=p_stop)
+                back = f"Switched back to {previous.name}; nothing changed."
+            except Exception as e2:
+                back = (f"Switching back to {previous.name} failed too ({e2}) -- check `podman ps`, "
+                        f"then load a project again.")
+        raise HTTPException(504 if isinstance(e, subprocess.TimeoutExpired) else 500,
+                            f"Could not switch to {path.name}: {why}. {back}")
+    config.set_project(path, book_name=projects.book_of(path))
+    narration.reset_voice_fingerprints()
+    return {"mounts": targets, "note": note}
+
+
 @app.post("/api/projects")
 def create_project(req: NewProject):
     """New Project: make the folder, then the normal import flow fills it.
@@ -596,102 +659,54 @@ def create_project(req: NewProject):
     will subsequently write gigabytes into and, via reset, delete under.
 
     Refused while any job runs, like loading one: switching recreates every
-    container, the running job's included (#7).
+    container, the running job's included (#7). The new project starts with
+    NO book selected -- keeping the previous one would resolve its paths
+    inside the new project.
     """
-    active_jobs = jobs.list_active()
-    if active_jobs:
-        raise HTTPException(409, f"Cannot create a project while something is running "
-                                 f"({_running_kinds(active_jobs)}) -- switching to it restarts the "
-                                 f"containers. Wait for it to finish or cancel it first.")
     try:
         root = access.check_path(req.root, "root") if req.root else str(projects.projects_root())
     except ValueError as e:
         raise HTTPException(400, str(e))
-    try:
-        project_dir = projects.create(root, req.name)
-    except FileExistsError as e:
-        raise HTTPException(409, str(e))
-    except (ValueError, OSError) as e:
-        raise HTTPException(400, str(e))
-    cfg = config.load()
-    cfg["projects_root"] = str(root)
-    config.save(cfg)
-    config.set_project(project_dir)
-    try:
-        llm_setup.write(None)       # a new project starts on the starting presets
-    except (llm_setup.SetupError, OSError):
-        pass                        # the previous files stay; the popup reports what runs
-    try:
-        run, stop = audio_setup.write(project_dir)     # and on every audio card
-    except (audio_setup.SetupError, OSError):
-        run, stop = None, []
-    try:
-        tts_mounts.switch_to(project_dir,
-                             extra=None if run is None else [s for s in run if s in tts_mounts.EXTRA_TTS_SERVICES],
-                             stop=stop)
-    except (RuntimeError, ValueError) as e:
-        raise HTTPException(500, f"Project created at {project_dir}, but the TTS mounts "
-                                 f"could not be pointed at it: {e}")
-    return {"project": str(project_dir), "name": req.name}
+    with _exclusive("create a project"):
+        try:
+            project_dir = projects.create(root, req.name)
+        except FileExistsError as e:
+            raise HTTPException(409, str(e))
+        except (ValueError, OSError) as e:
+            raise HTTPException(400, str(e))
+        cfg = config.load()
+        cfg["projects_root"] = str(root)
+        config.save(cfg)
+        try:
+            switched = _switch_project(project_dir)
+        except HTTPException as e:
+            raise HTTPException(e.status_code, f"Project created at {project_dir}, but not loaded. {e.detail}")
+    return {"project": str(project_dir), "name": req.name, "note": switched["note"]}
 
 
 @app.post("/api/projects/load")
 def load_project(req: LoadProject):
-    """Switch to another project: repoint both mounts, rebind the containers.
+    """Switch to another project: its setups, both mounts, the containers,
+    and its own book.
 
     Refused while ANY job is running, book or not. The rebind is a container
     down/up -- podman resolves a bind-mount source at creation, so there is no
     way to switch without it -- and that kills whatever is mid-render with a
     partial manifest and no explanation.
     """
-    active_jobs = jobs.list_active()
-    if active_jobs:
-        kinds = _running_kinds(active_jobs)
-        raise HTTPException(409, f"Cannot switch projects while something is running ({kinds}). "
-                                 f"Wait for it to finish or cancel it first.")
     try:
         path = Path(access.check_path(req.path, "path"))
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not projects.is_project(path):
         raise HTTPException(400, f"{path} is not a project -- no {projects.MANIFEST_SUFFIX} manifest in it.")
-    # The project's LLM setup, written BEFORE switch_to: that recreates every
-    # container, so the LLM routers start on this project's presets with no
-    # second restart. A setup that no longer fits the machine (a card gone, a
-    # starting file changed) falls back to the starting presets, and says so.
-    llm_note = None
-    try:
-        llm_setup.write(llm_setup.stored(path))
-    except (llm_setup.SetupError, OSError) as e:
-        llm_note = f"This project's LLM setup could not be applied ({e}); using the starting presets."
-        try:
-            llm_setup.write(None)
-        except (llm_setup.SetupError, OSError) as e2:
-            llm_note += f" Those failed too: {e2}"
-    # The project's TTS / seed-vc setup: which servers to bring back up after
-    # the recreate below, and which to leave stopped (a card switched off).
-    try:
-        run, stop = audio_setup.write(path)
-    except (audio_setup.SetupError, OSError) as e:
-        run, stop = None, []
-        llm_note = ((llm_note + " ") if llm_note else "") + f"Its TTS/seed-vc setup could not be applied ({e})."
-    try:
-        targets = tts_mounts.switch_to(
-            path, extra=None if run is None else [s for s in run if s in tts_mounts.EXTRA_TTS_SERVICES],
-            stop=stop)
-    except (RuntimeError, ValueError) as e:
-        raise HTTPException(500, str(e))
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "podman did not respond while restarting the TTS containers. "
-                                 "The mounts were repointed, but the containers may still be "
-                                 "bound to the previous project -- check `podman ps`.")
-    config.set_project(path)
-    narration.reset_voice_fingerprints()
+    with _exclusive("switch projects"):
+        switched = _switch_project(path)
     # Reported rather than raised: the project IS loaded and every non-TTS
     # stage works. What does not work is silent, so it has to be said.
     bound = tts_mounts.verify_bound(path)
-    return {"project": str(path), "name": projects.load(path)["name"], "mounts": targets,
-            "bound": bound, "llm_setup": llm_note}
+    return {"project": str(path), "name": projects.load(path)["name"], "mounts": switched["mounts"],
+            "bound": bound, "book": config.load().get("book_name"), "llm_setup": switched["note"]}
 
 
 @app.get("/api/projects/migration-plan")
@@ -741,27 +756,23 @@ def relocate_notes_endpoint(book_name: str | None = None):
     chunking or extraction run writes into, and moving them mid-run leaves
     the job writing somewhere that no longer exists.
     """
-    active_jobs = jobs.list_active()
-    if active_jobs:
-        kinds = _running_kinds(active_jobs)
-        raise HTTPException(409, f"Something is still running ({kinds}) and is writing into those "
-                                 f"directories. Wait for it to finish.")
-    project = projects.active_project()
-    if project is None:
-        raise HTTPException(400, "No project loaded.")
-    # Falls back to the project's own name, which is what the original
-    # migration forced the two to share.
-    name = book_name or config.load().get("book_name") or project.name
-    try:
-        result = projects.relocate_notes(project, name)
-    except FileExistsError as e:
-        raise HTTPException(409, str(e))
-    except (ValueError, OSError) as e:
-        raise HTTPException(400, str(e))
-    if not result["moved"]:
-        raise HTTPException(400, "Nothing to move -- this project's notes are already in place.")
-    config.set_book(name)
-    return result
+    with _exclusive("move the notes"):
+        project = projects.active_project()
+        if project is None:
+            raise HTTPException(400, "No project loaded.")
+        # Falls back to the project's own name, which is what the original
+        # migration forced the two to share.
+        name = book_name or config.load().get("book_name") or project.name
+        try:
+            result = projects.relocate_notes(project, name)
+        except FileExistsError as e:
+            raise HTTPException(409, str(e))
+        except (ValueError, OSError) as e:
+            raise HTTPException(400, str(e))
+        if not result["moved"]:
+            raise HTTPException(400, "Nothing to move -- this project's notes are already in place.")
+        config.set_book(name)
+        return result
 
 
 @app.get("/api/browse")
@@ -1728,13 +1739,6 @@ class LLMSetup(BaseModel):
     cards: dict
 
 
-def _refuse_while_busy(what: str) -> None:
-    active_jobs = jobs.list_active()
-    if active_jobs:
-        raise HTTPException(409, f"Cannot {what} while something is running ({_running_kinds(active_jobs)}): "
-                                 f"it restarts containers. Wait for it to finish or cancel it first.")
-
-
 @app.get("/api/llm/setup")
 def get_llm_setup():
     """The loaded project's LLM setup, each card's size and current use, and
@@ -1756,18 +1760,18 @@ def apply_llm_setup(req: LLMSetup):
     project = projects.active_project()
     if project is None:
         raise HTTPException(400, "Load a project first -- the LLM setup is saved per project.")
-    _refuse_while_busy("change the LLM setup")
-    try:
-        setup = llm_setup.validate(req.model_dump())
-        result = llm_setup.apply(setup)
-    except llm_setup.SetupError as e:
-        raise HTTPException(400, str(e))
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        raise HTTPException(500, f"The presets were written but the containers did not restart: {e}")
-    measured = {c["service"]: {k: c[k] for k in ("measured_mib", "estimate_mib", "error") if k in c}
-                for c in result["cards"] if c["enabled"]}
-    projects.save(project, {"llm": {**setup, "measured": measured}})
-    return {**result, "summary": llm_setup.summary(project)}
+    with _exclusive("change the LLM setup"):
+        try:
+            setup = llm_setup.validate(req.model_dump())
+            result = llm_setup.apply(setup)
+        except llm_setup.SetupError as e:
+            raise HTTPException(400, str(e))
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            raise HTTPException(500, f"The presets were written but the containers did not restart: {e}")
+        measured = {c["service"]: {k: c[k] for k in ("measured_mib", "estimate_mib", "error") if k in c}
+                    for c in result["cards"] if c["enabled"]}
+        projects.save(project, {"llm": {**setup, "measured": measured}})
+        return {**result, "summary": llm_setup.summary(project)}
 
 
 @app.post("/api/llm/setup/reset")
@@ -1776,15 +1780,15 @@ def reset_llm_setup():
     project = projects.active_project()
     if project is None:
         raise HTTPException(400, "No project loaded.")
-    _refuse_while_busy("reset the LLM setup")
-    try:
-        result = llm_setup.apply(None)
-    except llm_setup.SetupError as e:
-        raise HTTPException(400, str(e))
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        raise HTTPException(500, f"The starting presets were restored but the containers did not restart: {e}")
-    projects.save(project, {"llm": {}})
-    return {**result, "summary": llm_setup.summary(project)}
+    with _exclusive("reset the LLM setup"):
+        try:
+            result = llm_setup.apply(None)
+        except llm_setup.SetupError as e:
+            raise HTTPException(400, str(e))
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            raise HTTPException(500, f"The starting presets were restored but the containers did not restart: {e}")
+        projects.save(project, {"llm": {}})
+        return {**result, "summary": llm_setup.summary(project)}
 
 
 class AudioSetup(BaseModel):
@@ -1827,19 +1831,19 @@ def apply_audio_setup(kind: str, req: AudioSetup):
     project = projects.active_project()
     if project is None:
         raise HTTPException(400, "Load a project first -- the setup is saved per project.")
-    _refuse_while_busy(f"change the {audio_setup.LABELS[_audio_kind(kind)]} setup")
-    try:
-        setup = audio_setup.validate(kind, req.model_dump())
-        result = audio_setup.apply(project, kind, setup)
-    except audio_setup.SetupError as e:
-        raise HTTPException(400, str(e))
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        raise HTTPException(500, f"The setup was not applied: {e}")
-    measured = {c["service"]: {k: c[k] for k in ("peak_mib", "estimate_mib", "lines", "lines_per_second", "error")
-                               if k in c}
-                for c in result["cards"] if c["enabled"] and ("peak_mib" in c or "error" in c)}
-    _save_audio(project, kind, setup, measured)
-    return {**result, "summary": audio_setup.summary(project, kind)}
+    with _exclusive(f"change the {audio_setup.LABELS[_audio_kind(kind)]} setup"):
+        try:
+            setup = audio_setup.validate(kind, req.model_dump())
+            result = audio_setup.apply(project, kind, setup)
+        except audio_setup.SetupError as e:
+            raise HTTPException(400, str(e))
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            raise HTTPException(500, f"The setup was not applied: {e}")
+        measured = {c["service"]: {k: c[k] for k in ("peak_mib", "estimate_mib", "lines", "lines_per_second", "error")
+                                   if k in c}
+                    for c in result["cards"] if c["enabled"] and ("peak_mib" in c or "error" in c)}
+        _save_audio(project, kind, setup, measured)
+        return {**result, "summary": audio_setup.summary(project, kind)}
 
 
 @app.post("/api/audio/setup/{kind}/reset")
@@ -1848,13 +1852,13 @@ def reset_audio_setup(kind: str):
     project = projects.active_project()
     if project is None:
         raise HTTPException(400, "No project loaded.")
-    _refuse_while_busy(f"reset the {audio_setup.LABELS[_audio_kind(kind)]} setup")
-    try:
-        result = audio_setup.apply(project, kind, None, measure=False)
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        raise HTTPException(500, f"The setup was not reset: {e}")
-    _save_audio(project, kind, None, {})
-    return {**result, "summary": audio_setup.summary(project, kind)}
+    with _exclusive(f"reset the {audio_setup.LABELS[_audio_kind(kind)]} setup"):
+        try:
+            result = audio_setup.apply(project, kind, None, measure=False)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            raise HTTPException(500, f"The setup was not reset: {e}")
+        _save_audio(project, kind, None, {})
+        return {**result, "summary": audio_setup.summary(project, kind)}
 
 
 @app.get("/api/llm/presets")

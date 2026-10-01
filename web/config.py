@@ -103,15 +103,24 @@ def project_dir() -> Path | None:
     return projects.active_project()
 
 
-def set_project(project_dir) -> dict:
-    """Make `project_dir` the loaded project.
+_KEEP = object()
 
-    Does NOT touch `book_name`: a project holds a book whose name it need not
-    share, and the loaded book is whatever was last ingested into it.
+
+def set_project(project_dir, book_name=_KEEP) -> dict:
+    """Make `project_dir` the loaded project, and `book_name` its book.
+
+    A project holds a book whose name it need not share, so the caller says
+    which (projects.book_of); None clears it, for an empty project. Leaving
+    it out keeps the current one -- only for a caller that knows it is right,
+    because a switch that kept it selected the PREVIOUS project's book (#7).
     Delegates to lib/projects so there is exactly one implementation -- the
     migration has to do this too, with only lib/ on the path.
     """
     projects.set_active(project_dir)
+    if book_name is not _KEEP:
+        config = load()
+        config["book_name"] = book_name or None
+        save(config)
     return load()
 
 
