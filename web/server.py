@@ -2036,16 +2036,58 @@ def _store_artifact(name: str, source: Path) -> str:
     return dest.name
 
 
+def _recover_addresses(name: str, existing: list) -> list | None:
+    """Addresses for a link import made before chapters recorded them, from the
+    crawl the book was built from (still in its _uploads/), or None.
+
+    In memory only. crawl_apply persists the result as part of the chapters it
+    writes anyway -- after which the book is an ordinary link import and this
+    is never needed again. That matters because a successful apply replaces the
+    stored crawl with the new one, which no longer matches the old text.
+    """
+    artifact_name = _crawl_settings().get("artifact") or ""
+    path = _book_dir(name) / "_uploads" / artifact_name
+    if not artifact_name or not path.is_file():
+        return None
+    try:
+        crawled_text, records, _ = crawler.assemble(crawler.read_artifact(path))
+        text = _book_text_path(name).read_text(encoding="utf-8")
+    except Exception:
+        return None
+    return crawler.annotate_sources(text, existing, crawled_text, records)
+
+
+def _require_chapter_addresses(name: str) -> list:
+    """The book's chapters with their web addresses, or a 400.
+
+    Called by the endpoints BEFORE their job starts, not only inside it: the
+    check used to run after `_fetch`, so a book that could never be compared
+    paid for a full crawl first (41 chapters for Zenith of Sorcery) and then
+    failed in a background thread instead of answering the request.
+
+    A link import made before per-chapter addresses existed (2026-09-09) has
+    them recovered from its stored crawl -- see _recover_addresses. Only a book
+    ingested from a file, or one whose text no longer matches its stored crawl,
+    is refused.
+    """
+    existing = _read_chapters(name)
+    if any(crawler.source_urls(c) for c in existing):
+        return existing
+    recovered = _recover_addresses(name, existing)
+    if recovered is not None:
+        return recovered
+    raise HTTPException(
+        400,
+        "This book's chapters don't record their web addresses, and they can't be recovered: "
+        "either it was ingested from a file, or its text no longer matches the crawl it was "
+        "imported from. Updating works for books imported with 'Import from link'.",
+    )
+
+
 def _update_plan(name: str, crawled_text: str, records: list) -> dict:
     """What a fresh crawl would change about the book on disk."""
     existing_text = _book_text_path(name).read_text(encoding="utf-8")
-    existing = _read_chapters(name)
-    if not any(c.get("source_url") for c in existing):
-        raise HTTPException(
-            400,
-            "This book wasn't ingested from a link, so it has no chapter addresses to compare "
-            "against. Updating only works for books imported with 'Import from link'.",
-        )
+    existing = _require_chapter_addresses(name)
     change = crawler.diff(existing, records)
     combined, merged, relabel = None, None, {}
     if change["new"] and not change["reordered"]:
@@ -2161,6 +2203,7 @@ def crawl_check(req: CrawlRequest):
     if not url:
         raise HTTPException(400, "This project has no source address recorded.")
     url = _checked_url(url)
+    _require_chapter_addresses(name)   # before the crawl, not after it
 
     def run(progress_callback, cancel_event):
         result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
@@ -2196,6 +2239,7 @@ def crawl_apply(req: CrawlApplyRequest):
     if not url:
         raise HTTPException(400, "This project has no source address recorded.")
     url = _checked_url(url)
+    _require_chapter_addresses(name)   # before the crawl, not after it
 
     def run(progress_callback, cancel_event):
         result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
@@ -2212,7 +2256,7 @@ def crawl_apply(req: CrawlApplyRequest):
         if change["reordered"]:
             # Asked for explicitly: take only chapters this book has never
             # seen, in upstream order, and leave the existing book alone.
-            known = {c.get("source_url") for c in plan["existing"]}
+            known = {u for c in plan["existing"] for u in crawler.source_urls(c)}
             fresh = [r for r in records if r.get("source_url") not in known]
             if not fresh:
                 return {"applied": 0, "message": "Nothing new to append."}
@@ -2284,6 +2328,13 @@ def crawl_refresh_chapter(index: int, req: CrawlRequest):
             raise RuntimeError(f"This book has no chapter {index}.")
         record = next((r for r in records if r.get("source_url")
                        and r["source_url"] == chapter.get("source_url")), None)
+        if record is None and chapter.get("source_urls"):
+            raise RuntimeError(
+                f"{chapter.get('heading')} is only part of an upstream chapter (or spans several) -- "
+                "its boundaries came from heading detection at import, not from the crawl -- so "
+                "replacing it with one upstream chapter would duplicate text. Use 'Check for "
+                "updates' instead."
+            )
         if record is None:
             raise RuntimeError(
                 f"{chapter.get('heading')} is no longer at the address it was imported from. "

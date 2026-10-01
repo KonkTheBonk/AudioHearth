@@ -181,7 +181,7 @@ def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
             # exactly what someone reads about afterwards. errlog never
             # raises, so this cannot make a failure worse.
             errlog.record("job", f"{job.kind or 'job'} failed", exc=e,
-                          job_id=job.id, kind=job.kind, book=job.book_name)
+                          job_id=job.id, job_kind=job.kind, book=job.book_name)
             job.status = "failed"
         finally:
             # After the status assignments above, never before: this job must

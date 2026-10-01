@@ -86,7 +86,7 @@ def _rotate(path: Path) -> None:
         pass
 
 
-def record(kind: str, message: str, *, exc: BaseException = None, **context) -> None:
+def record(kind: str, message: str, /, *, exc: BaseException = None, **context) -> None:
     """Append one failure. Never raises, whatever happens.
 
     `kind` groups them ("job", "orphan_speaker", "narration_chunk", ...) so the
@@ -109,6 +109,15 @@ def record(kind: str, message: str, *, exc: BaseException = None, **context) -> 
     for key, value in context.items():
         if value is None:
             continue
+        # A context key may share a name with a field this function writes --
+        # jobs.py passed kind=job.kind, and `kind` is this function's first
+        # parameter. That was a TypeError at the CALL SITE, before this body
+        # ran, so "never raises" could not hold; and had it got this far it
+        # would have overwritten the entry's own `kind`, which is what the
+        # file is grouped by. Positional-only parameters (the `/` above) fix
+        # the first; prefixing a clashing key fixes the second.
+        if key in entry:
+            key = f"context_{key}"
         # Anything that does not survive a round trip is recorded as its repr
         # rather than dropped -- a lossy note beats a missing one.
         try:

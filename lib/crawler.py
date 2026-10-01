@@ -513,6 +513,74 @@ def assemble(artifact: dict) -> tuple:
     return text, records, report
 
 
+def source_urls(chapter: dict) -> list:
+    """Every upstream chapter a book chapter's text came from, in order.
+
+    Usually one: a link import takes its chapters straight from the crawl.
+    Several, or a part of one, for a book whose chapters were found by heading
+    detection instead (link imports before 2026-09-09) -- see annotate_sources.
+    """
+    many = chapter.get("source_urls")
+    if many:
+        return list(many)
+    one = chapter.get("source_url")
+    return [one] if one else []
+
+
+def annotate_sources(text: str, chapters: list, crawled_text: str, records: list) -> list | None:
+    """Give chapters that record no web address the addresses their text came
+    from, by POSITION in the text -- or None if that cannot be proven.
+
+    For link imports made before chapters stored their address. Those books
+    took their chapter boundaries from heading detection, not from the crawl:
+    Zenith of Sorcery has 41 detected chapters for 40 upstream ones, with one
+    split at a stray "Part of" line, so matching by order or count mis-assigns
+    everything after it. Re-deriving the chapters from the crawl is not an
+    option either -- every label, script and narration manifest is keyed to the
+    existing boundaries.
+
+    Proof first: the book text must be byte-identical to the text this crawl
+    assembles. Then every chapter's span maps to exact upstream spans, and each
+    chapter is tagged with every upstream chapter it overlaps:
+      * exactly 1:1      -> source_url + source_hash, like a native link import.
+                            The hash is the upstream chapter's, valid because
+                            the text is proven identical -- so an author's edit
+                            since import is detected like any other.
+      * split or merged  -> source_urls only. diff() still sees it; replacing
+                            it with a whole upstream chapter would duplicate
+                            text, so refresh cannot find a single source for it.
+    Returns annotated COPIES; nothing is written here.
+    """
+    if not chapters or not records or text != crawled_text:
+        return None
+
+    def overlaps(chapter, record):
+        lo, hi = max(chapter["start"], record["start"]), min(chapter["end"], record["end"])
+        # Whitespace-only overlaps are separators between chapters, not content.
+        return lo < hi and text[lo:hi].strip() != ""
+
+    covering = [[r for r in records if overlaps(c, r)] for c in chapters]
+    for chapter, hits in zip(chapters, covering):
+        if not hits and text[chapter["start"]:chapter["end"]].strip():
+            return None      # content no upstream chapter accounts for
+    shared = {}
+    for hits in covering:
+        for r in hits:
+            shared[r["source_url"]] = shared.get(r["source_url"], 0) + 1
+
+    out = []
+    for chapter, hits in zip(chapters, covering):
+        urls = [r["source_url"] for r in hits if r.get("source_url")]
+        tagged = {**chapter}
+        if len(hits) == 1 and shared[hits[0]["source_url"]] == 1:
+            tagged.update(source_url=hits[0]["source_url"], source_id=hits[0].get("source_id", ""),
+                          source_hash=hits[0]["source_hash"])
+        elif urls:
+            tagged["source_urls"] = urls
+        out.append(tagged)
+    return out
+
+
 def diff(existing: list, records: list) -> dict:
     """What changed upstream, as {"new", "edited", "reordered", "removed"}.
 
@@ -526,7 +594,9 @@ def diff(existing: list, records: list) -> dict:
     inside one chapter costs that one unit. A reordering means the book's
     shape changed, and only the user can say whether that is worth paying for.
     """
-    known = [c.get("source_url") or "" for c in existing]
+    # Each upstream address once, in book order: a chapter split in two at
+    # import carries the same address twice, and that is not a reordering.
+    known = list(dict.fromkeys(u for c in existing for u in source_urls(c)))
     fresh = [c.get("source_url") or "" for c in records]
     if not existing:
         return {"new": records, "edited": [], "reordered": False, "removed": []}
@@ -537,7 +607,7 @@ def diff(existing: list, records: list) -> dict:
             "new": [],
             "edited": [],
             "reordered": True,
-            "removed": [c for c in existing if (c.get("source_url") or "") not in present],
+            "removed": [c for c in existing if not set(source_urls(c)) & present],
         }
 
     by_url = {c["source_url"]: c for c in records if c.get("source_url")}
@@ -574,17 +644,27 @@ def extend_book(existing_text: str, existing_chapters: list, crawled_text: str,
     one unit that was certainly finished.
     """
     volume = max((c.get("volume") or 1) for c in existing_chapters)
+    # Appended chapters follow the book's own convention for the `volume` key.
+    # Its mere PRESENCE switches character_modeling.merge_short_chapters to
+    # "Book N " labels for the whole project (`multi_volume = any("volume" in
+    # c ...)`), and crawl records always carry it. A book whose chapters never
+    # had the key -- a file import, or a link import from before 2026-09-09 --
+    # gaining one appended chapter therefore relabelled EVERY unit: on Zenith
+    # of Sorcery, all 36, "1" -> "Book 1 1", renaming every script, note and
+    # manifest of a single-book project for no reason.
+    tagged = any("volume" in c for c in existing_chapters)
     tail = crawled_text[new_records[0]["start"]:]
     combined = existing_text + SEPARATOR + tail
     offset = len(existing_text) + len(SEPARATOR) - new_records[0]["start"]
     next_index = max(c["index"] for c in existing_chapters) + 1
-    appended = [{
-        **record,
-        "index": next_index + position,
-        "start": record["start"] + offset,
-        "end": min(record["end"] + offset, len(combined)),
-        "volume": volume,
-    } for position, record in enumerate(new_records)]
+    appended = []
+    for position, record in enumerate(new_records):
+        chapter = {key: value for key, value in record.items() if key != "volume"}
+        chapter.update(index=next_index + position, start=record["start"] + offset,
+                       end=min(record["end"] + offset, len(combined)))
+        if tagged:
+            chapter["volume"] = volume
+        appended.append(chapter)
     return combined, existing_chapters + appended
 
 

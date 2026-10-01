@@ -412,6 +412,100 @@ def test_a_crawler_artifact_is_a_valid_cover_source():
         assert export.extract_cover(bare, Path(tmp) / "cover-v2") is None
 
 
+
+# -- link imports made before chapters stored their address (2026-10-01) -----
+# Zenith of Sorcery: chapters came from heading detection, not the crawl -- 41
+# detected for 40 upstream, chapter 31 split at a stray "Part of" line, three
+# interludes detected as plain "Interlude". "Get latest" refused it outright.
+
+def _old_import():
+    """(text, detected chapters, records) shaped like that book: upstream
+    chapter 2 split in two by detection, headings that differ from the crawl's,
+    and no source_url anywhere."""
+    art = _artifact([
+        _chapter(1, "1. Homecoming", ["Alpha one.", "Alpha two."], heading_block="Chapter 001<br/>Homecoming"),
+        _chapter(2, "2. Uninvited Guests", ["Beta one is long enough.", "Part of the plan.", "Beta three."],
+                 heading_block="Chapter 002<br/>Uninvited Guests"),
+        _chapter(3, "Interlude 1 - Crystal Mountain", ["Gamma one."], heading_block="Interlude 1<br/>Crystal Mountain"),
+    ])
+    text, records, _ = crawler.assemble(art)
+    r1, r2, r3 = records
+    cut = text.index("Part of the plan.", r2["start"])
+    detected = [
+        {"index": 1, "heading": "Chapter 1. Homecoming", "start": r1["start"], "end": r1["end"], "word_count": 0},
+        {"index": 2, "heading": "Chapter 2. Uninvited Guests", "start": r2["start"], "end": cut, "word_count": 0},
+        {"index": 3, "heading": "Part of", "start": cut, "end": r2["end"], "word_count": 0},
+        {"index": 4, "heading": "Interlude", "start": r3["start"], "end": r3["end"], "word_count": 0},
+    ]
+    return text, detected, records, art
+
+
+def test_old_import_gets_addresses_by_position_not_by_order():
+    text, detected, records, _ = _old_import()
+    ann = crawler.annotate_sources(text, detected, text, records)
+    assert ann is not None
+    assert ann[0]["source_url"] == records[0]["source_url"]
+    assert ann[0]["source_hash"] == records[0]["source_hash"], "1:1 chapters can detect later edits"
+    assert ann[3]["source_url"] == records[2]["source_url"], "heading differs, text identical -- still 1:1"
+    for half in ann[1:3]:
+        assert half["source_urls"] == [records[1]["source_url"]], half
+        assert "source_url" not in half, "a split half must not be refreshable as a whole chapter"
+    assert all("source_url" not in c for c in detected), "annotation must return copies"
+
+
+def test_old_import_with_nothing_new_is_not_reordered():
+    """The split repeats an address; that must not read as a reordering."""
+    text, detected, records, _ = _old_import()
+    ann = crawler.annotate_sources(text, detected, text, records)
+    assert crawler.diff(ann, records) == {"new": [], "edited": [], "reordered": False, "removed": []}
+
+
+def test_old_import_finds_a_new_chapter_and_keeps_working_after_apply():
+    """First update recovers addresses; the chapters it writes must make the
+    NEXT update work without any recovery at all."""
+    text, detected, records, art = _old_import()
+    ann = crawler.annotate_sources(text, detected, text, records)
+    art["chapters"].append(_chapter(4, "3. Tomorrow", ["Delta one."], heading_block="Chapter 003<br/>Tomorrow"))
+    new_text, new_records, _ = crawler.assemble(art)
+    change = crawler.diff(ann, new_records)
+    assert [r["source_url"] for r in change["new"]] == [new_records[3]["source_url"]] and not change["reordered"]
+    combined, merged = crawler.extend_book(text, ann, new_text, change["new"])
+    assert merged[:4] == ann, "existing chapters and their boundaries must not move"
+    # what apply persists -- the second check needs no stored crawl at all
+    assert any(crawler.source_urls(c) for c in merged)
+    again = crawler.diff(merged, new_records)
+    assert again["new"] == [] and again["reordered"] is False, again
+
+
+def test_old_import_whose_text_drifted_is_refused_not_guessed():
+    text, detected, records, _ = _old_import()
+    assert crawler.annotate_sources(text + " edited", detected, text, records) is None
+    assert crawler.annotate_sources(text, detected, text.replace("Gamma", "Delta"), records) is None
+
+
+def test_appending_to_an_untagged_book_does_not_relabel_it():
+    """One appended chapter must not turn a single-book project's bare labels
+    ("1", "2") into series labels ("Book 1 1") -- measured on Zenith: all 36
+    units, every script/note/manifest renamed, for one new chapter."""
+    text, detected, records, art = _old_import()
+    ann = crawler.annotate_sources(text, detected, text, records)
+    long_body = [" ".join(["word"] * 400) + f" para{i}." for i in range(8)]   # stands alone as a unit
+    art["chapters"].append(_chapter(4, "3. Tomorrow", long_body, heading_block="Chapter 003<br/>Tomorrow"))
+    new_text, new_records, _ = crawler.assemble(art)
+    combined, merged = crawler.extend_book(text, ann, new_text, crawler.diff(ann, new_records)["new"])
+    assert not any("volume" in c for c in merged), "appended chapter imported the crawl's volume key"
+    relabel = crawler.relabel_map(text, ann, combined, merged)
+    assert not any(new.startswith("Book ") for new in relabel.values()), relabel
+
+
+def test_appending_to_a_tagged_book_keeps_tagging():
+    _, records, _ = crawler.assemble(_sample())
+    for r in records:
+        assert "volume" in r
+    text, _, _ = crawler.assemble(_sample())
+    _, merged = crawler.extend_book(text[:records[1]["end"]], records[:2], text, records[2:])
+    assert merged[-1]["volume"] == 1
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
