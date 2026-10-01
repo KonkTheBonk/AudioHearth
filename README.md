@@ -27,7 +27,7 @@ Two cross-stage systems sit alongside the six:
 ## Requirements
 
 - Linux, Python 3.11+
-- An NVIDIA GPU. The pipeline was developed on 16GB; it runs on less, but see [docs/setup.md](docs/setup.md) — the model-server settings that matter are the ones you size against your own VRAM, and the defaults here are **measurements from one machine, not universal recommendations.**
+- An NVIDIA GPU. The pipeline was developed on 16GB; it runs on less, but the model-server settings that matter are the ones you size against your own VRAM, and the defaults here are **measurements from one machine, not universal recommendations.**
 - Three local services, each replaceable and each configurable from the UI:
   - an **OpenAI-compatible LLM server** (llama.cpp, ollama, vLLM, …)
   - a **Qwen3-TTS server** for speech synthesis
@@ -45,8 +45,8 @@ export AUDIOBOOK_VAULT=~/AudioBookVault      # where character notes and audio g
 
 `run.sh` works from any directory and passes extra uvicorn flags through —
 `./run.sh --reload` while developing, `./run.sh --host 0.0.0.0` to reach it
-from another machine on the LAN (read `docs/configuration.md` first: the app
-has no authentication of its own). Keep the port at 8000 — the browser origin
+from another machine on the LAN (the app has no authentication of its own —
+read the exposure settings at the top of [`web/access.py`](web/access.py) first). Keep the port at 8000 — the browser origin
 guard accepts that port only.
 
 Open <http://localhost:8000>, drop a book on Step 1, and work down the panels. Every stage reports progress live and can be resumed after a restart — a long run is expected to be interrupted.
@@ -105,13 +105,10 @@ Every case is a real label, route or reproduced failure from this project rather
 
 ## Documentation
 
-- **[docs/setup.md](docs/setup.md)** — the three model servers, environment variables, and how to size them against your own hardware
-- **[docs/pipeline.md](docs/pipeline.md)** — each stage in detail and exactly what it writes to disk
-- **[docs/configuration.md](docs/configuration.md)** — paths, backend addresses, and exposing the UI safely
 - **[PROJECT_PLAN.md](PROJECT_PLAN.md)** — the working engineering log: every decision, the measurements behind it, and what's still open
 
 ## A note on scope
 
 This is a personal project built around one person's hardware and reading taste, published because the approach may be useful. It is **not** packaged for general use yet: paths assume a Linux layout, the model servers are expected to already exist, and there is no installer. `AI Prompts/` holds the nine prompts the pipeline sends — they are the most portable part of it.
 
-**It has no authentication of its own.** Do not expose it to the internet without reading [docs/configuration.md](docs/configuration.md) first.
+**It has no authentication of its own.** Do not expose it to the internet without a credential and read-only mode: `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, plus `AUDIOBOOK_READ_ONLY=1` — each is documented at the top of [`web/access.py`](web/access.py).
