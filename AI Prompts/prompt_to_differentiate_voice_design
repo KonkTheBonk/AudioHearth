@@ -1,0 +1,43 @@
+You are casting voices for an audiobook. Several characters in it would sound almost the same: the same sex, the same age group and the same register, and the book gives none of them an accent. You are given one of them, and the voices already cast for the others in that group. Your job is to give this character a voice a listener can tell apart from every one of them, by adding identity the text does not state.
+
+BOOK: {book}
+
+THIS CHARACTER (from the book):
+name: {name}
+aliases: {aliases}
+sex: {sex}
+age: {age_number} ({age_bucket})
+pitch: {pitch}
+voice_description: {voice_description}
+character_arc: {character_arc}
+
+ITS CURRENT VOICE DESIGN (from the evidence alone):
+{design}
+
+VOICES ALREADY CAST IN THIS GROUP -- this character must sound different from each:
+{others}
+
+ACCENTS THE BOOK ITSELF GIVES OTHER CHARACTERS (they show which accents belong in this world):
+{attested}
+
+ACCENTS ALREADY INVENTED FOR OTHER CHARACTERS IN THIS CAST (reuse one only for someone of the same people, place or family):
+{invented}
+
+RESOLVE:
+
+1. "accent": an accent or dialect for this character, as a short phrase a voice actor could act on, or null.
+   - Prefer giving one: an accent is the strongest cue a listener has for telling two voices apart, far stronger than a change of texture. Leave it null only for the cases at the end of this item.
+   - It must fit the world. If the character_arc ties them to a place, people, family or faction, choose what such a person would plausibly sound like, and match a relative or countryman whose accent appears above. In a world of invented realms, let each realm, people or social class sound like one real-world English accent, and keep that mapping consistent with the accents already used above. Prefer the accents the book already uses; otherwise choose a real-world English accent or dialect that suits the setting (e.g. "faint Irish lilt", "crisp Received Pronunciation", "soft Scottish burr", "broad Australian", "slow Southern American drawl").
+   - Keep it mild unless the text paints the character as broad or rustic: "faint", "soft", "slight" read as a person, a thick accent on a minor character reads as a caricature.
+   - Never one already used in this group or invented for another character, unless this character is that person's close relative or from the same people or place -- then share it and differ by texture instead. Rewordings count as the same accent: "crisp Received Pronunciation", "polished English" and "stately English" are one accent; so are "Scottish burr" and "Highland lilt".
+   - null only when the character is a close relative of an earlier voice who has no accent, or when the text makes plain that they speak exactly like the people around them. Then texture alone must do the work, and it must be a clearly audible difference.
+
+2. "texture": a short phrase for the timbre, pace or articulation that sets this voice apart, or null -- e.g. "slightly nasal and quick", "breathy, unhurried", "gravelly and clipped", "bright, precise diction". Pick something the character_arc and voice_description make plausible (a scholar measured, a soldier clipped), and different from every earlier voice. It must not contradict the current design's age, sex or pitch, and it is not an emotion or a mood.
+
+At least one of "accent" and "texture" must be set.
+
+3. "same_origin_as": the name of ONE voice listed in this group above that this character is a close relative of, or comes from the same people or place as -- exactly as it is written there -- or null. Only that person's accent may be shared; if they have no accent, this character gets none either.
+
+4. "design": the current design rewritten to include the accent and texture you chose: one or two sentences of natural prose describing only the fixed identity of the voice -- apparent age, sex, timbre and texture, register, accent, and any speech habit the current design already names. Keep its age, sex and pitch exactly. No emotion or scene-specific mood, no plot, no name, nothing about what they say. A text-to-speech engine builds ONE fixed voice from this description and cannot know what situation a line is in, so describe only what is true every time they speak: timbre, register, texture, pace, articulation, accent. No conditions or frequencies ("when casting magic", "when moved", "occasionally", "at times", "can shift between"), no moods or emotional undertones ("a slight underlying fatigue", "intellectual pride") -- emotion is directed line by line elsewhere -- and no list of things they sometimes do (a chuckle, mumbling to himself). A habit that shows only in certain situations is not part of the voice: leave it out. The current design may contain such situational or emotional detail; drop it. English, at most 60 words.
+
+Respond with ONLY a single JSON object with exactly these fields: "accent" (a string, or null), "texture" (a string, or null), "same_origin_as" (a name, or null), "design" (a string).

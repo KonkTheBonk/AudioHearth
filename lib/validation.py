@@ -55,6 +55,25 @@ def missing_runs(source: str, produced: str) -> list:
     return sorted(gaps, key=lambda g: -len(g.split()))
 
 
+# A Breeze stage direction is a sentence for a voice actor, not a paragraph.
+# The prompt asks for at most 25 words; past this it is describing the scene.
+DIRECTION_MAX_WORDS = 40
+
+
+def direction(value) -> list:
+    """Validate a script line's Breeze `direction`. Absent (None) is fine --
+    scripts chunked before it existed have none, and "" means nothing to
+    direct. Returns problems."""
+    if value is None:
+        return []
+    if not isinstance(value, str):
+        return [f"direction is {type(value).__name__}, expected text"]
+    words = len(value.split())
+    if words > DIRECTION_MAX_WORDS:
+        return [f"direction runs {words} words (max {DIRECTION_MAX_WORDS})"]
+    return []
+
+
 def chunk_lines(payload, chunk_text: str) -> list:
     """Validate one scene-chunking response. Returns problems; [] means fine.
 
@@ -161,7 +180,68 @@ def extracted_characters(payload) -> list:
             # would become separate notes and separate B1 clusters.
             problems.append(f"{name!r} appears more than once in a single response")
         seen.add(key)
+        problems += _accent_problem(c, repr(name))
     return problems
+
+
+# What a model writes when it means "no accent". Normalized to None rather
+# than rejected: retrying a whole extraction because it spelled null as
+# "none" would cost a call and change nothing.
+_NO_ACCENT = {"", "none", "null", "unknown", "n/a", "na", "no accent", "neutral", "standard"}
+
+
+def normalize_accent(value):
+    """An accent phrase, or None. Raises ValueError for a value that is not
+    text at all -- that is a malformed response, not an absent accent."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"accent is {type(value).__name__}, expected text or null")
+    value = " ".join(value.split())
+    return None if value.lower().strip(" .") in _NO_ACCENT else value
+
+
+def _accent_problem(payload: dict, where: str) -> list:
+    try:
+        normalize_accent(payload.get("accent"))
+    except ValueError as e:
+        return [f"{where}: {e}"]
+    return []
+
+
+# Breeze voice design: the description IS the voice, so a runaway paragraph or
+# an empty string is a broken voice, not a stylistic choice. Upstream's own
+# examples are one sentence; the prompts ask for at most 60 words.
+BREEZE_DESIGN_MAX_WORDS = 90
+
+
+# A voice is designed ONCE and used for every line, so a description that
+# depends on the situation ("a slight stammer when moved by affection", "can
+# shift between pride and shock") is one neither TTS engine can act on -- it
+# either ignores the condition or bakes the exception into every line. The
+# prompts forbid it; this catches what slips through, as a retry.
+_SITUATIONAL = re.compile(
+    r"\b(occasionally|sometimes|at times|whenever|when|can shift|shifts? between|shifting between|"
+    r"capable of|tends? to|often|typically|usually)\b", re.IGNORECASE)
+
+
+def situational(text) -> list:
+    """The situational or frequency phrases in a voice description, lowercased."""
+    return [m.group(0).lower() for m in _SITUATIONAL.finditer(text or "")]
+
+
+def breeze_design(text) -> list:
+    """Validate a Breeze voice-design description. Returns problems."""
+    if not isinstance(text, str) or not text.strip():
+        return ["breeze_design is empty -- a design description is the whole voice"]
+    words = len(text.split())
+    if words > BREEZE_DESIGN_MAX_WORDS:
+        return [f"breeze_design runs {words} words (max {BREEZE_DESIGN_MAX_WORDS}) -- a voice "
+                f"description, not a character sketch"]
+    found = situational(text)
+    if found:
+        return [f"breeze_design depends on the situation ({', '.join(found)}) -- a voice is one fixed sound"]
+    return []
 
 
 def consolidated_profile(payload) -> list:
@@ -179,6 +259,7 @@ def consolidated_profile(payload) -> list:
     aliases = payload.get("aliases")
     if aliases is not None and not isinstance(aliases, list):
         problems.append(f"aliases is {type(aliases).__name__}, expected a list")
+    problems += _accent_problem(payload, "profile")
     return problems
 
 

@@ -209,6 +209,50 @@ def test_loading_an_old_project_moves_it_with_the_containers_down():
     assert not projects.legacy_audio_layout(project)
 
 
+def test_an_unmoved_project_keeps_narrating_where_it_is():
+    """New code before the project's next load: its audio has not moved yet.
+    Reading the empty qwen/ tree would report the book unrendered and send a
+    render job into a full re-render."""
+    project = _old_layout_project()
+    assert audio_backend.book_audio_dir(project, BOOK, "qwen") == project / BOOK
+    assert audio_backend.book_audio_dir(project, BOOK, "breeze") == projects.backend_book_dir(project, BOOK, "breeze")
+    projects.move_to_backend_layout(project)
+    assert audio_backend.book_audio_dir(project, BOOK, "qwen") == projects.backend_book_dir(project, BOOK, "qwen")
+
+
+def test_a_plain_folder_is_qwen_whatever_the_loaded_project_says():
+    """Only Qwen exists on the old vault layout -- a test's temp vault must not
+    pick up the user's project being switched to Breeze."""
+    project = projects.create(_tmp(), "P")
+    audio_backend.set_active(project, "breeze")
+    legacy = _tmp()
+    with _active(project):
+        assert audio_backend.book_audio_dir(legacy, BOOK) == legacy / BOOK
+
+
+def test_a_breeze_path_is_refused_until_its_link_exists():
+    """Handing out the link's path while it is missing lets the first write
+    create a real folder there, which every later project load then refuses to
+    replace."""
+    tts_root = _tmp()
+    saved_root, saved_env = audio_backend.TTS_ROOT, os.environ.pop("AUDIOBOOK_BREEZE_VOICES", None)
+    audio_backend.TTS_ROOT = tts_root
+    try:
+        try:
+            audio_backend.mount_root("breeze", "voices")
+        except audio_backend.BackendError as e:
+            assert "load the project again" in str(e)
+        else:
+            raise AssertionError("a missing Breeze link was handed out as a path")
+        target = _tmp()
+        (tts_root / "breeze-voices").symlink_to(target, target_is_directory=True)
+        assert audio_backend.mount_root("breeze", "voices") == tts_root / "breeze-voices"
+    finally:
+        audio_backend.TTS_ROOT = saved_root
+        if saved_env is not None:
+            os.environ["AUDIOBOOK_BREEZE_VOICES"] = saved_env
+
+
 # -- each backend reads its own tree ----------------------------------------
 
 def test_every_audio_path_follows_the_switch():
@@ -325,6 +369,31 @@ def test_the_server_turns_the_refusal_into_a_409_before_starting_anything():
         else:
             raise AssertionError("a Qwen-only job started in Breeze mode")
     assert not started
+
+def test_a_cover_left_behind_by_the_move_is_still_found():
+    """Covers were stored as absolute paths into <book>/export, which the move
+    into qwen/ relocated -- the stale path must resolve by file name, not read
+    as "no cover" (that re-imported the ebook's cover over an uploaded one)."""
+    import server
+    project = projects.create(_tmp(), "P")
+    with _active(project):
+        book = server._book_dir("B")
+        moved = projects.backend_book_dir(project, "B", "qwen") / "export" / "cover-v1.jpg"
+        moved.parent.mkdir(parents=True)
+        moved.write_bytes(b"jpg")
+        stale = {"cover": str(book / "export" / "cover-v1.jpg")}
+        assert server._cover_file("B", stale) == moved.resolve()
+        audio_backend.set_active(project, "breeze")
+        assert server._cover_file("B", stale) == moved.resolve(), "found in either backend's mode"
+        shared = server._covers_dir("B") / "cover-v2.png"
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b"png")
+        assert server._cover_file("B", {"cover": "cover-v2.png"}) == shared.resolve()
+        outside = _tmp() / "cover-v3.jpg"
+        outside.write_bytes(b"x")
+        assert server._cover_file("B", {"cover": str(outside)}) is None, "only the cover folders count"
+        assert server._cover_file("B", {}) is None
+
 
 if __name__ == "__main__":
     failures = 0

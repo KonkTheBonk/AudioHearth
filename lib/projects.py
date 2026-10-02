@@ -298,6 +298,13 @@ def legacy_audio_layout(project_dir, book_name: str = None) -> list:
     return moves
 
 
+def book_audio_is_legacy(project_dir, book_name: str) -> bool:
+    """Whether this book's narration/export still sit in the book folder,
+    i.e. move_to_backend_layout has not run for it yet."""
+    folder = book_dir(project_dir, book_name)
+    return any((folder / sub).is_dir() and not (folder / sub).is_symlink() for sub in BOOK_AUDIO_DIRS)
+
+
 def _is_empty_dir(path: Path) -> bool:
     return path.is_dir() and not any(path.iterdir())
 

@@ -3,7 +3,7 @@ import json
 import re
 import shutil
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
@@ -483,6 +483,7 @@ def write_character_note(vault_path: Path, book_name: str, chapter_label: str, c
         f"age: {json.dumps(character.get('age', 'unknown'), ensure_ascii=False)}\n"
         f"sex: {json.dumps(character.get('sex', 'unknown'), ensure_ascii=False)}\n"
         f"voice_description: {json.dumps(character.get('voice_description', 'unknown'), ensure_ascii=False)}\n"
+        f"accent: {json.dumps(validation.normalize_accent(character.get('accent')), ensure_ascii=False)}\n"
         "---\n\n"
     )
     body = (character.get("evolving_traits") or "").strip()
@@ -769,6 +770,8 @@ def restamp_note_hashes(vault_path: Path, book_name: str) -> dict:
             continue
         wanted = json.dumps(_hash_notes(member_notes), ensure_ascii=False)
         text = path.read_text(encoding="utf-8")
+        if re.search(rf"^{re.escape(FALLBACK_MARK)}$", text, flags=re.M):
+            continue                # never consolidated -- stamping it would mark it done
         replaced = re.sub(r"^member_notes_hash: .*$", f"member_notes_hash: {wanted}",
                           text, count=1, flags=re.M)
         if replaced != text:
@@ -908,16 +911,14 @@ def run_phase_a(
     reasoning_effort: str = "low", model: str = None, workers: int = None,
 ) -> dict:
     """Per-chapter character extraction: short chapters merged into larger
-    extraction units, processed in batches sized to DEFAULT_MODEL's real
-    slot count.
+    extraction units, as many in parallel as the LLM pool has slots.
 
-    Batches run sequentially, but chapters *within* a batch run in parallel
-    -- a compromise between full parallelism (fast, but every chapter is
-    processed in a narrative vacuum) and full sequential processing (lets
-    each chapter see everything found so far, but was already ruled out
-    elsewhere in this project for being too slow). After each batch, newly
-    found characters are merged into <book>/Characters.md, which is what
-    the *next* batch's prompts see as "known characters so far".
+    Units start in book order, rolling: whenever one finishes, its newly
+    found characters are merged into <book>/Characters.md and the next unit
+    starts, with that file as its "known characters so far" -- a compromise
+    between full parallelism (every chapter in a narrative vacuum) and full
+    sequential processing (each chapter sees everything before it, ruled out
+    elsewhere in this project for being too slow).
 
     `progress_callback` receives a structured event dict
     (`{"message", "current", "total", ...}`) -- defaults to a helper that
@@ -932,10 +933,9 @@ def run_phase_a(
     already-done extraction by default. Pass False for a deliberate full
     redo of every unit.
 
-    `cancel_event`, when given and set, stops the run at the next batch
-    boundary -- already-in-flight units in the current batch still finish
-    (a running LLM call can't be interrupted from the client side), but no
-    further batches start. Whatever's done so far is left in place and
+    `cancel_event`, when given and set, stops starting units -- the ones in
+    flight still finish (or raise, if the LLM was force-stopped), but no
+    further unit starts. Whatever's done so far is left in place and
     correctly resumable later, exactly like an ungraceful kill would be.
 
     Returns {unit_label: [note paths]}.
@@ -1021,25 +1021,41 @@ def run_phase_a(
         _write_phase_a_marker(vault_path, book_name, label, unit_text, len(paths))
         return label, characters, paths
 
-    for batch_start in range(0, len(pending), workers):
-        if cancel_event is not None and cancel_event.is_set():
-            progress_callback({"message": "Phase A cancelled -- stopping before the next batch."})
-            break
+    # Rolling, not in batches: up to `workers` units in flight, and the moment
+    # one finishes its characters join the index and the next unit starts,
+    # seeing everything found so far. It used to run a batch of `workers`
+    # units, wait for ALL of them, then start the next batch -- so the card
+    # that answers faster sat idle at every batch boundary waiting for the
+    # slower one (measured 2026-10-02: the 4070 decodes ~1.5x faster per call
+    # than the R9700 and idled about a third of each batch). The card is
+    # picked per call (llm._acquire_backend), so a slot that frees up is
+    # refilled on that same card.
+    queue = list(pending)
+    in_flight = {}
 
-        batch = pending[batch_start:batch_start + workers]
-        known_characters = read_character_index(vault_path, book_name)
-        batch_characters = []
+    def submit_next(executor):
+        unit = queue.pop(0)
+        in_flight[executor.submit(process, unit, read_character_index(vault_path, book_name))] = unit
 
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            future_to_unit = {executor.submit(process, unit, known_characters): unit for unit in batch}
-            for future in as_completed(future_to_unit):
-                fallback_label = future_to_unit[future]["label"]
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        while queue or in_flight:
+            if queue and cancel_event is not None and cancel_event.is_set():
+                progress_callback({"message": f"Phase A cancelled -- not starting the {len(queue)} remaining "
+                                              f"unit(s); the ones already running finish."})
+                queue.clear()
+            while queue and len(in_flight) < workers:
+                submit_next(executor)
+            if not in_flight:
+                break
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                fallback_label = in_flight.pop(future)["label"]
                 try:
                     label, characters, paths = future.result()
                 except Exception as e:
                     # Belt-and-suspenders: extract_chapter_characters already
                     # catches API errors, but a single unit's unexpected
-                    # failure still shouldn't take down the whole batch.
+                    # failure still shouldn't take down the run.
                     completed += 1
                     progress_callback({
                         "message": f"[{completed}/{len(units)}] Chapter {fallback_label}: failed ({e!r})",
@@ -1058,13 +1074,13 @@ def run_phase_a(
                     })
                     continue
                 results[label] = paths
-                batch_characters.extend(characters)
+                # Before the next unit is submitted (the loop above), so it
+                # sees these characters as known.
+                update_character_index(vault_path, book_name, characters)
                 progress_callback({
                     "message": f"[{completed}/{len(units)}] Chapter {label}: {len(paths)} character(s) ({elapsed:.0f}s elapsed total)",
                     "current": completed, "total": len(units),
                 })
-
-        update_character_index(vault_path, book_name, batch_characters)
 
     # A unit can fail from transient contention (e.g. several parallel
     # requests collectively exceeding the server's context budget) rather
@@ -1122,9 +1138,14 @@ def _hash_notes(notes: list) -> str:
     resumed Phase A unit adds notes that weren't there when a checkpoint
     was first computed), not just "did a marker get written."
     """
+    # `accent` (added for Breeze, 2026-10-02) joins the payload only when a
+    # note HAS one. Notes written before it existed must hash exactly as they
+    # did, or every finished book's B1 clustering and every B2 page would be
+    # invalidated by an upgrade -- a full re-cluster for no change in content.
     payload = sorted(
         (_note_identity(n), n.get("character"), n.get("chapter"), tuple(n.get("aliases") or []),
          n.get("age"), n.get("sex"), n.get("voice_description"), n.get("evolving_traits"))
+        + ((n["accent"],) if n.get("accent") else ())
         for n in notes
     )
     return _hash_text(json.dumps(payload, ensure_ascii=False, default=str))
@@ -1445,6 +1466,7 @@ def _naive_merge(member_notes: list) -> dict:
         "age": first_known("age"),
         "sex": first_known("sex"),
         "voice_description": first_known("voice_description"),
+        "accent": next((n["accent"] for n in member_notes if n.get("accent")), None),
         "character_arc": arc,
     }
 
@@ -1519,7 +1541,7 @@ def consolidate_character(member_notes: list, progress_callback=None, reasoning_
         observations.append(
             f"Chapter {note.get('chapter')}: name={note.get('character')!r}, aliases=[{aliases}], age={note.get('age')}, "
             f"sex={note.get('sex')}, voice_description={note.get('voice_description')!r}, "
-            f"notes={note.get('evolving_traits')!r}"
+            f"accent={note.get('accent')!r}, notes={note.get('evolving_traits')!r}"
         )
     prompt = CONSOLIDATE_PROMPT_TEMPLATE.replace("{observations}", "\n".join(observations))
     def _parse(response):
@@ -1548,16 +1570,26 @@ def consolidate_character(member_notes: list, progress_callback=None, reasoning_
         # explicit list from B2 wins, because the model judged it with the
         # character's whole note set in view. See #20.
         profile["descriptors"] = _clean_aliases(profile.get("descriptors") or [], profile.get("name"))
+        profile["accent"] = validation.normalize_accent(profile.get("accent"))
     return profile
 
 
-def write_final_character_note(vault_path: Path, book_name: str, profile: dict, member_notes: list) -> Path:
+# Frontmatter marking a page _naive_merge wrote because consolidation never
+# answered. Such a page has NO member_notes_hash, so the next run consolidates
+# it properly -- before, it was stamped like a real one and kept for good.
+FALLBACK_MARK = 'consolidated_by: "fallback"'
+
+
+def write_final_character_note(vault_path: Path, book_name: str, profile: dict, member_notes: list,
+                               fallback: bool = False) -> Path:
     """Write the consolidated character page: <book>/Characters/<Name>.md.
 
     Also persists `chapters_present` (previously only set on the in-memory
     profile dict, never written to disk) and `member_notes_hash` (a content
     hash of `member_notes` -- see run_phase_b's resumability: a future run
     can trust this page as still-valid only if the hash still matches).
+    `fallback`: the profile is _naive_merge's, not the model's -- written so
+    the character is not lost, but with no hash, so it is not trusted.
     """
     folder = vault_path / book_name / "Characters"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1572,13 +1604,15 @@ def write_final_character_note(vault_path: Path, book_name: str, profile: dict, 
         f"age: {json.dumps(profile.get('age', 'unknown'), ensure_ascii=False)}\n"
         f"sex: {json.dumps(profile.get('sex', 'unknown'), ensure_ascii=False)}\n"
         f"voice_description: {json.dumps(profile.get('voice_description', 'unknown'), ensure_ascii=False)}\n"
+        f"accent: {json.dumps(profile.get('accent'), ensure_ascii=False)}\n"
         f"chapters_present: {json.dumps(profile.get('chapters_present', []), ensure_ascii=False)}\n"
         f"age_values: {json.dumps(profile.get('age_values', []), ensure_ascii=False)}\n"
         f"age_disagreement: {json.dumps(profile.get('age_disagreement', False), ensure_ascii=False)}\n"
         f"sex_values: {json.dumps(profile.get('sex_values', []), ensure_ascii=False)}\n"
         f"sex_disagreement: {json.dumps(profile.get('sex_disagreement', False), ensure_ascii=False)}\n"
-        f"member_notes_hash: {json.dumps(_hash_notes(member_notes), ensure_ascii=False)}\n"
-        "---\n\n"
+        f"member_notes_hash: {json.dumps(None if fallback else _hash_notes(member_notes), ensure_ascii=False)}\n"
+        + (f"{FALLBACK_MARK}\n" if fallback else "")
+        + "---\n\n"
     )
     arc = (profile.get("character_arc") or "").strip()
     links = "\n".join(f'- [[Chapter {n.get("chapter")}/{n.get("character")}]]' for n in member_notes)
@@ -1963,7 +1997,12 @@ def run_phase_b(
                 # is found the exact way next run.
                 cluster["profile_name"] = existing.get("name") or canonical_name
                 return existing, True
-        profile = consolidate_character(member_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort) or _naive_merge(member_notes)
+        profile = consolidate_character(member_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
+        fallback = profile is None
+        if fallback:
+            progress_callback({"message": f"{canonical_name}: consolidation gave no usable answer -- writing a "
+                                          f"merged page so the character is kept; the next run consolidates it again."})
+            profile = _naive_merge(member_notes)
         # Consolidation picks its own name too, independently of the cluster's
         # -- a second rename vector, found live (a cluster named "Wilhelm"
         # consolidated as "Wilhelm of House Granth"). Harmless when it lands
@@ -1979,7 +2018,7 @@ def run_phase_b(
             profile["name"] = canonical_name
         profile["chapters_present"] = sorted({str(n.get("chapter")) for n in member_notes}, key=str)
         profile.update(compute_disagreement(member_notes))
-        write_final_character_note(vault_path, book_name, profile, member_notes)
+        write_final_character_note(vault_path, book_name, profile, member_notes, fallback=fallback)
         # Record which page this cluster produced. Everything that later looks
         # a consolidated character up keys off this, instead of re-deriving it
         # from a name the next run may pick differently.

@@ -18,6 +18,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
+# Hermetic: never the user's loaded project. Its settings -- the audio
+# backend above all -- would otherwise decide which tree this file reads
+# and writes: with Zenith switched to Breeze it wrote 90 test clips into
+# the real ai-tts/breeze-voices (2026-10-02).
+import os as _os, tempfile as _tempfile  # noqa: E401,E402
+_os.environ["AUDIOBOOK_PROJECT"] = str(Path(_tempfile.mkdtemp()) / "no-project")
+# And never the real Qwen trees: with no project loaded, seed_registry falls
+# back to <ai-tts/voices>/.seed_registry.json -- which is the loaded project's
+# voices folder through the link. Every run of this file wrote seed marks
+# there until the link went dangling and the write crashed (2026-10-02).
+_scratch = Path(_tempfile.mkdtemp())
+_os.environ["AUDIOBOOK_TTS_VOICES"] = str(_scratch / "voices")
+_os.environ["AUDIOBOOK_TTS_OUTPUT"] = str(_scratch / "output")
 
 import emotion_conversion  # noqa: E402
 import seed_registry  # noqa: E402

@@ -233,6 +233,45 @@ def test_ten_workers_land_five_per_card():
     _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 300000, 5)]}, check)
 
 
+def test_a_small_stage_spreads_over_unequal_cards():
+    """5 + 15 slots: five calls must not all go to the bigger card."""
+    def check():
+        llm._inflight.clear()
+        picks = [llm._acquire_backend(POOL) for _ in range(20)]
+        try:
+            assert sorted([picks[:6].count(NV), picks[:6].count(AMD)]) == [3, 3], picks[:6]
+            assert picks.count(NV) == 5 and picks.count(AMD) == 15, picks
+        finally:
+            for u in picks:
+                llm._release_backend(u)
+    _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 900000, 15)]}, check)
+
+
+def test_a_force_stop_ends_the_retries_instead_of_returning_none():
+    """None means "the model could not answer", and B2 writes a fallback page
+    for it -- a force-stop must raise instead, mid-call or between retries."""
+    import httpx
+    from openai import APIConnectionError
+    saved = (llm.chat, llm.assert_model_available, llm.resolve_max_tokens)
+    calls = []
+
+    def dying_chat(*a, **k):
+        calls.append(1)
+        llm.abort_inflight()                      # the button, pressed during the call
+        raise APIConnectionError(request=httpx.Request("POST", "http://x"))
+    llm.chat, llm.assert_model_available = dying_chat, lambda *a, **k: None
+    llm.resolve_max_tokens = lambda prompt, model, ceiling, base_url=None: ceiling
+    try:
+        llm.chat_with_retry("p", 100, 3, "test", lambda r: r)
+    except llm.Aborted:
+        pass
+    else:
+        raise AssertionError("a force-stopped call returned instead of raising")
+    finally:
+        llm.chat, llm.assert_model_available, llm.resolve_max_tokens = saved
+    assert calls == [1], f"retried {len(calls) - 1} time(s) after the stop"
+
+
 def test_a_mismatched_slot_budgets_to_the_smaller_one():
     """A call may land on either card, so its output budget must fit both."""
     def check():

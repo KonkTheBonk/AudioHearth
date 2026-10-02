@@ -1,0 +1,168 @@
+"""The vocal-events pass: Breeze sounds put exactly where the model said, never
+anywhere else, never too many, never seen by Qwen.
+
+    .venv/bin/python tests/test_vocal_events.py
+
+No LLM: the model's answers are stubbed.
+"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+# Hermetic: never the user's loaded project (see tests/test_voice_packs.py).
+import os as _os  # noqa: E402
+_os.environ["AUDIOBOOK_PROJECT"] = str(Path(tempfile.mkdtemp()) / "no-project")
+
+import llm                  # noqa: E402
+import narration            # noqa: E402
+import script_enhancement   # noqa: E402
+import vocal_events as ve   # noqa: E402
+
+BOOK = "Book"
+
+
+def _line(speaker, text):
+    return {"speaker": speaker, "text": text, "emotion": "neutral", "sentence_emotions": ["neutral"]}
+
+
+def _vault(lines) -> Path:
+    vault = Path(tempfile.mkdtemp())
+    path = vault / BOOK / "script" / "Chapter 1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(lines), encoding="utf-8")
+    return vault
+
+
+def test_a_tag_goes_exactly_before_the_quoted_words_or_nowhere():
+    assert ve.insert("Yes. I suppose so.", "(sigh)", "I suppose so.") == "Yes. (sigh) I suppose so."
+    assert ve.insert("Yes!", "(laugh)", "") == "(laugh) Yes!"
+    assert ve.insert("Yes!", "(laugh)", "Yes!") == "(laugh) Yes!"
+    assert ve.insert("“Well, fine.”", "(sigh)", "Well") == "“(sigh) Well, fine.”"
+    assert ve.insert("Yes. I suppose so.", "(sigh)", "I guess") is None, "words not in the line: dropped"
+    # Inside a word is not a boundary: "so" in "also" must not be matched.
+    assert ve.insert("I also know so.", "(sigh)", "so.") == "I also know (sigh) so."
+
+
+def test_only_usable_answers_survive():
+    lines = [_line("NARRATOR", "he said, laughing."), _line("JOHN", "Yes!"),
+             _line("JOHN", "(laugh) Again!"), _line("ANNA", "Fine."), _line("ANNA", "Go.")]
+    answers = [
+        {"i": 0, "tag": "(laugh)", "before": "", "source": "narration"},       # narrator line
+        {"i": 1, "tag": "(laugh)", "before": "", "source": "narration", "strength": 3},
+        {"i": 1, "tag": "(sigh)", "before": ""},                               # second on one line
+        {"i": 2, "tag": "(sigh)", "before": ""},                               # already has one
+        {"i": 3, "tag": "(amused)", "before": ""},                             # not an event
+        {"i": 4, "tag": "(SIGH)", "before": "Gone"},                           # words not there
+        {"i": 9, "tag": "(sigh)", "before": ""},                               # outside the batch
+    ]
+    got = ve.candidates(lines, [0, 1, 2, 3, 4], answers)
+    assert [(c["i"], c["tag"], c["after"]) for c in got] == [(1, "(laugh)", "(laugh) Yes!")], got
+
+
+def test_implied_events_are_capped_and_spaced_narration_ones_are_not():
+    lines = [_line("JOHN" if i % 2 else "ANNA", f"Line {i}.") for i in range(30)]   # 30 dialogue lines
+    found = [{"i": i, "tag": "(sigh)", "source": "implied", "strength": 3 if i == 9 else 1, "after": "x"}
+             for i in range(30)]
+    found += [{"i": 0, "tag": "(laugh)", "source": "narration", "strength": 3, "after": "x"},
+              {"i": 2, "tag": "(laugh)", "source": "narration", "strength": 3, "after": "x"}]
+    found = [c for c in found if not (c["source"] == "implied" and c["i"] in (0, 2))]
+    chosen = ve.select(lines, found)
+    narr = [c["i"] for c in chosen if c["source"] == "narration"]
+    implied = [c["i"] for c in chosen if c["source"] == "implied"]
+    assert narr == [0, 2], "narration events are never capped"
+    assert len(implied) == 30 // ve.IMPLIED_PER_DIALOGUE_LINES, implied
+    assert 9 in implied, "the strongest implied moment is kept first"
+    for i in implied:
+        same = [j for j in range(30) if lines[j]["speaker"] == lines[i]["speaker"]]
+        k = same.index(i)
+        neighbours = same[max(0, k - 1):k] + same[k + 1:k + 2]
+        assert not any(j in narr + [x for x in implied if x != i] for j in neighbours), (i, chosen)
+
+
+def test_a_narration_claim_the_narration_does_not_make_is_counted_as_implied():
+    """Zenith: 32 of 111 "narration" events had no such sound nearby, and
+    narration events skip the cap."""
+    lines = [_line("NARRATOR", "the man praised loudly."), _line("JOHN", "Oho!"),
+             _line("NARRATOR", "Anna sighed heavily."), _line("ANNA", "Fine.")]
+    got = ve.candidates(lines, [0, 1, 2, 3], [
+        {"i": 1, "tag": "(laugh)", "before": "", "source": "narration", "strength": 3},
+        {"i": 3, "tag": "(sigh)", "before": "", "source": "narration", "strength": 3}])
+    assert [(c["i"], c["source"]) for c in got] == [(1, "implied"), (3, "narration")], got
+
+
+def test_a_speaker_gets_each_implied_sound_once_per_chapter():
+    lines = [_line("JOHN", f"Line {i}.") if i % 3 == 0 else _line("ANNA", f"Line {i}.") for i in range(60)]
+    found = [{"i": i, "tag": "(sigh)", "source": "implied", "strength": 2, "after": "x"} for i in (0, 9, 18, 27)]
+    found.append({"i": 36, "tag": "(chuckles)", "source": "implied", "strength": 1, "after": "x"})
+    chosen = ve.select(lines, found)
+    assert [(c["i"], c["tag"]) for c in chosen] == [(0, "(sigh)"), (36, "(chuckles)")], chosen
+
+
+def test_humming_is_not_added_to_a_line_that_already_hums():
+    lines = [_line("NARRATOR", "Marcus hummed."), _line("MARCUS", "Hm. My last question, then."),
+             _line("NARRATOR", "She hummed a tune."), _line("ANNA", "La la, lovely day.")]
+    got = ve.candidates(lines, [0, 1, 2, 3], [
+        {"i": 1, "tag": "(humming)", "before": "", "source": "narration"},
+        {"i": 3, "tag": "(humming)", "before": "", "source": "narration"}])
+    assert [c["i"] for c in got] == [3], got
+
+
+def test_the_model_is_told_a_number_not_just_rare():
+    lines = [_line("JOHN", f"Line {i}.") for i in range(60)]
+    prompt = ve._prompt(lines, list(range(60)))
+    assert "at most 4 \"implied\"" in prompt and "(laugh) -- laughing" in prompt, prompt[:1500]
+    assert ve.budget([_line("NARRATOR", "x")] * 5, list(range(5))) == 0
+
+
+def test_the_layer_reaches_breeze_only_and_goes_stale_when_the_text_changes():
+    lines = [_line("NARRATOR", "He laughed."), _line("JOHN", "Yes!"), _line("ANNA", "Fine.")]
+    vault = _vault(lines)
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda *a, **k: [{"i": 1, "tag": "(laugh)", "before": "", "source": "narration",
+                                           "strength": 3}]
+    try:
+        result = ve.run(vault, BOOK, ["1"], workers=1)
+    finally:
+        llm.chat_with_retry = saved
+    assert result["events"] == 1 and result["chapters"] == 1, result
+    assert narration._read_script(vault, BOOK, "1", "breeze")[1]["text"] == "(laugh) Yes!"
+    assert narration._read_script(vault, BOOK, "1", "qwen")[1]["text"] == "Yes!", "Qwen must never see it"
+    assert ve.chapter_status(vault, BOOK, "1") == "done"
+
+    # The line changes underneath (re-chunked, a rewrite accepted): the event
+    # is refused, not put on whatever the line now says, and the chapter is
+    # due again.
+    lines[1]["text"] = "No!"
+    (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
+    assert narration._read_script(vault, BOOK, "1", "breeze")[1]["text"] == "No!"
+    assert ve.chapter_status(vault, BOOK, "1") == "stale"
+
+
+def test_a_chapter_with_a_failed_batch_is_not_written():
+    vault = _vault([_line("JOHN", "Yes!")])
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda *a, **k: None
+    try:
+        result = ve.run(vault, BOOK, ["1"], workers=1)
+    finally:
+        llm.chat_with_retry = saved
+    assert result["failed"] == ["1"] and result["chapters"] == 0, result
+    assert ve.chapter_status(vault, BOOK, "1") == "missing", "a failed chapter must be retried, not marked done"
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_"):
+            continue
+        try:
+            fn()
+            print(f"  PASS {name}")
+        except AssertionError as e:
+            failures += 1
+            print(f"  FAIL {name}: {e}")
+    print(f"\n{'FAILED' if failures else 'OK'} -- {failures} failure(s)")
+    sys.exit(1 if failures else 0)

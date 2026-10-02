@@ -1,0 +1,31 @@
+You are directing the voice actors of an audiobook. The voice engine can perform short non-verbal sounds -- a laugh, a sigh, a gasp -- when an event tag in parentheses is written into a spoken line, at the point where the sound happens. Your job is to decide where those sounds belong in the numbered script lines below. You do not rewrite anything: you only say which event goes where.
+
+Each line is shown as:
+<number>. [SPEAKER] (tags: <one emotion tag per sentence>) direction: <how the line is delivered> | <the line's text>
+Lines under CONTEXT are only there so you can read what surrounds the batch; never answer for them.
+
+THE EVENTS -- use only these, spelled exactly so:
+{events}
+
+TWO KINDS OF EVENT:
+1. "narration": the narration around a line says the character voiced it with one of these sounds -- "he said, laughing", "she sighed", "between coughs", "he cleared his throat". Always add these, on that character's own spoken line, never on the narration.
+2. "implied": nothing in the text names the sound, but at a strong emotional peak a skilled performer would naturally make it -- a sigh of real relief or exhaustion, a laugh at something genuinely funny, a gasp of shock, a scoff of open contempt, a groan of pain. These must be RARE: only the clearest moments, never as a habit of a character, never just because a line is sad or happy. Most lines need nothing, and a calm stretch may need none at all.
+
+BUDGET for this batch: at most {budget} "implied" event(s) -- fewer is fine, zero is fine. Spend them on the strongest moments only. "narration" events do not count against it. Across the whole book this works out to roughly one implied sound per {per} lines of dialogue, so a listener notices them as moments, not as a habit.
+
+RULES:
+- Only lines spoken by a character. Never a NARRATOR line.
+- At most one event per line. Skip any line whose text already contains an event in parentheses.
+- "before": the exact words of the line the event goes immediately in front of, copied character for character (two to five words), or "" for the very start of the line. Most events go at the start. A sound in the middle of a line goes in front of the words where it happens: for "Yes. I suppose so." with a sigh before the second sentence, "before" is "I suppose so.".
+- "strength": how clearly the moment calls for the sound, 1 to 3 (3 = unmistakable). Use 3 for "narration" events.
+- Never a mood, an emotion word or a manner of speaking (whispering, shouting, crying): those are carried by the line's direction, not by an event.
+- (humming) is humming a TUNE. A thoughtful "hm" -- what "he hummed" usually means in a story -- is already in the line's words ("Hm.", "Mmm"); add nothing for it.
+- Give a character the same implied sound at most once in a stretch of the story; a performer who sighs on every other line sounds like a habit.
+- "narration" means the narration really names the sound near that line. If you are inferring it, it is "implied", however sure you are.
+
+Respond with ONLY a JSON array, one object per line you add an event to, in order:
+[{"i": <number>, "tag": "<event>", "before": "<exact words or empty>", "source": "narration" or "implied", "strength": <1-3>}, ...]
+Use [] when no line in the batch needs one.
+
+LINES:
+{lines}

@@ -78,19 +78,84 @@ The editor's instructions, ALL of which apply together:
 {instruction}
 
 Below are numbered script lines. Each shows its speaker and its text.
-
+{context_before}
 {lines}
+{context_after}
 
 Apply the instruction. Return a JSON array containing ONLY the lines you actually changed, each as:
   {{"i": <the line's number>, "text": "<the full replacement text for that line>"}}
 
 Rules:
 - Return [] if the instruction does not apply to any line shown.
+- Lines under "CONTEXT" are there so you can read what surrounds the batch; never return them.
 - Never invent, split, merge, drop or reorder lines. Only replace the text of an existing numbered line.
 - Keep the replacement text natural spoken prose. Do not add commentary, quotes around the whole line, or speaker names.
 - Change as little as the instruction requires. Leave everything else exactly as it is.
 
 Return only the JSON array."""
+
+
+# Which narration a rewrite reaches. "both" is every rewrite written before
+# Breeze existed and anything meant for the text itself. "breeze" is for edits
+# only Breeze can perform -- inline vocal events like "(laugh) Yes!", which
+# Qwen3-TTS would read out loud. Breeze-scoped patches are a second layer:
+# computed on the text the accepted "both" layer produces, stored apart
+# (patches/breeze/), and flattened only when Breeze renders.
+SCOPES = ("both", "breeze")
+
+# One click on the rewrite panel adds this, scoped to Breeze. Event names are
+# the ones Breeze TTS 2 documents for English, in parentheses.
+# The inline events Breeze TTS 2 actually renders, decided by ear (listening
+# test on the R9700, 2026-10-02, 37 candidate tags in clone mode; results in
+# local/docs/BreezDocumentation/03-validation.md). Every candidate was
+# recognised -- none was read aloud -- but these are the ones that produce the
+# sound their name says. Left out: (crying)/(sobs)/(whimpers) (no crying),
+# (gags) (a gasp), (sniffs)/(smacks lips)/(clicks tongue) (no effect),
+# (whispers)/(shouts) (no effect -- that is the line's `direction`'s job), and
+# the README's own "(cough)", which came out as a shout; "(coughs)" works.
+VOCAL_EVENT_MEANINGS = {
+    "(laugh)": "laughing", "(chuckles)": "chuckling", "(giggles)": "giggling",
+    "(sigh)": "sighing", "(gasps)": "gasping", "(inhales)": "a sharp breath in",
+    "(exhales)": "a breath out", "(breathing heavily)": "panting, out of breath",
+    "(coughs)": "coughing", "(clears throat)": "clearing the throat",
+    "(yawns)": "yawning", "(sneezes)": "sneezing", "(hiccups)": "hiccuping",
+    "(burps)": "burping", "(gulps)": "swallowing hard",
+    "(grunts)": "grunting", "(scoffs)": "scoffing", "(snorts)": "snorting",
+    "(groans)": "groaning", "(moans)": "moaning",
+    "(stutters)": "stammering or stuttering", "(humming)": "humming",
+    "(singing)": "the line is sung (put it at the line's start; it affects the whole line)",
+    "(screams)": "screaming", "(pause)": "a pause in the middle of the line (at that point)",
+}
+VOCAL_EVENTS = tuple(VOCAL_EVENT_MEANINGS)
+
+VOCAL_EVENTS_PROMPT = (
+    "Vocal events: where the narration says a character's line was voiced with a sound or a manner below, "
+    "put the matching event, in parentheses, at that point of the character's OWN spoken line. Example: "
+    "the narration \"he said, laughing\" turns JOHN's line \"Yes!\" into \"(laugh) Yes!\". The events, "
+    "spelled exactly so: laughing (laugh), chuckling (chuckles), giggling (giggles); sighing (sigh), gasping "
+    "(gasps), a sharp breath in (inhales), a breath out (exhales), panting or out of breath "
+    "(breathing heavily); coughing (coughs), clearing the throat (clears throat); yawning (yawns), sneezing "
+    "(sneezes), hiccuping (hiccups), burping (burps), swallowing hard (gulps); grunting (grunts), scoffing "
+    "(scoffs), snorting (snorts), groaning (groans), moaning (moans); stammering or stuttering (stutters), "
+    "humming (humming), a line that is sung (singing, at its start), screaming (screams), pausing mid-line "
+    "(pause, at that point). Nothing else in parentheses, ever -- not a mood such as (amused), not "
+    "crying, sobbing, whispering or shouting: the voice engine has no working event for those, and the "
+    "line's separate direction already carries the mood. Add an event only where the narration says so, "
+    "never on narration lines, and change no other words."
+)
+
+
+def prompt_scope(prompt: dict) -> str:
+    # Absent = "both": every prompt saved before scopes existed applied to all
+    # narration, and must keep doing so.
+    scope = prompt.get("scope")
+    return scope if scope in SCOPES else "both"
+
+
+def _scope(scope: str) -> str:
+    if scope not in SCOPES:
+        raise ValueError(f"Unknown rewrite scope {scope!r} -- expected one of {', '.join(SCOPES)}.")
+    return scope
 
 
 def prompts_path(vault_path: Path, book_name: str) -> Path:
@@ -112,7 +177,7 @@ def write_prompts(vault_path: Path, book_name: str, prompts: list) -> None:
     fileio.atomic_write_text(prompts_path(vault_path, book_name), json.dumps(prompts, indent=2, ensure_ascii=False))
 
 
-def add_prompt(vault_path: Path, book_name: str, text: str) -> dict:
+def add_prompt(vault_path: Path, book_name: str, text: str, scope: str = "both") -> dict:
     """No per-prompt speaker scope: a combined pass applies every instruction
     at once, so scoping is expressed inside the prompt itself ("for Orin's
     lines, ...") where the model can act on it semantically. A structured
@@ -123,6 +188,7 @@ def add_prompt(vault_path: Path, book_name: str, text: str) -> dict:
         "id": uuid.uuid4().hex[:12],
         "text": text.strip(),
         "enabled": True,
+        "scope": _scope(scope),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     prompts = read_prompts(vault_path, book_name)
@@ -201,7 +267,7 @@ def prompts_for_chapter(prompts: list, label: str, order: list) -> list:
 
 
 def update_prompt(vault_path: Path, book_name: str, prompt_id: str, *,
-                  text: str = None, span: dict = None) -> dict:
+                  text: str = None, span: dict = None, scope: str = None) -> dict:
     """Edit a prompt's text and/or chapter span in place.
 
     Editing the text drops any pre-flight verdict: `check.text_sha` pinned it
@@ -220,6 +286,10 @@ def update_prompt(vault_path: Path, book_name: str, prompt_id: str, *,
     if span is not None:
         cleaned = {k: (span.get(k) or None) for k in ("from", "to")}
         target["span"] = cleaned if (cleaned["from"] or cleaned["to"]) else None
+    if scope is not None:
+        # Takes effect on the next run of that scope; patches already made
+        # stay in the layer they were made for.
+        target["scope"] = _scope(scope)
     write_prompts(vault_path, book_name, prompts)
     return target
 
@@ -281,17 +351,18 @@ def discard_all(vault_path: Path, book_name: str) -> dict:
     explaining where they came from.
     """
     removed = 0
-    for state in ("pending", "accepted"):
-        directory = patch_dir(vault_path, book_name, state)
-        if directory.is_dir():
-            for path in directory.glob("Chapter *.json"):
-                path.unlink()
-                removed += 1
+    for scope in SCOPES:
+        for state in ("pending", "accepted"):
+            directory = patch_dir(vault_path, book_name, state, scope)
+            if directory.is_dir():
+                for path in directory.glob("Chapter *.json"):
+                    path.unlink()
+                    removed += 1
     prompts_path(vault_path, book_name).unlink(missing_ok=True)
     return {"prompts_cleared": True, "enhanced_files_removed": removed}
 
 
-def patch_dir(vault_path: Path, book_name: str, state: str) -> Path:
+def patch_dir(vault_path: Path, book_name: str, state: str, scope: str = "both") -> Path:
     """`state` is "pending" (just run, awaiting review) or "accepted" (live).
 
     A SUBDIRECTORY of script/, never a sibling of the chapter scripts -- see
@@ -299,14 +370,32 @@ def patch_dir(vault_path: Path, book_name: str, state: str) -> Path:
     and a patch file matching that pattern would be counted as an extra
     chapter, doubling every speaking-line tally and corrupting cast tiering.
     """
-    return vault_path / book_name / "script" / "patches" / state
+    root = vault_path / book_name / "script" / "patches"
+    return (root if _scope(scope) == "both" else root / scope) / state
 
 
-def _patch_file(vault_path: Path, book_name: str, state: str, label: str) -> Path:
-    return patch_dir(vault_path, book_name, state) / f"Chapter {label}.json"
+def events_layer_file(vault_path: Path, book_name: str, label: str) -> Path:
+    """The vocal-events layer (lib/vocal_events.py): Breeze only, applied on
+    top of the accepted Breeze rewrites. Same patch shape, so flatten() and
+    its stale-entry refusal apply unchanged. Under script/patches/, never
+    beside the chapter scripts -- see patch_dir."""
+    return vault_path / book_name / "script" / "patches" / "events" / f"Chapter {label}.json"
 
 
-def _covered_path(vault_path: Path, book_name: str) -> Path:
+def read_events_layer(vault_path: Path, book_name: str, label: str) -> dict:
+    path = events_layer_file(vault_path, book_name, label)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _patch_file(vault_path: Path, book_name: str, state: str, label: str, scope: str = "both") -> Path:
+    return patch_dir(vault_path, book_name, state, scope) / f"Chapter {label}.json"
+
+
+def _covered_path(vault_path: Path, book_name: str, scope: str = "both") -> Path:
     """Which chapters the pending run actually looked at.
 
     Recorded separately from the patch files because "no patch" is ambiguous
@@ -314,11 +403,11 @@ def _covered_path(vault_path: Path, book_name: str) -> Path:
     found nothing to change, or because the run never covered it. `accept()`
     must retract the first and leave the second alone -- see its docstring.
     """
-    return patch_dir(vault_path, book_name, "pending") / "_covered.json"
+    return patch_dir(vault_path, book_name, "pending", scope) / "_covered.json"
 
 
-def read_covered(vault_path: Path, book_name: str) -> list:
-    path = _covered_path(vault_path, book_name)
+def read_covered(vault_path: Path, book_name: str, scope: str = "both") -> list:
+    path = _covered_path(vault_path, book_name, scope)
     if not path.is_file():
         return []
     try:
@@ -333,8 +422,8 @@ def _text_sha(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
-def read_patch(vault_path: Path, book_name: str, state: str, label: str) -> dict:
-    path = _patch_file(vault_path, book_name, state, label)
+def read_patch(vault_path: Path, book_name: str, state: str, label: str, scope: str = "both") -> dict:
+    path = _patch_file(vault_path, book_name, state, label, scope)
     if not path.is_file():
         return {}
     try:
@@ -562,9 +651,44 @@ def strip_echoed_prefix(text: str, speaker: str) -> str:
     return out.strip()
 
 
-def _run_batch(lines, batch, instruction, reasoning_effort, model):
-    """One LLM call for one batch. Returns (changes, refusal_text_or_None)."""
-    prompt = PROMPT_TEMPLATE.format(instruction=instruction, lines=_format_batch(lines, batch))
+# Read-only lines shown on each side of a batch. Batches do not overlap, so an
+# edit that depends on a neighbouring line -- the vocal-events pass, where
+# "he said, laughing" sits on one side of a batch edge and the line it
+# describes on the other -- used to be invisible to both batches.
+CONTEXT_LINES = 3
+
+
+def _context(lines: list, batch: list, where: str) -> str:
+    if where == "before":
+        indices = list(range(max(0, batch[0] - CONTEXT_LINES), batch[0]))
+    else:
+        indices = list(range(batch[-1] + 1, min(len(lines), batch[-1] + 1 + CONTEXT_LINES)))
+    if not indices:
+        return ""
+    label = "CONTEXT before the lines (read only)" if where == "before" else "CONTEXT after the lines (read only)"
+    return f"\n{label}:\n{_format_batch(lines, indices)}\n" + ("\nLINES:" if where == "before" else "")
+
+
+_PARENTHESIZED = re.compile(r"\([^()]*\)")
+
+
+def _unknown_events(before: str, after: str) -> list:
+    """Parenthesized words an edit ADDS that are not working Breeze events --
+    each would reach the engine as an unknown tag. Ones already in the line
+    (the book's own parentheses) are not the edit's doing and are left alone."""
+    existing = set(_PARENTHESIZED.findall(before))
+    return [tag for tag in _PARENTHESIZED.findall(after)
+            if tag not in existing and tag.lower() not in VOCAL_EVENTS]
+
+
+def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = "both"):
+    """One LLM call for one batch. Returns (changes, refusal_text_or_None).
+    `scope` "breeze": an edit adding a parenthesized word that is not a
+    working event (VOCAL_EVENTS) is dropped -- "(amused)" would be voiced as
+    nothing useful, whatever the prompt said."""
+    prompt = PROMPT_TEMPLATE.format(instruction=instruction, lines=_format_batch(lines, batch),
+                                    context_before=_context(lines, batch, "before"),
+                                    context_after=_context(lines, batch, "after"))
     # chat_with_retry collapses "refused" and "unparseable" into None, so the
     # raw response is captured on the way past to tell them apart.
     raw = {}
@@ -599,13 +723,16 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model):
         text = strip_echoed_prefix(text, speaker)
         if not text or text == before.strip():
             continue
+        if scope == "breeze" and _unknown_events(before, text):
+            continue
         changes[str(index)] = {"base_sha": _text_sha(before), "before": before,
                                "after": text, "speaker": speaker}
     return changes, None
 
 
 def enhance_lines(lines: list, instruction: str, progress_callback=None,
-                  reasoning_effort: str = "none", model: str = None, workers: int = 1) -> dict:
+                  reasoning_effort: str = "none", model: str = None, workers: int = 1,
+                  scope: str = "both") -> dict:
     """Run the combined instruction over one chapter's lines.
 
     Returns a sparse patch: {index: {base_sha, before, after}} for changed
@@ -623,7 +750,7 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
     # capacity was idle. Every other LLM stage here (Phase A, orphan
     # inference) already sizes a pool from the preset; this one didn't.
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
-        futures = {executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model): b
+        futures = {executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model, scope): b
                    for b in batches}
         for future in as_completed(futures):
             try:
@@ -655,15 +782,20 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
 
 def run_all(vault_path: Path, book_name: str, labels: list, *,
             progress_callback=None, cancel_event=None,
-            reasoning_effort: str = "none", model: str = None, workers: int = 1) -> dict:
+            reasoning_effort: str = "none", model: str = None, workers: int = 1,
+            scope: str = "both") -> dict:
     """Run the combined instruction over every chunked chapter, into PENDING.
+
+    Only the prompts of `scope` take part, into that scope's own pending set.
+    A "breeze" run starts from the text the accepted "both" layer produces, so
+    its edits stack on the shared rewrites rather than undoing them.
 
     Nothing here affects narration. The result lands in `script/patches/pending/`
     for review; only `accept()` promotes it. That split is the point of the
     feature: an LLM rewriting a whole book's dialogue unsupervised is exactly
     the kind of change that should be read before it reaches audio.
     """
-    all_prompts = read_prompts(vault_path, book_name)
+    all_prompts = [p for p in read_prompts(vault_path, book_name) if prompt_scope(p) == _scope(scope)]
     prompts = enabled_prompts(all_prompts)
     if not prompts:
         if progress_callback:
@@ -681,12 +813,12 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         progress_callback({"message": f"Applying {len(prompts)} prompt(s){scope_note} over "
                                       f"{len(covered)} of {len(labels)} chapter(s)."})
 
-    target_dir = patch_dir(vault_path, book_name, "pending")
+    target_dir = patch_dir(vault_path, book_name, "pending", scope)
     if target_dir.is_dir():
         for old in target_dir.glob("Chapter *.json"):
             old.unlink()
     target_dir.mkdir(parents=True, exist_ok=True)
-    fileio.atomic_write_text(_covered_path(vault_path, book_name),
+    fileio.atomic_write_text(_covered_path(vault_path, book_name, scope),
                              json.dumps(covered, indent=2, ensure_ascii=False))
 
     script_dir = vault_path / book_name / "script"
@@ -706,6 +838,8 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             if progress_callback:
                 progress_callback({"message": f"[{step}/{len(covered)}] {label}: script unreadable, skipped."})
             continue
+        if scope != "both":
+            lines, _ = flatten(lines, read_patch(vault_path, book_name, "accepted", label, "both"))
 
         # Built PER CHAPTER, not once per run: with spans, which prompts apply
         # differs chapter to chapter, and numbering them 1..N against the wrong
@@ -714,7 +848,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         instruction = build_instruction(chapter_prompts)
 
         try:
-            result = enhance_lines(lines, instruction, progress_callback=progress_callback,
+            result = enhance_lines(lines, instruction, progress_callback=progress_callback, scope=scope,
                                    reasoning_effort=reasoning_effort, model=model, workers=workers)
         except PromptRefused as e:
             # Surfaced as a RESULT, not an exception: the user needs the
@@ -734,7 +868,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         if changes:
             target_dir.mkdir(parents=True, exist_ok=True)
             fileio.atomic_write_text(
-                _patch_file(vault_path, book_name, "pending", label),
+                _patch_file(vault_path, book_name, "pending", label, scope),
                 json.dumps({"label": label, "prompt_ids": [p["id"] for p in prompts],
                             "model": model, "reasoning_effort": reasoning_effort,
                             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -769,7 +903,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             "refusal_text": refusal_sample}
 
 
-def accept(vault_path: Path, book_name: str) -> dict:
+def accept(vault_path: Path, book_name: str, scope: str = "both") -> dict:
     """Promote the pending patch set, merging over the accepted one PER CHAPTER.
 
     This used to wipe the accepted directory and move everything across, which
@@ -788,12 +922,12 @@ def accept(vault_path: Path, book_name: str) -> dict:
     changes has its accepted patch removed, an uncovered chapter is left
     exactly as it was.
     """
-    pending = patch_dir(vault_path, book_name, "pending")
-    accepted = patch_dir(vault_path, book_name, "accepted")
+    pending = patch_dir(vault_path, book_name, "pending", scope)
+    accepted = patch_dir(vault_path, book_name, "accepted", scope)
     if not pending.is_dir():
         return {"accepted": 0, "retracted": 0}
 
-    covered = set(read_covered(vault_path, book_name))
+    covered = set(read_covered(vault_path, book_name, scope))
     produced = {p.stem[len("Chapter "):] for p in pending.glob("Chapter *.json")}
     if not produced and not covered:
         return {"accepted": 0, "retracted": 0}
@@ -814,13 +948,13 @@ def accept(vault_path: Path, book_name: str) -> dict:
         path.replace(accepted / path.name)
         promoted += 1
 
-    _covered_path(vault_path, book_name).unlink(missing_ok=True)
+    _covered_path(vault_path, book_name, scope).unlink(missing_ok=True)
     return {"accepted": promoted, "retracted": retracted}
 
 
-def reject(vault_path: Path, book_name: str) -> dict:
+def reject(vault_path: Path, book_name: str, scope: str = "both") -> dict:
     """Throw away the pending patch set, leaving whatever was accepted before."""
-    pending = patch_dir(vault_path, book_name, "pending")
+    pending = patch_dir(vault_path, book_name, "pending", scope)
     removed = 0
     if pending.is_dir():
         for path in pending.glob("Chapter *.json"):
@@ -829,31 +963,36 @@ def reject(vault_path: Path, book_name: str) -> dict:
     return {"rejected": removed}
 
 
-def diff(vault_path: Path, book_name: str, state: str = "pending", limit: int = 400) -> dict:
+def diff(vault_path: Path, book_name: str, state: str = "pending", limit: int = 400,
+         scope: str = "both") -> dict:
     """Every rewritten line, newest run or live set, for the review modal."""
     rows = []
-    directory = patch_dir(vault_path, book_name, state)
+    directory = patch_dir(vault_path, book_name, state, scope)
     if directory.is_dir():
         for path in sorted(directory.glob("Chapter *.json")):
-            data = read_patch(vault_path, book_name, state, path.stem[len("Chapter "):])
+            data = read_patch(vault_path, book_name, state, path.stem[len("Chapter "):], scope)
             for key, entry in sorted((data.get("changes") or {}).items(), key=lambda kv: int(kv[0])):
                 rows.append({"label": data.get("label"), "index": int(key), "speaker": entry.get("speaker"),
                              "before": entry.get("before"), "after": entry.get("after")})
-    return {"state": state, "total": len(rows), "rows": rows[:limit]}
+    return {"state": state, "scope": scope, "total": len(rows), "rows": rows[:limit]}
 
 
 def status(vault_path: Path, book_name: str, labels: list) -> dict:
-    def summarize(state):
-        directory = patch_dir(vault_path, book_name, state)
+    def summarize(state, scope="both"):
+        directory = patch_dir(vault_path, book_name, state, scope)
         chapters, lines = [], 0
         if directory.is_dir():
             for path in sorted(directory.glob("Chapter *.json")):
                 label = path.stem[len("Chapter "):]
-                count = len((read_patch(vault_path, book_name, state, label).get("changes") or {}))
+                count = len((read_patch(vault_path, book_name, state, label, scope).get("changes") or {}))
                 if count:
                     chapters.append(label)
                     lines += count
         return {"chapters": chapters, "lines": lines}
 
     return {"prompts": read_prompts(vault_path, book_name),
-            "pending": summarize("pending"), "accepted": summarize("accepted")}
+            "pending": summarize("pending"), "accepted": summarize("accepted"),
+            # The Breeze-only layer, reviewed and accepted on its own.
+            "breeze": {"pending": summarize("pending", "breeze"),
+                       "accepted": summarize("accepted", "breeze")},
+            "vocal_events_prompt": VOCAL_EVENTS_PROMPT}

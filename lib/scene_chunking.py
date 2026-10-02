@@ -246,6 +246,7 @@ def run_chunk(
             return None
         problems = validation.chunk_lines(payload, chunk_text)
         if not problems:
+            _drop_bad_directions(payload, progress_callback)
             return payload
         best.setdefault("payload", payload)
         message = f"chunk: rejected a response -- {problems[0]}"
@@ -274,6 +275,8 @@ def run_chunk(
         print(f"  {message}")
         if progress_callback:
             progress_callback({"message": message, "chunk_lost": not salvage})
+        if salvage:
+            _drop_bad_directions(salvage, progress_callback)
         return salvage or []
     mid = len(paragraphs) // 2
     message = f"chunk: splitting in half after repeated failure ({len(paragraphs)} paragraphs)"
@@ -284,6 +287,24 @@ def run_chunk(
     new_tail = first[-ROLLING_TAIL_LINES:] if first else rolling_tail
     second = run_chunk("\n\n".join(paragraphs[mid:]), characters, chapter_label, new_tail, model, progress_callback, reasoning_effort)
     return first + second
+
+
+def _drop_bad_directions(lines: list, progress_callback=None) -> None:
+    """Remove a Breeze `direction` that fails validation, in place.
+
+    Dropped rather than retried: the text, speakers and emotion tags are what
+    a chunk call is for, and a whole passage re-asked over one rambling stage
+    direction costs a call to fix something the "Extend to Breeze" pass fills
+    in later anyway.
+    """
+    for i, line in enumerate(lines):
+        problems = validation.direction(line.get("direction"))
+        if problems:
+            line.pop("direction", None)
+            message = f"chunk: dropped line {i}'s direction -- {problems[0]}"
+            print(f"  {message}")
+            if progress_callback:
+                progress_callback({"message": message})
 
 
 def run_chapter_chunks(

@@ -1268,10 +1268,17 @@ def dry_run_batch_narration(
 # the field was added -- disabling chapter_status' fast path book-wide -- to
 # record something no chunk's audio depends on.
 _NON_AUDIO_FIELDS = ("paragraph_break", "chapter_start")
+# Script fields only the Breeze backend renders from. Left out of the Qwen
+# hash, so filling directions into an existing script (the "Extend to Breeze"
+# pass) does not make every Qwen chapter's manifest shortcut miss.
+_BREEZE_ONLY_FIELDS = ("direction",)
 
 
-def _script_content_hash(lines: list) -> str:
-    stripped = [{k: v for k, v in line.items() if k not in _NON_AUDIO_FIELDS} for line in lines]
+def _script_content_hash(lines: list, backend: str = None) -> str:
+    skip = _NON_AUDIO_FIELDS
+    if audio_backend.resolve(backend) != "breeze":
+        skip = skip + _BREEZE_ONLY_FIELDS
+    stripped = [{k: v for k, v in line.items() if k not in skip} for line in lines]
     return hashlib.sha256(json.dumps(stripped, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -1300,7 +1307,7 @@ def stale_patch_entries(vault_path: Path, book_name: str, label: str) -> list:
     return _STALE_PATCHES.get((str(vault_path), book_name, label), [])
 
 
-def _read_script(vault_path: Path, book_name: str, label: str) -> list:
+def _read_script(vault_path: Path, book_name: str, label: str, backend: str = None) -> list:
     """Reads and validates one chapter's script JSON. Raises
     ChapterNotReadyError (not FileNotFoundError/KeyError) for either "not
     chunked yet" or "on the pre-emotion schema" -- most non-active-book
@@ -1334,19 +1341,37 @@ def _read_script(vault_path: Path, book_name: str, label: str) -> list:
     # check -- must see the same lines. A status path reading pristine text
     # while generation read the rewritten text would report a chapter as
     # fully rendered while its manifest described something else.
-    patch = script_enhancement.read_patch(vault_path, book_name, "accepted", label)
-    if patch:
-        lines, stale = script_enhancement.flatten(lines, patch)
-        # flatten() correctly refuses to apply an entry whose line no longer
-        # hashes to what it was computed against -- but this is the ONE place
-        # every consumer reads a script through, and discarding `stale` here
-        # made that refusal invisible. The chapter then narrates the PRISTINE
-        # text: it renders without error, reports done, and is only wrong to
-        # the ear. Recorded so chapter_status and the QC pass can surface it.
-        if stale:
-            _STALE_PATCHES[(str(vault_path), book_name, label)] = sorted(stale)
-        else:
-            _STALE_PATCHES.pop((str(vault_path), book_name, label), None)
+    #
+    # Two layers: the shared one, then -- for Breeze only -- the Breeze-scoped
+    # one (vocal events like "(laughing)", which Qwen would read out loud). The
+    # Breeze layer was computed on the text the shared layer produces, so the
+    # order is fixed.
+    #
+    # Then, Breeze only, the vocal-events layer (lib/vocal_events.py), which
+    # was computed on the text the two rewrite layers produce.
+    breeze = audio_backend.resolve(backend) == "breeze"
+    layers = ["both"] + (["breeze"] if breeze else [])
+    stale = set()
+    for scope in layers:
+        patch = script_enhancement.read_patch(vault_path, book_name, "accepted", label, scope)
+        if patch:
+            lines, layer_stale = script_enhancement.flatten(lines, patch)
+            stale.update(layer_stale)
+    if breeze:
+        events = script_enhancement.read_events_layer(vault_path, book_name, label)
+        if events:
+            lines, layer_stale = script_enhancement.flatten(lines, events)
+            stale.update(layer_stale)
+    # flatten() correctly refuses to apply an entry whose line no longer
+    # hashes to what it was computed against -- but this is the ONE place
+    # every consumer reads a script through, and discarding `stale` here
+    # made that refusal invisible. The chapter then narrates the PRISTINE
+    # text: it renders without error, reports done, and is only wrong to
+    # the ear. Recorded so chapter_status and the QC pass can surface it.
+    if stale:
+        _STALE_PATCHES[(str(vault_path), book_name, label)] = sorted(stale)
+    else:
+        _STALE_PATCHES.pop((str(vault_path), book_name, label), None)
     return lines
 
 

@@ -196,6 +196,36 @@ def test_the_link_is_recorded_so_the_next_lookup_is_exact():
     assert saved["clusters"][0].get("profile_name") == "Madame Xiao", saved["clusters"]
 
 
+def test_a_fallback_page_is_consolidated_again_by_the_next_run():
+    """B2's fallback page used to be stamped like a real consolidation, so it
+    was kept for good. Found live: a force-stop of the LLM during B2 left two
+    mechanical pages (Claudia, Renatus) that every later run reused."""
+    v, notes, cluster = vault_with("Xiao", "Xiao")
+    page = v / "book" / "Characters" / "Xiao.md"
+    page.unlink()
+    guard = no_tts_guard()
+    original = cm.consolidate_character
+    calls = []
+    try:
+        cm.consolidate_character = lambda *a, **k: None          # the model never answered
+        cm.run_phase_b(v, "book", progress_callback=lambda e: None, skip_existing=True)
+        text = page.read_text(encoding="utf-8")
+        assert cm.FALLBACK_MARK in text and "member_notes_hash: null" in text, text
+        cm.restamp_note_hashes(v, "book")
+        assert "member_notes_hash: null" in page.read_text(encoding="utf-8"), "a fallback page was stamped done"
+
+        cm.consolidate_character = lambda *a, **k: calls.append(1) or {
+            "name": "Xiao", "aliases": [], "age": "unknown", "sex": "female",
+            "voice_description": "an old woman", "character_arc": "a real arc"}
+        cm.run_phase_b(v, "book", progress_callback=lambda e: None, skip_existing=True)
+    finally:
+        cm.consolidate_character = original
+        cm.resource_monitor.ensure_tts_not_loaded = guard
+    assert calls == [1], "the fallback page was reused instead of consolidated"
+    text = page.read_text(encoding="utf-8")
+    assert cm.FALLBACK_MARK not in text and "a real arc" in text, text
+
+
 def test_a_checkpoint_survives_the_book_moving():
     """The Phase B1 checkpoint used to hash each note's ABSOLUTE path, so any
     move invalidated it -- relocating a project, restoring an archive to a

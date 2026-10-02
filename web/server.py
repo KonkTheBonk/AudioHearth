@@ -31,6 +31,7 @@ from pydantic import BaseModel
 import access
 import archive
 import audio_backend
+import breeze_extend
 import audio_setup
 import audio_qc
 import chapters
@@ -65,6 +66,7 @@ import text_hygiene
 import tts
 import tts_mounts
 import vault
+import vocal_events
 import voice_enrichment
 import voice_packs
 import voice_paths
@@ -263,18 +265,6 @@ class _QuietPollingFilter(logging.Filter):
 
 logging.getLogger("uvicorn.access").addFilter(_QuietPollingFilter())
 
-# The llama-cpp router container -- see PROJECT_PLAN.md's job-cancellation
-# notes: this is a llama-swap-style router with no client-facing force-
-# unload endpoint, so the reliable way to abort a stuck generation is
-# restarting its container outright. Confirmed a dedicated container,
-# separate from searxng/open-webui.
-LLAMA_CPP_CONTAINER = "ai-stack_llama-cpp_1"
-# The compose project this container belongs to -- confirmed via `podman
-# inspect`'s compose labels. `up -d llama-cpp` (not a bare `up -d`) matters:
-# this project also defines searxng and open-webui, and a bare `up -d`
-# brings all three up regardless of which the user actually stopped.
-LLAMA_CPP_COMPOSE_DIR = str(vault.env_path("AUDIOBOOK_LLM_COMPOSE_DIR", "/mnt/SteamSSD/ai-stack"))
-LLAMA_CPP_COMPOSE_SERVICE = "llama-cpp"
 # The qwen3-tts + seed-vc containers -- both under ai-tts's own compose
 # project, separate from ai-stack's LLM. seed-vc is profile-gated
 # (COMPOSE_PROFILES=vc) in that compose file, so `up -d` needs that env var
@@ -895,6 +885,29 @@ class ProjectSettings(BaseModel):
     narration: dict | None = None
 
 
+def _project_paths(project: Path) -> list:
+    """[(what, path)] where this project's files ARE -- computed by the same
+    helpers that read and write them, so the panel cannot describe a layout
+    the code has moved on from (it showed `<project>/book/` and a root-level
+    `narration/` long after both had moved)."""
+    book = projects.book_of(project)
+    rows = []
+    if book:
+        rows += [("source text & upload", projects.book_dir(project, book)),
+                 ("notes, cast, scripts", projects.book_dir(project, book))]
+    legacy = dict(projects.legacy_audio_layout(project))
+    for backend in projects.BACKENDS:
+        label = audio_backend.LABELS[backend]
+        for kind, path in (("reference clips", projects.voices_dir(project, backend)),
+                           ("rendered chunks", projects.audio_dir(project, backend))):
+            # Not moved yet: show where it is now, not where it is going.
+            old = next((src for src, dst in legacy.items() if dst == path), None)
+            rows.append((f"{label}: {kind}", old or path))
+        if book:
+            rows.append((f"{label}: chapters & export", audio_backend.book_audio_dir(project, book, backend)))
+    return [{"what": what, "path": str(path)} for what, path in rows]
+
+
 @app.get("/api/projects/settings")
 def get_project_settings():
     """What produced this project's artifacts.
@@ -913,6 +926,8 @@ def get_project_settings():
     settings = projects.load(project)
     manifest = projects.manifest_path(project)
     return {"project": str(project), "manifest": str(manifest) if manifest else None,
+            "paths": _project_paths(project),
+            "legacy_layout": bool(projects.legacy_audio_layout(project)),
             "stages": settings["stages"],
             "cast_tiering": settings["cast_tiering"],
             "narration": {**settings["narration"], "effective_min_chunk_chars": narration.min_chunk_chars()}}
@@ -1052,6 +1067,10 @@ PROMPT_STAGES = [
     ("prompt_to_infer_orphan_speaker_demographics", "Step 2 -- casting speakers with no profile", "lib/character_modeling.py", True, False),
     ("prompt_to_run_on_chunk", "Step 2 -- scene chunking / script generation", "lib/scene_chunking.py", True, True),
     ("prompt_to_enrich_voice_profile", "Step 3 -- voice profile enrichment", "lib/voice_enrichment.py", True, False),
+    ("prompt_to_extend_voice_design", "Step 3 -- Extend to Breeze: voice design for an already-enriched cast", "lib/voice_enrichment.py", True, False),
+    ("prompt_to_differentiate_voice_design", "Step 3 -- Breeze only: set apart similar-sounding voices (invented accent/texture)", "lib/voice_enrichment.py", True, False),
+    ("prompt_to_add_vocal_events", "Step 2 -- Breeze only: vocal events (laugh, sigh, ...) in the script", "lib/vocal_events.py", True, False),
+    ("prompt_to_extend_script_direction", "Step 2 -- Extend to Breeze: directions for an already-chunked script", "lib/breeze_extend.py", True, False),
     # Kept and shown because they are still real prompts this project sends --
     # just not from anything in the repo. Their callers are one-off experiment
     # scripts that live outside version control (local/experiments/), so the
@@ -1209,21 +1228,58 @@ def _volume_source_file(name: str, entry: dict) -> Path | None:
     return candidate
 
 
+def _covers_dir(name: str) -> Path:
+    """Where a book's cover art lives: with the shared book files, not in an
+    audio tree. A cover is not audio, both backends export with it, and the
+    metadata naming it (<book>.export.json) is shared too."""
+    return _book_dir(name) / "covers"
+
+
+def _cover_roots(name: str) -> list:
+    """Every folder a cover may sit in: the shared one, and the export folders
+    covers were written to before it existed (each backend's, and the book
+    folder's own on the old layout)."""
+    roots = [_covers_dir(name), _book_dir(name) / "export"]
+    roots += [d / "export" for _, d in audio_backend.book_audio_dirs(config.vault_path(), name)]
+    return roots
+
+
+def _cover_file(name: str, values: dict) -> Path | None:
+    """The cover a volume's metadata names, or None.
+
+    New covers are stored by file name. Older metadata holds an absolute path
+    into an export folder, which the move into qwen/ left pointing at the old
+    place -- so a stale path is looked up by its file name in every folder a
+    cover may be in, rather than reported missing (which re-imported the
+    ebook's cover over one the user had uploaded). Only files inside those
+    folders count: the stored value is user-influenced."""
+    stored = values.get("cover")
+    if not stored:
+        return None
+    roots = [r.resolve() for r in _cover_roots(name)]
+    candidates = [Path(stored)] if Path(stored).is_absolute() else []
+    candidates += [r / Path(stored).name for r in roots]
+    for path in candidates:
+        target = path.resolve()
+        if target.is_file() and any(target.is_relative_to(r) for r in roots):
+            return target
+    return None
+
+
 def _ensure_cover(name: str, entry: dict, values: dict) -> str | None:
     """A volume's cover: whatever is stored, else imported from the ebook.
 
     Imported on demand rather than at ingest so it also works for the books
     already in the project, and cached on disk so the archive is opened once.
     """
-    stored = values.get("cover")
-    if stored and Path(stored).is_file():
-        return stored
+    found = _cover_file(name, values)
+    if found is not None:
+        return str(found)
     number = entry.get("volume") or 1
-    found = export.extract_cover(_volume_source_file(name, entry),
-                                 _export_dir(name) / f"cover-v{number}")
+    found = export.extract_cover(_volume_source_file(name, entry), _covers_dir(name) / f"cover-v{number}")
     if found is None:
         return None
-    export.write_metadata(_book_dir(name), name, number, {"cover": str(found)})
+    export.write_metadata(_book_dir(name), name, number, {"cover": found.name})
     return str(found)
 
 
@@ -1233,12 +1289,8 @@ def export_cover_image(volume: int, name: str = None):
     every other file-serving route: the stored value is user-influenced."""
     name = name or config.book_name()
     stored = export.read_metadata(_book_dir(name), name).get(str(volume), {})
-    path = stored.get("cover")
-    if not path:
-        raise HTTPException(404, "No cover for that volume.")
-    root = _export_dir(name).resolve()
-    target = Path(path).resolve()
-    if not target.is_relative_to(root) or not target.is_file():
+    target = _cover_file(name, stored)
+    if target is None:
         raise HTTPException(404, "No cover for that volume.")
     media = "image/png" if target.suffix.lower() == ".png" else "image/jpeg"
     return FileResponse(target, media_type=media)
@@ -1330,11 +1382,11 @@ def upload_export_cover(volume: int = Form(...), file: UploadFile = File(...)):
     if suffix not in export.COVER_SUFFIXES:
         raise HTTPException(400, f"Cover must be one of {', '.join(sorted(export.COVER_SUFFIXES))}.")
     name = config.book_name()
-    dest = _export_dir(name) / f"cover-v{volume}{suffix}"
+    dest = _covers_dir(name) / f"cover-v{volume}{suffix}"
     dest.parent.mkdir(parents=True, exist_ok=True)
     with dest.open("wb") as handle:
         shutil.copyfileobj(file.file, handle)
-    export.write_metadata(_book_dir(name), name, volume, {"cover": str(dest)})
+    export.write_metadata(_book_dir(name), name, volume, {"cover": dest.name})
     return {"volume": volume, "cover": str(dest)}
 
 
@@ -1362,7 +1414,7 @@ def export_volume_endpoint(req: ExportRequest):
 
     out_dir = _resolve_destination(name, req.destination)
     destination = out_dir / export_filename(values, entry, name, req.volume)
-    cover = Path(values["cover"]) if values.get("cover") and Path(values["cover"]).is_file() else None
+    cover = _cover_file(name, values)
     tags = export.tags_for(values, entry.get("title") or name)
     vault = config.vault_path()
 
@@ -1398,7 +1450,7 @@ def export_chapters_endpoint(req: ExportRequest):
     # sit in the same destination without either one hiding the other.
     out_dir = _resolve_destination(name, req.destination) / chapter_export_dirname(
         values, entry, name, req.volume)
-    cover = Path(values["cover"]) if values.get("cover") and Path(values["cover"]).is_file() else None
+    cover = _cover_file(name, values)
     tags = export.tags_for(values, entry.get("title") or name)
     vault = config.vault_path()
 
@@ -1682,47 +1734,59 @@ def get_status():
     return result
 
 
+# Jobs that run on the LLM -- what "Force-stop LLM" cancels. TTS, export and
+# archive jobs are left alone: the button must not end a render.
+LLM_JOB_KINDS = {"extract", "reconsolidate", "chunk", "enhance", "enrich", "extend_directions",
+                 "orphan_speakers", "resolve_speakers", "vocal_events"}
+
+
 @app.post("/api/llm/force-stop")
 def force_stop_llm():
-    """Abort whatever's currently generating by restarting the llama-cpp
-    container outright -- see module docstring. Safe specifically because
-    every pipeline stage's resumability (skip_existing + hash checks) means
-    a unit that gets killed mid-flight just has no completion marker yet
-    and is correctly picked back up on the next run, not lost or corrupted.
-    Much faster than graceful per-job cancellation for a genuinely stuck
-    generation, and doesn't require killing the web backend itself.
+    """STOP the text stages, now: cancel every running LLM job, make its
+    in-flight and retrying calls give up (llm.abort_inflight -- they raise
+    instead of retrying, so no stage mistakes the stop for a model that could
+    not answer and writes a fallback), then recreate the audiobook's LLM
+    workers -- ai-tts's llm-4070 and llm-r9700, both, since a stage spreads
+    its calls over both. Before, it only killed the requests: the job retried
+    into the restarting container and carried on once it was back. Safe
+    because every stage is resumable: a unit stopped mid-flight has no
+    completion marker and is picked up on the next run.
+
+    It used to `podman restart` ai-stack's llama-cpp (model-router), which the
+    app stopped using when the per-card workers replaced it -- so the button
+    stopped nothing the pipeline was running, and STARTED the router if it was
+    down. Recreate rather than restart: a restart reuses the old conmon/
+    rootlessport, which is how a port went dead before (recreate_services).
     """
+    cancelled = []
+    for job_id in jobs.list_active():
+        job = jobs.get(job_id)
+        if job is not None and job.kind in LLM_JOB_KINDS:
+            jobs.cancel(job_id)
+            cancelled.append(job.kind)
+    llm.abort_inflight()
     try:
-        subprocess.run(["podman", "restart", LLAMA_CPP_CONTAINER], check=True, capture_output=True, timeout=60)
-    except subprocess.CalledProcessError as e:
-        raise HTTPException(500, f"Failed to restart {LLAMA_CPP_CONTAINER}: {e.stderr.decode(errors='replace')}")
+        tts_mounts.recreate_services(tts_mounts.LLM_SERVICES)
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(500, str(e))
     except subprocess.TimeoutExpired:
-        raise HTTPException(504, f"Restarting {LLAMA_CPP_CONTAINER} timed out after 60s.")
-    return {"restarted": LLAMA_CPP_CONTAINER}
+        raise HTTPException(504, "Recreating the LLM containers timed out.")
+    return {"restarted": tts_mounts.LLM_SERVICES, "cancelled": cancelled}
 
 
 @app.post("/api/llm/start")
 def start_llm():
-    """Brings the llama-cpp container up if it's been taken all the way
-    down (stopped, or removed outright) -- e.g. after a manual `podman
-    stop`/`podman-compose down` to fully reclaim VRAM+RAM between books,
-    see PROJECT_PLAN.md's VRAM-headroom note. `podman-compose up -d` is
-    idempotent either way (creates if missing, starts if stopped, no-ops
-    if already running) so this is safe to click even if it's already up.
-    Scoped to the llama-cpp service specifically -- confirmed live that a
-    bare `up -d` from this project's directory also touches searxng/
-    open-webui, which this button has no business restarting.
-    """
+    """Bring the audiobook's LLM workers up if they have been taken down.
+    Both containers, whatever the LLM Setup says: a card switched off keeps
+    its container (it holds no VRAM without a model) and is left out of
+    endpoints.json instead, so the pool sends it nothing. Idempotent."""
     try:
-        subprocess.run(
-            ["podman-compose", "up", "-d", LLAMA_CPP_COMPOSE_SERVICE],
-            cwd=LLAMA_CPP_COMPOSE_DIR, check=True, capture_output=True, timeout=60,
-        )
-    except subprocess.CalledProcessError as e:
-        raise HTTPException(500, f"Failed to start {LLAMA_CPP_CONTAINER}: {e.stderr.decode(errors='replace')}")
+        tts_mounts.start_services(tts_mounts.LLM_SERVICES)
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(500, str(e))
     except subprocess.TimeoutExpired:
-        raise HTTPException(504, f"Starting {LLAMA_CPP_CONTAINER} timed out after 60s.")
-    return {"started": LLAMA_CPP_CONTAINER}
+        raise HTTPException(504, "Starting the LLM containers timed out.")
+    return {"started": tts_mounts.LLM_SERVICES}
 
 
 @app.post("/api/tts/force-stop")
@@ -2409,10 +2473,9 @@ def ingest_url(req: CrawlRequest):
         # misleads here: it prints "N image(s) failed to download" when it
         # cannot RE-fetch a cover it already has, which reads like the book
         # arrived without one.
-        cover = export.extract_cover(_book_dir(name) / "_uploads" / stored,
-                                     _export_dir(name) / "cover-v1")
+        cover = export.extract_cover(_book_dir(name) / "_uploads" / stored, _covers_dir(name) / "cover-v1")
         if cover is not None:
-            export.write_metadata(_book_dir(name), name, 1, {"cover": str(cover)})
+            export.write_metadata(_book_dir(name), name, 1, {"cover": cover.name})
             progress_callback({"message": f"Cover art imported ({cover.name})."})
         else:
             progress_callback({"message": "No cover art in this crawl -- "
@@ -4155,7 +4218,7 @@ def update_character(index: int, updates: dict):
 
 
 @app.post("/api/characters/reset")
-def reset_characters():
+def reset_characters(scripts: bool = False):
     """Wipes every artifact the character-extraction run produced for the
     current book -- Chapter */ notes, Characters/ pages, the clustering
     checkpoint, the running index, and characters.json (which also holds
@@ -4163,18 +4226,25 @@ def reset_characters():
     for why this is a genuinely separate action from "Start Fresh"
     (skip_existing=False / force=True): those redo *processing*, they
     don't delete stale files a previous buggy run left on disk. A book's
-    text/chapters and any scene-chunking output are untouched.
+    text/chapters are untouched; scene-chunking output too, unless `scripts`
+    -- the dialog offers it, because scripts outliving their cast name
+    speakers that no longer exist.
     """
     name = config.book_name()
     vault = config.vault_path()
     if jobs.active_for_book(name):
         raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait for it, then reset.")
     character_modeling.reset_book(vault, name)
-    return {"reset": True}
+    if scripts:
+        scene_chunking.reset_chunking(vault, name)
+    return {"reset": True, "scripts": scripts}
 
 
 @app.post("/api/characters/enrich")
-def enrich_characters(reasoning_effort: str = "low", model: str | None = None):
+def enrich_characters(reasoning_effort: str = "low", model: str | None = None, extend_only: bool = False):
+    """Resolve both backends' voice fields for every character missing them.
+    `extend_only`: just the Breeze half for characters enriched before Breeze
+    existed (the "Extend to Breeze" action) -- their Qwen fields are kept."""
     vault = config.vault_path()
     name = config.book_name()
     projects.record_stage(projects.active_project(), "enrich",
@@ -4198,11 +4268,85 @@ def enrich_characters(reasoning_effort: str = "low", model: str | None = None):
                                           f"thinking={reasoning_effort!r}."})
         return voice_enrichment.enrich_cast(
             vault, name, progress_callback=progress_callback, cancel_event=cancel_event,
-            reasoning_effort=reasoning_effort, model=model, workers=workers,
+            reasoning_effort=reasoning_effort, model=model, workers=workers, extend_only=extend_only,
         )
 
     job_id = _start_job(run, name, kind="enrich")
     return {"job_id": job_id}
+
+
+def _live_labels(name: str) -> list:
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    return [u["label"] for u in character_modeling.merge_short_chapters(_read_chapters(name), text=text)]
+
+
+@app.get("/api/breeze/readiness")
+def breeze_readiness():
+    """What the Breeze backend still lacks in text data this book already has:
+    characters with no Breeze voice design, script lines with no direction.
+    Both are filled by "Extend to Breeze" (cast: enrich?extend_only=true,
+    scripts: /api/breeze/extend-scripts) without touching any Qwen field."""
+    name = config.book_name()
+    path = _characters_path(name)
+    characters = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    enriched = [c for c in characters if voice_enrichment.has_qwen_fields(c)]
+    try:
+        labels = _live_labels(name)
+    except (HTTPException, OSError):
+        labels = []
+    return {
+        "cast": {"total": len(characters), "enriched": len(enriched),
+                 "missing_design": sum(1 for c in enriched if not voice_enrichment.has_breeze_design(c))},
+        "scripts": breeze_extend.status(config.vault_path(), name, labels),
+        "vocal_events": vocal_events.status(config.vault_path(), name, labels),
+    }
+
+
+@app.post("/api/breeze/extend-scripts")
+def extend_scripts(reasoning_effort: str = "low", model: str | None = None):
+    """Extend to Breeze, scripts: write a `direction` onto every line chunked
+    before directions existed. Text, speakers and tags are never changed."""
+    name = config.book_name()
+    vault = config.vault_path()
+    labels = _live_labels(name)
+    workers = None
+    if model:
+        match = next((p for p in llm.list_presets() if p["id"] == model), None)
+        if match is None:
+            raise HTTPException(400, f"Unknown model preset {model!r}.")
+        workers = match["parallel"]
+
+    def run(progress_callback, cancel_event):
+        return breeze_extend.extend_scripts(
+            vault, name, labels, progress_callback=progress_callback, cancel_event=cancel_event,
+            reasoning_effort=reasoning_effort, model=model, workers=workers,
+        )
+
+    return {"job_id": _start_job(run, name, kind="extend_directions")}
+
+
+@app.post("/api/breeze/vocal-events")
+def add_vocal_events(reasoning_effort: str = "low", model: str | None = None, force: bool = False):
+    """Put Breeze vocal events ("(laugh) Yes!") into the Breeze layer of every
+    chapter that has none for its current text -- or every chapter, `force`.
+    Narration-driven ones always; implied ones sparingly, capped in code. See
+    lib/vocal_events.py. Qwen never reads this layer."""
+    name = config.book_name()
+    vault = config.vault_path()
+    labels = _live_labels(name)
+    workers = None
+    if model:
+        match = next((p for p in llm.list_presets() if p["id"] == model), None)
+        if match is None:
+            raise HTTPException(400, f"Unknown model preset {model!r}.")
+        workers = match["parallel"]
+
+    def run(progress_callback, cancel_event):
+        return vocal_events.run(vault, name, labels, progress_callback=progress_callback,
+                                cancel_event=cancel_event, reasoning_effort=reasoning_effort,
+                                model=model, workers=workers, force=force)
+
+    return {"job_id": _start_job(run, name, kind="vocal_events")}
 
 
 @app.post("/api/characters/{index}/suggest")
@@ -4360,6 +4504,15 @@ def _chunked_labels(name: str) -> list:
 
 class EnhancementPromptRequest(BaseModel):
     text: str
+    # "both" reaches every narration; "breeze" only Breeze's (inline vocal
+    # events Qwen would read out loud). See script_enhancement.SCOPES.
+    scope: str = "both"
+
+
+def _rewrite_scope(scope: str) -> str:
+    if scope not in script_enhancement.SCOPES:
+        raise HTTPException(400, f"scope must be one of {', '.join(script_enhancement.SCOPES)}.")
+    return scope
 
 
 class RunEnhancementsRequest(BaseModel):
@@ -4370,6 +4523,7 @@ class RunEnhancementsRequest(BaseModel):
     model: str | None = None
     reasoning_effort: str = "none"
     force: bool = False  # discard an unreviewed pending result and re-run
+    scope: str = "both"  # which layer's prompts run, into which pending set
 
 
 @app.get("/api/enhancements")
@@ -4393,7 +4547,7 @@ def add_enhancement(req: EnhancementPromptRequest):
     if not (req.text or "").strip():
         raise HTTPException(400, "A prompt needs some text.")
     name = config.book_name()
-    return script_enhancement.add_prompt(config.vault_path(), name, req.text)
+    return script_enhancement.add_prompt(config.vault_path(), name, req.text, _rewrite_scope(req.scope))
 
 
 class PatchEnhancementRequest(BaseModel):
@@ -4401,6 +4555,7 @@ class PatchEnhancementRequest(BaseModel):
     text: str | None = None
     span: dict = None   # {"from": <chapter label>, "to": <chapter label>}; nulls = open-ended
     move: int = None    # -1 promote, +1 demote
+    scope: str | None = None
 
 
 @app.patch("/api/enhancements/{prompt_id}")
@@ -4418,8 +4573,10 @@ def patch_enhancement(prompt_id: str, req: PatchEnhancementRequest):
         changed |= script_enhancement.set_enabled(vault, name, prompt_id, req.enabled)
     if req.move:
         changed |= script_enhancement.move_prompt(vault, name, prompt_id, req.move)
-    if req.text is not None or req.span is not None:
-        changed |= script_enhancement.update_prompt(vault, name, prompt_id, text=req.text, span=req.span) is not None
+    if req.text is not None or req.span is not None or req.scope is not None:
+        changed |= script_enhancement.update_prompt(
+            vault, name, prompt_id, text=req.text, span=req.span,
+            scope=_rewrite_scope(req.scope) if req.scope is not None else None) is not None
     if not changed:
         raise HTTPException(404, "No such prompt, or nothing to change.")
     return {"prompts": script_enhancement.read_prompts(vault, name)}
@@ -4467,14 +4624,14 @@ def discard_enhancements():
 
 
 @app.get("/api/enhancements/diff")
-def enhancement_diff(state: str = "pending"):
+def enhancement_diff(state: str = "pending", scope: str = "both"):
     if state not in ("pending", "accepted"):
         raise HTTPException(400, "state must be 'pending' or 'accepted'.")
-    return script_enhancement.diff(config.vault_path(), config.book_name(), state)
+    return script_enhancement.diff(config.vault_path(), config.book_name(), state, scope=_rewrite_scope(scope))
 
 
 @app.post("/api/enhancements/accept")
-def accept_enhancements():
+def accept_enhancements(scope: str = "both"):
     """Promote the pending rewrite to the live one narration reads.
 
     Refused mid-job: accepting changes what `_read_script` returns, so a
@@ -4484,12 +4641,12 @@ def accept_enhancements():
     name = config.book_name()
     if jobs.active_for_book(name):
         raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
-    return script_enhancement.accept(config.vault_path(), name)
+    return script_enhancement.accept(config.vault_path(), name, _rewrite_scope(scope))
 
 
 @app.post("/api/enhancements/reject")
-def reject_enhancements():
-    return script_enhancement.reject(config.vault_path(), config.book_name())
+def reject_enhancements(scope: str = "both"):
+    return script_enhancement.reject(config.vault_path(), config.book_name(), _rewrite_scope(scope))
 
 
 @app.post("/api/enhancements/run")
@@ -4503,12 +4660,13 @@ def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
     """
     name = config.book_name()
     vault = config.vault_path()
-    if not script_enhancement.read_prompts(vault, name):
-        raise HTTPException(400, "No prompts saved -- add one first.")
+    scope = _rewrite_scope(req.scope)
+    if not [p for p in script_enhancement.read_prompts(vault, name) if script_enhancement.prompt_scope(p) == scope]:
+        raise HTTPException(400, f"No {scope!r} prompts saved -- add one first.")
     # Enforced here as well as in the UI: run_all clears patches/pending on
     # entry, so starting a run while an unreviewed result is waiting would
     # destroy it. `force` exists for the deliberate "I know, redo it" case.
-    pending = script_enhancement.diff(vault, name, "pending", limit=1)["total"]
+    pending = script_enhancement.diff(vault, name, "pending", limit=1, scope=scope)["total"]
     if pending and not req.force:
         raise HTTPException(
             409,
@@ -4535,7 +4693,7 @@ def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
         progress_callback({"message": f"Using {workers} parallel worker(s) on {req.model or 'the default preset'}."})
         return script_enhancement.run_all(
             vault, name, labels, progress_callback=progress_callback, cancel_event=cancel_event,
-            reasoning_effort=req.reasoning_effort, model=req.model, workers=workers,
+            reasoning_effort=req.reasoning_effort, model=req.model, workers=workers, scope=scope,
         )
 
     projects.record_stage(projects.active_project(), "enhance",

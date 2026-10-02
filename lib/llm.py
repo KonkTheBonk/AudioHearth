@@ -467,8 +467,12 @@ def release_dedicated(progress_callback=None) -> list:
 
 # -- backend pool ------------------------------------------------------------
 # Calls from this process currently running on each backend. Slots per backend
-# come from list_presets; the pick is "most free slots", so a 5 + 5 pool fills
-# alternately and ten workers settle at five per card.
+# come from list_presets. The pick is the card with the FEWEST calls in flight
+# among those with a free slot, so calls alternate until a card is full: a
+# 5 + 5 pool settles at five per card, and a 5 + 15 pool fills 5/5 before the
+# bigger card takes the rest. It used to be "most free slots", which sent
+# every call of a small stage (5 groups, 5 calls) to the 15-slot card and left
+# the other card idle with its model unloaded -- seen live, 2026-10-02.
 _inflight: dict = {}
 _pool_lock = threading.Lock()
 # Serializes make_room: ten workers starting together must not each decide to
@@ -483,8 +487,11 @@ def _acquire_backend(model: str) -> str:
     entry = next((p for p in list_presets() if p["id"] == model), None)
     backends = (entry or {}).get("backends") or [{"url": _resolve(), "parallel": 1}]
     with _pool_lock:
-        best = max(backends, key=lambda b: (b["parallel"] - _inflight.get(b["url"], 0),
-                                            -_inflight.get(b["url"], 0)))
+        def rank(b):
+            busy = _inflight.get(b["url"], 0)
+            free = b["parallel"] - busy
+            return (free > 0, -busy, free)
+        best = max(backends, key=rank)
         _inflight[best["url"]] = _inflight.get(best["url"], 0) + 1
         return best["url"]
 
@@ -834,6 +841,28 @@ def assert_model_available(model: str, base_url: str = None) -> None:
     raise ModelNotServedError(f"The router does not serve a model named {model!r}.{hint}")
 
 
+# -- force-stop ---------------------------------------------------------------
+# Bumped by abort_inflight(). A chat_with_retry that started under an older
+# value raises Aborted instead of retrying or returning None. Without this a
+# force-stop only killed the requests in flight: each call retried against the
+# restarting container, the job carried on once it was back, and a call whose
+# retries all failed returned None -- which Phase B2 read as "the model could
+# not answer" and wrote a mechanical fallback page for, stamped as finished
+# (found live, 2026-10-02: Claudia and Renatus).
+_abort_generation = 0
+_abort_lock = threading.Lock()
+
+
+class Aborted(RuntimeError):
+    """The LLM was force-stopped while this call was running or retrying."""
+
+
+def abort_inflight() -> None:
+    global _abort_generation
+    with _abort_lock:
+        _abort_generation += 1
+
+
 def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, parse_fn, **chat_kwargs):
     """chat() + parse_fn(response), retried on a parse failure or transient
     API error -- except a context-exceeded error, which means the prompt
@@ -868,10 +897,15 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
         base_url=chat_kwargs.get("base_url"),
     )
 
+    generation = _abort_generation
     for attempt in range(max_retries):
+        if _abort_generation != generation:
+            raise Aborted(f"{label}: the LLM was force-stopped")
         try:
             response = chat(prompt, max_tokens=max_tokens, label=label, **chat_kwargs)
         except APIError as e:
+            if _abort_generation != generation:
+                raise Aborted(f"{label}: the LLM was force-stopped") from e
             if is_context_exceeded_error(e):
                 print(f"  {label}: prompt too large for the model's context window ({len(prompt)} chars) -- {e}")
                 return None

@@ -26,6 +26,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
+# Hermetic: never the user's loaded project. Its settings -- the audio
+# backend above all -- would otherwise decide which tree this file reads
+# and writes: with Zenith switched to Breeze it wrote 90 test clips into
+# the real ai-tts/breeze-voices (2026-10-02).
+import os as _os, tempfile as _tempfile  # noqa: E401,E402
+_os.environ["AUDIOBOOK_PROJECT"] = str(Path(_tempfile.mkdtemp()) / "no-project")
 
 import narration  # noqa: E402
 import tts  # noqa: E402

@@ -35,6 +35,7 @@ function showStep(i) {
   document.querySelectorAll(".ab-step-num").forEach((el, idx) => {
     el.classList.toggle("active", idx === i);
   });
+  if (i === 1) loadBreezeReadiness();
   if (i === 2 && !state.neutralVoicesLoaded) loadNeutralVoices();
   if (i === 2 && !state.poolLoaded) loadEmotionPool();
   if (i === 2 && !state.archetypePoolLoaded) loadArchetypePool();
@@ -1653,21 +1654,22 @@ async function pollStatus() {
 setInterval(pollStatus, 3000);
 
 document.getElementById("start-llm-btn").addEventListener("click", async () => {
-  consoleLog("Starting LLM container (podman-compose up -d)...");
+  consoleLog("Starting the LLM containers (llm-4070, llm-r9700)...");
   try {
     await api("/api/llm/start", { method: "POST" });
-    consoleLog("LLM container is up.");
+    consoleLog("LLM containers are up.");
   } catch (e) {
     consoleLog(`Start failed: ${e.message}`);
   }
 });
 
 document.getElementById("force-stop-llm-btn").addEventListener("click", async () => {
-  if (!confirm("Restart the LLM container? This aborts any in-flight generation across every running job.")) return;
-  consoleLog("Force-stopping LLM (restarting container)...");
+  if (!confirm("Stop the LLM? This cancels every running text job (extraction, chunking, enrichment, ...) and recreates the LLM containers on both cards. Finished work is kept; a re-run picks up where it stopped.")) return;
+  consoleLog("Force-stopping LLM (recreating llm-4070 and llm-r9700)...");
   try {
-    await api("/api/llm/force-stop", { method: "POST" });
-    consoleLog("LLM container restarted.");
+    const r = await api("/api/llm/force-stop", { method: "POST" });
+    consoleLog(`LLM stopped${r.cancelled.length ? ` -- cancelled: ${r.cancelled.join(", ")}` : ""}; ` +
+               "containers recreated, the model loads again on the next call.");
   } catch (e) {
     consoleLog(`Force-stop failed: ${e.message}`);
   }
@@ -1785,17 +1787,35 @@ async function restoreProjectSettings() {
   if (legacy && shown) {
     legacy.style.display = "none";
     shown.style.display = "block";
-    const rows = [
-      ["source text &amp; upload", `${dir}/book/`],
-      ["notes, cast, scripts", `${dir}/`],
-      ["reference clips", `${dir}/voices/`],
-      ["rendered audio", `${dir}/audio/`],
-      ["assembled chapters", `${dir}/narration/`],
-      ["settings", settings.manifest || `${dir}/`],
-    ];
-    document.getElementById("project-paths-list").innerHTML = rows
-      .map(([what, where]) => `<div><span style="display:inline-block;min-width:170px;color:var(--color-neutral-700);font-family:inherit">${what}</span>${where}</div>`)
+    // From the server, which computes them with the helpers that read and
+    // write the files -- a list kept here went stale twice.
+    const rows = (settings.paths || []).map(p => [p.what, p.path]);
+    rows.push(["settings", settings.manifest || `${dir}/`]);
+    const legacyNote = settings.legacy_layout
+      ? `<div class="ab-resume-banner" style="margin:8px 0">This project's audio is still on the layout from before
+           the two audio backends. Loading it moves it into <code>qwen/</code> (a rename -- nothing re-renders) and
+           sets up the Breeze folders; until then Breeze voice and narration steps cannot run.
+           <button class="btn btn-primary" id="move-layout-btn" style="margin-left:8px">Move it now</button></div>`
+      : "";
+    document.getElementById("project-paths-list").innerHTML = legacyNote + rows
+      .map(([what, where]) => `<div><span style="display:inline-block;min-width:260px;color:var(--color-neutral-700);font-family:inherit">${escapeHtml(what)}</span>${escapeHtml(where)}</div>`)
       .join("");
+    document.getElementById("move-layout-btn")?.addEventListener("click", async (ev) => {
+      ev.target.disabled = true;
+      ev.target.textContent = "Moving -- the TTS containers are being rebound...";
+      try {
+        await api("/api/projects/load", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: dir }),
+        });
+        location.reload();
+      } catch (e) {
+        ev.target.disabled = false;
+        ev.target.textContent = "Move it now";
+        alert(e.message);
+      }
+    });
   }
 
   const tiering = settings.cast_tiering || {};
@@ -1923,6 +1943,9 @@ function renderChunkStatus(status) {
   const phase4 = status.phase_4 || [];
   const doneUnits = phase4.filter(u => u.status === "done");
   const total = phase4.length;
+  // For the character reset's dialog: scripts left behind by a cast reset
+  // name speakers that no longer exist.
+  state.scriptUnitsOnDisk = phase4.filter(u => u.status === "done" || u.line_count).length;
   resetBtn.disabled = doneUnits.length === 0;
   // Cached because two panels below this one -- cast tiering and the identity
   // list -- read scripts that only exist once chunking has produced them, and
@@ -2008,6 +2031,32 @@ function renderChunkStatus(status) {
 
 // -- Rewrite passes (user-authored edits over the chunked script) ------------
 
+// Which rewrite layer the panel shows and acts on. Only Breeze mode offers the
+// choice; in Qwen mode the Breeze-only layer is never rendered, so the panel
+// always works on the shared one.
+function rewriteScope() {
+  return state.audioBackend === "breeze" ? (state.rewriteScope || "both") : "both";
+}
+
+document.querySelectorAll("[data-rewrite-scope]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.rewriteScope = btn.dataset.rewriteScope;
+    loadEnhancements();
+  });
+});
+
+document.getElementById("enhance-vocal-events-btn").addEventListener("click", async () => {
+  try {
+    await api("/api/enhancements", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: state.vocalEventsPrompt, scope: "breeze" }),
+    });
+    await loadEnhancements();
+  } catch (e) {
+    alert(`Could not add it: ${e.message}`);
+  }
+});
+
 async function loadEnhancements() {
   const listEl = document.getElementById("enhance-list");
   const runBtn = document.getElementById("enhance-run-btn");
@@ -2019,15 +2068,27 @@ async function loadEnhancements() {
   } catch {
     return;  // no book selected yet -- leave the panel empty rather than erroring
   }
-  const prompts = data.prompts || [];
-  const pending = data.pending || { chapters: [], lines: 0 };
-  const accepted = data.accepted || { chapters: [], lines: 0 };
+  const scope = rewriteScope();
+  const layer = scope === "breeze" ? (data.breeze || {}) : data;
+  const prompts = (data.prompts || []).filter(p => (p.scope || "both") === scope);
+  const pending = layer.pending || { chapters: [], lines: 0 };
+  const accepted = layer.accepted || { chapters: [], lines: 0 };
   const chapters = data.chapters || [];
+  state.vocalEventsPrompt = data.vocal_events_prompt;
+  document.querySelectorAll("[data-rewrite-scope]").forEach(btn => {
+    const on = btn.dataset.rewriteScope === scope;
+    btn.classList.toggle("btn-primary", on);
+    btn.classList.toggle("btn-secondary", !on);
+  });
+  document.getElementById("enhance-vocal-events-btn").style.display =
+    scope === "breeze" && !prompts.some(p => p.text === data.vocal_events_prompt) ? "inline-flex" : "none";
   state.enhancementsLoaded = true;
   state.enhanceExpanded = state.enhanceExpanded || new Set();
 
   const esc = s => (s || "").replace(/[<>&]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
-  listEl.innerHTML = prompts.length ? "" : `<div class="ab-summary">No rewrite passes yet. Narration uses the chunked script as-is.</div>`;
+  listEl.innerHTML = prompts.length ? "" : (scope === "breeze"
+    ? `<div class="ab-summary">No Breeze-only passes yet. Breeze narrates the same text as every other backend.</div>`
+    : `<div class="ab-summary">No rewrite passes yet. Narration uses the chunked script as-is.</div>`);
   prompts.forEach((p, i) => {
     const on = p.enabled !== false;
     // A verdict is only about the text it was taken against -- editing the
@@ -2217,7 +2278,7 @@ function highlightWordDiff(before, after) {
 }
 
 function openEnhanceDiff(stateName) {
-  api(`/api/enhancements/diff?state=${stateName}`).then(result => {
+  api(`/api/enhancements/diff?state=${stateName}&scope=${rewriteScope()}`).then(result => {
     const backdrop = document.createElement("div");
     backdrop.className = "ab-modal-backdrop";
     const modal = document.createElement("div");
@@ -2258,7 +2319,7 @@ document.getElementById("enhance-diff-btn").addEventListener("click", () => {
 document.getElementById("enhance-accept-btn").addEventListener("click", async () => {
   if (!confirm("Accept the rewrite?\n\nNarration will read the rewritten text from now on. Any chapter already rendered will need re-rendering, because its text has changed.")) return;
   try {
-    const r = await api("/api/enhancements/accept", { method: "POST" });
+    const r = await api(`/api/enhancements/accept?scope=${rewriteScope()}`, { method: "POST" });
     document.getElementById("enhance-summary").innerHTML = `<div class="ab-summary">Accepted ${r.accepted} chapter patch(es).</div>`;
     await loadEnhancements();
   } catch (e) {
@@ -2269,7 +2330,7 @@ document.getElementById("enhance-accept-btn").addEventListener("click", async ()
 document.getElementById("enhance-reject-btn").addEventListener("click", async () => {
   if (!confirm("Throw away this rewrite? The prompts stay so you can edit and re-run.")) return;
   try {
-    await api("/api/enhancements/reject", { method: "POST" });
+    await api(`/api/enhancements/reject?scope=${rewriteScope()}`, { method: "POST" });
     await loadEnhancements();
   } catch (e) {
     alert(`Could not reject: ${e.message}`);
@@ -2312,7 +2373,7 @@ function openEnhancementModal() {
       await api("/api/enhancements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: textEl.value.trim() }),
+        body: JSON.stringify({ text: textEl.value.trim(), scope: rewriteScope() }),
       });
       close();
       await loadEnhancements();
@@ -2338,6 +2399,7 @@ document.getElementById("enhance-thinking").addEventListener("click", () => {
 function enhanceRunSettings() {
   return {
     reasoning_effort: state.thinkingEnhance ? "low" : "none",
+    scope: rewriteScope(),
   };
 }
 
@@ -3278,7 +3340,24 @@ const JOB_UI = {
     cancel: "enrich-cancel-btn",
     onDone: async (payload) => {
       if (payload.status !== "failed") await loadCharacters();
+      await loadBreezeReadiness();
     },
+  },
+  vocal_events: {
+    button: "vocal-events-btn",
+    progressWrap: "vocal-events-progress-wrap",
+    progress: "vocal-events-progress",
+    summary: "vocal-events-summary",
+    cancel: "vocal-events-cancel-btn",
+    onDone: async () => { await loadBreezeReadiness(); },
+  },
+  extend_directions: {
+    button: "breeze-extend-scripts-btn",
+    progressWrap: "breeze-extend-progress-wrap",
+    progress: "breeze-extend-progress",
+    summary: "breeze-extend-job-summary",
+    cancel: "breeze-extend-cancel-btn",
+    onDone: async () => { await loadBreezeReadiness(); },
   },
   narration_batch: {
     button: "narration-generate-all-btn",
@@ -3460,21 +3539,62 @@ document.getElementById("cook-btn").addEventListener("click", async () => {
   }
 });
 
+// A dialog rather than confirm(): when scripts exist it offers to delete them
+// in the same reset. Left behind, every speaker in them names a character the
+// reset removed -- found live: the cast went to 0 while 36 old scripts kept
+// the Extend banner and Step 5's "skipped lines" counting the old run.
+function confirmCharacterReset() {
+  const scripts = state.scriptUnitsOnDisk || 0;
+  return new Promise(resolve => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ab-modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "ab-modal";
+    modal.style.maxWidth = "620px";
+    modal.innerHTML = `
+      <div class="ab-modal-title">Reset this book's character run?</div>
+      <div class="ab-modal-sub">This permanently deletes all extracted character notes, the consolidated cast,
+        and any enrichment data on disk for this book. The source text and detected chapters are kept, and no
+        audio is touched.</div>
+      ${scripts ? `
+      <label style="display:flex;gap:10px;align-items:flex-start;margin:12px 0">
+        <input type="checkbox" id="reset-scripts" checked style="width:18px;height:18px;margin-top:2px">
+        <span>Also delete the scene-chunking scripts (${scripts} chapter(s)) and their rewrite patches.
+          <span class="ab-prop-label">They were made with the cast being deleted -- their speakers will not
+          match a new run. Untick to keep them, e.g. when only re-clustering the same book.</span></span>
+      </label>` : ""}
+      <div class="ab-modal-actions">
+        <button class="btn btn-secondary" id="reset-cancel" data-read-only-ok>Cancel</button>
+        <button class="btn ab-btn-danger" id="reset-go">Reset</button>
+      </div>`;
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    const done = value => { backdrop.remove(); resolve(value); };
+    backdrop.addEventListener("click", e => { if (e.target === backdrop) done(null); });
+    modal.querySelector("#reset-cancel").addEventListener("click", () => done(null));
+    modal.querySelector("#reset-go").addEventListener("click", () =>
+      done({ scripts: Boolean(modal.querySelector("#reset-scripts")?.checked) }));
+  });
+}
+
 document.getElementById("reset-btn").addEventListener("click", async () => {
-  if (!confirm(
-    "Reset this book's character run? This permanently deletes all extracted " +
-    "character notes, the consolidated cast, and any enrichment data on disk " +
-    "for this book. The source text and detected chapters are kept."
-  )) return;
+  const choice = await confirmCharacterReset();
+  if (!choice) return;
   const btn = document.getElementById("reset-btn");
   btn.disabled = true;
   try {
-    await api("/api/characters/reset", { method: "POST" });
+    await api(`/api/characters/reset?scripts=${choice.scripts}`, { method: "POST" });
     document.getElementById("cook-summary").innerHTML = "";
     document.getElementById("enrich-summary").innerHTML = "";
     document.getElementById("enrich-btn").disabled = true;
     await loadCharacters();
-    consoleLog("Reset complete -- all character-extraction data deleted for this book.");
+    consoleLog("Reset complete -- all character-extraction data deleted for this book"
+               + (choice.scripts ? ", and its scene-chunking scripts." : "."));
+    if (choice.scripts) {
+      document.getElementById("chunk-summary").innerHTML = "";
+      const cfg = await refreshConfig();
+      if (cfg.book_name) await checkResumable(cfg.book_name);
+    }
   } catch (e) {
     alert(`Reset failed: ${e.message}`);
   } finally {
@@ -3751,6 +3871,45 @@ function narratorFirstOrder() {
     });
 }
 
+// The two audio backends' fields, each in its own block. Both are shown in
+// either mode -- a project can hold both backends' voices -- and the active
+// backend's block is marked. Read-only, like the enrichment fields always were:
+// they come from an LLM pass, and the card's free-text editor is for the
+// profile they are derived from.
+function backendBlock(backend, title, rows) {
+  const active = state.audioBackend === backend;
+  const body = rows
+    ? rows.map(([label, html]) =>
+        `<div class="ab-edit-row"><span class="ab-prop-label">${label}</span><span>${html}</span></div>`).join("")
+    : `<div class="ab-prop-label">Not resolved yet -- run Enrich${backend === "breeze" ? " (or Extend to Breeze)" : ""}.</div>`;
+  return `<div class="ab-backend-block${active ? " active" : ""}">
+    <div class="ab-backend-title">${title}${active ? ' <span class="tag tag-neutral">active</span>' : ""}</div>
+    ${body}</div>`;
+}
+
+function breezeRows(c) {
+  const breeze = c.breeze || {};
+  const invented = breeze.invented;
+  const rows = [
+    ["accent", c.accent ? escapeHtml(c.accent) : '<span class="ab-prop-label">(none in the text)</span>'],
+    ["design", escapeHtml(breeze.design ?? "")],
+  ];
+  if (invented) {
+    // Not from the text: added so this voice is told apart from cast members
+    // who would otherwise sound alike. The design above stays evidence-only;
+    // this one is what the voice is designed from.
+    const added = [invented.accent, invented.texture].filter(Boolean).map(escapeHtml).join("; ");
+    const among = invented.among || [];
+    const amongText = among.slice(0, 5).join(", ") + (among.length > 5 ? ` and ${among.length - 5} more` : "");
+    rows.push(["invented", `${added || "(nothing)"}${among.length
+      ? ` <span class="ab-prop-label">-- to tell apart from ${escapeHtml(amongText)}</span>` : ""}`]);
+    if (invented.same_origin_as) rows.push(["same origin as", escapeHtml(invented.same_origin_as)]);
+    rows.push(["design used", escapeHtml(invented.design ?? "")]);
+  }
+  rows.push(["seed", escapeHtml(breeze.seed ?? "(chosen when the voice is designed)")]);
+  return rows;
+}
+
 // Identified by position in state.characters, not by name -- names aren't
 // unique (a cast can have several literal "Unknown" entries, exactly the
 // kind of junk merge exists to clean up), so a name-keyed Set/PATCH
@@ -3765,6 +3924,8 @@ function buildCharacterCard(index) {
   card.id = `character-card-${index}`;
   const initial = (c.name || "?")[0].toUpperCase();
   const isEnriched = ENRICHED_FIELDS.every(f => c[f] !== undefined);
+  const breeze = c.breeze || {};
+  const hasBreeze = Boolean(breeze.design);
   const hasDisagreement = c.age_disagreement || c.sex_disagreement;
   const isArchetype = c.voice_mode === "archetype";
   card.innerHTML = `
@@ -3775,7 +3936,8 @@ function buildCharacterCard(index) {
         <div>
           <div style="font-weight:700;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             ${c.name}
-            ${isEnriched ? '<span class="tag tag-accent-2">enriched</span>' : ""}
+            ${isEnriched ? '<span class="tag tag-accent-2" title="Qwen3-TTS voice fields resolved">qwen</span>' : ""}
+            ${hasBreeze ? '<span class="tag tag-accent-2" title="Breeze TTS 2 voice design written">breeze</span>' : ""}
             ${hasDisagreement ? '<span class="tag tag-warn">⚠ age/sex</span>' : ""}
             ${isArchetype ? `<span class="tag tag-neutral">→ ${c.archetype}</span>` : ""}
           </div>
@@ -3790,12 +3952,15 @@ function buildCharacterCard(index) {
       <div class="ab-edit-row"><span class="ab-prop-label">sex</span><input class="input" data-field="sex" value="${c.sex ?? ""}"></div>
       <div class="ab-edit-row"><span class="ab-prop-label">voice_description</span><textarea class="input" data-field="voice_description" style="min-height:56px">${c.voice_description ?? ""}</textarea></div>
       <div class="ab-edit-row"><span class="ab-prop-label">character_arc</span><textarea class="input" data-field="character_arc" style="min-height:70px">${c.character_arc ?? ""}</textarea></div>
-      ${isEnriched ? `
-      <div class="ab-edit-row"><span class="ab-prop-label">pitch</span><span>${c.pitch ?? ""}</span></div>
-      <div class="ab-edit-row"><span class="ab-prop-label">characteristics</span><span>${(c.characteristics || []).join(", ")}</span></div>
-      <div class="ab-edit-row"><span class="ab-prop-label">vocal_trait</span><span>${c.vocal_trait ?? "(none)"}</span></div>
-      ` : ""}
-      <div class="ab-edit-row"><span class="ab-prop-label">voice_mode</span><span>${c.voice_mode ?? "individual"}${isArchetype ? ` (${c.archetype})` : ""}</span></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">voice_mode</span><span>${c.voice_mode ?? "individual"}${isArchetype ? ` (${escapeHtml(c.archetype)})` : ""}</span></div>
+      ${backendBlock("qwen", "Qwen3-TTS + seed-vc", isEnriched ? [
+        ["age", `${escapeHtml(c.age_number ?? "")} (${escapeHtml(c.age_bucket ?? "")})`],
+        ["pitch", `${escapeHtml(c.pitch ?? "")}${c.pitch_source ? ` <span class="ab-prop-label">(${escapeHtml(c.pitch_source)})</span>` : ""}`],
+        ["characteristics", escapeHtml((c.characteristics || []).join(", "))],
+        ["vocal_trait", escapeHtml(c.vocal_trait ?? "(none)")],
+        ["seed", escapeHtml(c.voice_seed ?? "(chosen when the voice is designed)")],
+      ] : null)}
+      ${backendBlock("breeze", "Breeze TTS 2", hasBreeze || c.accent ? breezeRows(c) : null)}
       <button class="btn btn-primary" style="margin-top:10px" data-save="${index}">Save changes</button>
     </div>
   `;
@@ -6582,6 +6747,89 @@ function openMergeModal(indices) {
 
 document.getElementById("merge-btn").addEventListener("click", () => {
   openMergeModal(Array.from(state.selected));
+});
+
+// -- Extend to Breeze ----------------------------------------------------------
+// Text data made before Breeze existed lacks its fields: a voice design per
+// character, a direction per script line. Shown in Breeze mode only, and only
+// while something is missing.
+
+function renderVocalEventsStatus(v) {
+  const el = document.getElementById("vocal-events-status");
+  if (!el || !v) return;
+  const total = v.done + v.stale + v.missing;
+  const todo = v.stale + v.missing;
+  el.innerHTML = `${v.done}/${total} chapter(s) done &mdash; ${v.events} event(s), ${v.implied} of them implied` +
+    (v.stale ? `; <b>${v.stale}</b> chapter(s) changed since and will be redone` : "") +
+    (v.missing ? `; ${v.missing} not done yet` : "") + ".";
+  document.getElementById("vocal-events-btn").disabled = !todo;
+}
+
+async function startVocalEvents(force) {
+  const btn = document.getElementById("vocal-events-btn");
+  btn.disabled = true;
+  try {
+    const effort = state.thinkingChunk ? "low" : "none";
+    const { job_id } = await api(`/api/breeze/vocal-events?reasoning_effort=${effort}&force=${force}`, { method: "POST" });
+    attachJob("vocal_events", job_id);
+  } catch (e) {
+    document.getElementById("vocal-events-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+}
+
+document.getElementById("vocal-events-btn").addEventListener("click", () => startVocalEvents(false));
+document.getElementById("vocal-events-redo-btn").addEventListener("click", () => {
+  if (confirm("Recompute vocal events for every chapter? The current events are replaced.")) startVocalEvents(true);
+});
+
+async function loadBreezeReadiness() {
+  const banner = document.getElementById("breeze-extend-banner");
+  if (state.audioBackend !== "breeze") { banner.hidden = true; return; }
+  let r;
+  try {
+    r = await api("/api/breeze/readiness");
+  } catch {
+    banner.hidden = true;                 // no book yet
+    return;
+  }
+  renderVocalEventsStatus(r.vocal_events);
+  const cast = r.cast.missing_design, lines = r.scripts.lines_missing;
+  banner.hidden = !cast && !lines;
+  const parts = [];
+  if (cast) parts.push(`<b>${cast}</b> of ${r.cast.enriched} enriched character(s) have no Breeze voice design.`);
+  if (lines) parts.push(`<b>${lines}</b> of ${r.scripts.lines_total} script line(s), in ${r.scripts.chapters_missing} chapter(s), have no direction.`);
+  document.getElementById("breeze-extend-summary").innerHTML = parts.join("<br>") +
+    `<div style="margin-top:4px">This book was processed before Breeze. Extending writes only the Breeze fields &mdash; ` +
+    `drafted from what Qwen already has, then checked by the LLM &mdash; and changes no text, speaker or Qwen field.</div>`;
+  document.getElementById("breeze-extend-cast-btn").disabled = !cast;
+  document.getElementById("breeze-extend-scripts-btn").disabled = !lines;
+}
+
+document.getElementById("breeze-extend-cast-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("breeze-extend-cast-btn");
+  btn.disabled = true;
+  try {
+    const effort = state.thinkingEnrich ? "low" : "none";
+    const { job_id } = await api(`/api/characters/enrich?reasoning_effort=${effort}&extend_only=true`, { method: "POST" });
+    attachJob("enrich", job_id);          // same job, same progress area as Enrich
+  } catch (e) {
+    document.getElementById("breeze-extend-job-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("breeze-extend-scripts-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("breeze-extend-scripts-btn");
+  btn.disabled = true;
+  try {
+    const effort = state.thinkingChunk ? "low" : "none";
+    const { job_id } = await api(`/api/breeze/extend-scripts?reasoning_effort=${effort}`, { method: "POST" });
+    attachJob("extend_directions", job_id);
+  } catch (e) {
+    document.getElementById("breeze-extend-job-summary").innerHTML = `<div class="ab-summary">Failed: ${e.message}</div>`;
+    btn.disabled = false;
+  }
 });
 
 document.getElementById("enrich-btn").addEventListener("click", async () => {

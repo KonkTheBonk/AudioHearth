@@ -1,0 +1,28 @@
+You are adapting one audiobook character's voice profile for a second text-to-speech engine. The first engine needed fixed fields (age bucket, pitch, a one- or two-word timbre); the second creates a voice from a free-form description, and can render accents and old age that the first could not. Your job is to write that description, and to record the character's accent if the text gives evidence of one.
+
+CHARACTER PROFILE (from the book):
+name: {name}
+aliases: {aliases}
+sex: {sex}
+age: {age}
+voice_description: {voice_description}
+character_arc: {character_arc}
+accent already recorded: {accent}
+
+FIELDS ALREADY RESOLVED FOR THE FIRST ENGINE (keep consistent with these):
+is_human: {is_human}
+age: {age_number} ({age_bucket})
+pitch: {pitch}
+timbre: {characteristics}
+vocal_trait: {vocal_trait}
+
+DRAFT, assembled mechanically from those fields:
+{draft}
+
+RESOLVE:
+
+1. "accent": the regional or national accent or dialect this character speaks with, as a short phrase a voice actor could act on (e.g. "thick Scottish brogue", "faint French accent", "broad Yorkshire"). Keep the recorded accent above if there is one. Otherwise set one ONLY when voice_description or character_arc gives real evidence of how they sound -- written dialect, a stated origin tied to their speech, narrator commentary on their accent. A name, a nationality or an ethnicity alone is not evidence. null when there is none; most characters have none.
+
+2. "breeze_design": rewrite the draft as one or two sentences of natural prose describing only the fixed identity of the voice: apparent age, sex, timbre and texture, register, the accent from field 1 (only if not null), and the vocal_trait if there is one and it is how they always talk (drop one tied to a situation, like "stammers when moved"). Use voice_description to make it specific to this character rather than generic, but stay consistent with the resolved fields: the same age, sex and pitch. Example: "A man in his mid-forties with a warm, slightly weathered baritone and a broad Yorkshire accent, unhurried and plain-spoken." No emotion or scene-specific mood (that is directed line by line elsewhere), no plot, no name, nothing about what they say. A text-to-speech engine builds ONE fixed voice from this description and cannot know what situation a line is in, so describe only what is true every time they speak: timbre, register, texture, pace, articulation, accent. No conditions or frequencies ("when casting magic", "when moved", "occasionally", "at times", "can shift between"), no moods or emotional undertones ("a slight underlying fatigue", "intellectual pride") -- emotion is directed line by line elsewhere -- and no list of things they sometimes do (a chuckle, mumbling to himself). A habit that shows only in certain situations is not part of the voice: leave it out. voice_description and the draft may contain such situational or emotional detail; drop it. For a non-human character, describe how the voice sounds, not how the creature looks. English, at most 60 words.
+
+Respond with ONLY a single JSON object with exactly these fields: "accent" (a string, or null), "breeze_design" (a string).

@@ -30,8 +30,8 @@
       </div>
     </nav>
     <div class="ab-stop-row">
-      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="start-llm-btn" title="Bring the LLM container back up if it's been stopped/taken down (e.g. to fully clear VRAM+RAM between books)">▶ Start LLM</button>
-      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="force-stop-llm-btn" title="Restart the LLM container -- aborts any stuck generation">⏹ Force-stop LLM</button>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="start-llm-btn" title="Bring the LLM containers on both cards back up if they have been stopped (e.g. to fully clear VRAM+RAM between books)">▶ Start LLM</button>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="force-stop-llm-btn" title="Recreate the LLM containers on both cards (llm-4070, llm-r9700) -- aborts any stuck generation">⏹ Force-stop LLM</button>
       <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="start-tts-btn" title="Bring the qwen3-tts + seed-vc containers back up if they've been stopped/taken down">▶ Start TTS</button>
       <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" id="force-stop-tts-btn" title="Restart the qwen3-tts + seed-vc containers -- aborts any stuck generation or conversion">⏹ Force-stop TTS</button>
       <button class="btn ab-btn-danger" style="padding:4px 10px;font-size:12px" id="emergency-stop-btn" title="Terminate the backend process outright">☠ Emergency stop</button>
@@ -268,6 +268,24 @@
       <div class="card-title">Text processing</div>
       <div class="card-body">Extract every character from the book, then cluster aliases and consolidate before scene chunking.</div>
 
+      <!-- Breeze mode only, and only while this book's text data predates
+           Breeze: characters without a Breeze voice design, script lines
+           without a direction. Extending fills just those fields -- no Qwen
+           field, line or speaker changes. Filled by loadBreezeReadiness(). -->
+      <div id="breeze-extend-banner" class="ab-stale-banner" data-backend-only="breeze" hidden style="margin-top:var(--space-4)">
+        <div style="font-weight:700">Extend to Breeze</div>
+        <div id="breeze-extend-summary" style="font-size:13px;margin-top:4px"></div>
+        <div style="margin-top:var(--space-3);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button class="btn btn-primary" id="breeze-extend-cast-btn">Extend cast</button>
+          <button class="btn btn-primary" id="breeze-extend-scripts-btn">Extend scripts</button>
+          <button class="btn btn-secondary" id="breeze-extend-cancel-btn" style="display:none">Cancel</button>
+        </div>
+        <div id="breeze-extend-progress-wrap" style="display:none;margin-top:var(--space-3)">
+          <progress class="ab-progress" id="breeze-extend-progress" value="0" max="100"></progress>
+        </div>
+        <div id="breeze-extend-job-summary"></div>
+      </div>
+
       <!-- Two rows. Configuration first: the LLM Setup (which cards, how many
            workers, how much context) applies to every text stage below, so it
            sits apart from them. Then the actions, each with its own thinking
@@ -415,6 +433,27 @@
 
       </div>
 
+      <!-- Breeze only: lib/vocal_events.py. A layer of its own on top of the
+           Breeze rewrites; Qwen never reads it. -->
+      <div data-backend-only="breeze" style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+        <div class="card-kicker ab-section-title">Vocal events</div>
+        <div class="card-body">Puts the sounds Breeze can perform &mdash; <code>(laugh)</code>, <code>(sigh)</code>, <code>(gasps)</code>, <code>(coughs)</code> &hellip; &mdash; into the
+          speakers' own lines: always where the narration says so (&ldquo;he said, laughing&rdquo;), and sparingly where a performer would make the sound
+          unprompted &mdash; at most one per line, never on the same speaker's next line, about one per 15 dialogue lines. The model only names the
+          event and the words it goes before; nothing else in the line changes, and the narration keeps its words. Breeze only. Run it after chunking
+          and any rewrites: a chapter whose text changes afterwards is redone on the next run.</div>
+        <div id="vocal-events-status" style="font-size:13px;margin-top:var(--space-3);color:var(--color-neutral-700)"></div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-3)">
+          <button class="btn btn-primary" id="vocal-events-btn">Add vocal events</button>
+          <button class="btn btn-secondary" id="vocal-events-redo-btn" title="Recompute every chapter, including ones already done">Redo all chapters</button>
+          <button class="btn btn-secondary" id="vocal-events-cancel-btn" style="display:none">Cancel</button>
+        </div>
+        <div id="vocal-events-progress-wrap" style="display:none;margin-top:var(--space-3)">
+          <progress class="ab-progress" id="vocal-events-progress" value="0" max="100"></progress>
+        </div>
+        <div id="vocal-events-summary"></div>
+      </div>
+
       <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
       <div class="card-kicker ab-section-title">Rewrite passes</div>
       <div class="card-body">Plain-English edits applied to the chunked script before narration &mdash; things obvious to someone who has read the book but invisible to the chunker, which sees one unit at a time.
@@ -422,6 +461,17 @@
         <em>&ldquo;the main character uses the word 'Feck' obsessively &mdash; replace it with 'Darn'&rdquo;</em>.
         The original script is never modified: each run stores only the changed lines under <code>script/patches/</code>, so running twice is the same as running once and discarding restores the original exactly.
         All enabled prompts are applied together in a single pass. <b>Run these before narrating</b> &mdash; they use the LLM, which shares the GPU with the TTS stack, and any chapter rendered first would have to be re-rendered.</div>
+      <!-- Breeze mode: which layer the panel works on. "All narration" edits
+           the text every backend reads; "Breeze only" is a second layer for
+           edits only Breeze can perform -- inline vocal events like
+           "(laughing) Yes!", which Qwen would read out loud. -->
+      <div id="rewrite-scope-row" data-backend-only="breeze" style="margin-top:var(--space-4);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:13px;color:var(--color-neutral-700)">Layer:</span>
+        <button class="btn btn-secondary" data-rewrite-scope="both">All narration</button>
+        <button class="btn btn-secondary" data-rewrite-scope="breeze">Breeze only</button>
+        <button class="btn btn-secondary" id="enhance-vocal-events-btn" style="display:none"
+                title="Adds a ready-made Breeze-only prompt that turns narration like 'he said, laughing' into '(laughing)' on the speaker's own line">+ Add vocal-events prompt</button>
+      </div>
       <div id="enhance-list" style="display:flex;flex-direction:column;gap:var(--space-2);margin-top:var(--space-4)"></div>
       <div style="display:flex;align-items:center;gap:var(--space-3);margin-top:var(--space-4)">
         <button class="ab-toggle" id="enhance-thinking"><span class="ab-toggle-knob"></span></button>

@@ -178,4 +178,7 @@ a:hover{color:var(--color-accent-900)}
 /* -- editable field row -- */
 .ab-edit-row{display:grid;grid-template-columns:140px 1fr;gap:12px;padding:4px 0;align-items:start}
 .ab-edit-row input, .ab-edit-row textarea{width:100%}
+.ab-backend-block{margin-top:var(--space-3);padding:var(--space-2) 0 var(--space-2) var(--space-3);border-left:3px solid var(--color-divider)}
+.ab-backend-block.active{border-left-color:var(--color-accent-500)}
+.ab-backend-title{font-weight:700;font-size:13px;margin-bottom:4px;display:flex;gap:8px;align-items:center}
 .ab-disabled-panel{opacity:.5;pointer-events:none;filter:grayscale(0.4)}

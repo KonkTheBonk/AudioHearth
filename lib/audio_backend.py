@@ -24,6 +24,7 @@ notes, characters.json, scripts -- are shared by both backends.
 Resolved at CALL time, like projects.active_project(): the switch can change
 while the process runs.
 """
+import os
 from pathlib import Path
 
 import projects
@@ -106,7 +107,18 @@ def mount_root(backend: str, kind: str) -> Path:
     """
     name = link_names(backend)[kind]
     env = LINKS[name][2]
-    return vault.env_path(env, str(TTS_ROOT / name))
+    if (os.environ.get(env) or "").strip():
+        return vault.env_path(env, str(TTS_ROOT / name))
+    link = TTS_ROOT / name
+    # Never hand out the link's path while the link is missing: the first
+    # write would create a REAL directory there, which repoint() then refuses
+    # to replace (it looks like un-migrated data) -- found when a test wrote
+    # 90 clips into ai-tts/breeze-voices before any project load had made the
+    # link. Loading the project creates both pairs.
+    if backend != DEFAULT and not link.is_symlink():
+        raise BackendError(f"The {LABELS[backend]} folders are not mounted for this project yet -- "
+                           f"load the project again (Step 1) to set them up.")
+    return link
 
 
 def book_audio_dir(vault_path, book_name: str, backend: str = None) -> Path:
@@ -116,13 +128,21 @@ def book_audio_dir(vault_path, book_name: str, backend: str = None) -> Path:
     layout (no project loaded, or a test's plain directory) it is the book's
     own folder, as it always was -- and only Qwen exists there.
     """
-    backend = resolve(backend)
     vault_path = Path(vault_path)
-    if projects.is_project(vault_path):
-        return projects.backend_book_dir(vault_path, book_name, backend)
-    if backend != DEFAULT:
-        raise BackendError(f"{LABELS[backend]} needs a project -- this book is still on the old vault layout.")
-    return vault_path / book_name
+    if not projects.is_project(vault_path):
+        # Only Qwen exists on the old layout, so an unspecified backend means
+        # Qwen here whatever the loaded project is switched to.
+        if backend is not None and validate(backend) != DEFAULT:
+            raise BackendError(f"{LABELS[backend]} needs a project -- this book is still on the old vault layout.")
+        return vault_path / book_name
+    backend = resolve(backend)
+    # A project whose audio has not been moved into qwen/ yet (it moves on the
+    # next load, with the containers stopped) keeps working where it is:
+    # reading the empty qwen/ tree instead would report the book unrendered
+    # and re-render it.
+    if backend == DEFAULT and projects.book_audio_is_legacy(vault_path, book_name):
+        return vault_path / book_name
+    return projects.backend_book_dir(vault_path, book_name, backend)
 
 
 def book_audio_dirs(vault_path, book_name: str) -> list:
@@ -132,7 +152,7 @@ def book_audio_dirs(vault_path, book_name: str) -> list:
     vault_path = Path(vault_path)
     if not projects.is_project(vault_path):
         return [(DEFAULT, vault_path / book_name)]
-    return [(b, projects.backend_book_dir(vault_path, book_name, b)) for b in BACKENDS]
+    return [(b, book_audio_dir(vault_path, book_name, b)) for b in BACKENDS]
 
 
 def require_job(kind: str) -> None:

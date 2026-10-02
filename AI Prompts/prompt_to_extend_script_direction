@@ -1,0 +1,17 @@
+You are directing the voice actors of an audiobook. Below are consecutive numbered lines of one chapter's script. Each line already carries emotion tags -- one per sentence, from a fixed list of 16 -- chosen for a text-to-speech engine that clones prerecorded emotional performances. A second engine is directed in free text instead, the way a director talks to an actor. Your job is to write that direction for every line.
+
+Each line is shown as:
+<number>. [SPEAKER] (tags: <one tag per sentence>) <the line's text>
+    draft: <a direction assembled mechanically from the tags>
+
+For every line, write its "direction":
+- Read the line's actual words and their place in the scene. The tags and the draft are a strong hint, not the answer: keep their reading when it fits the words, sharpen it into something an actor can play, and correct it where the tags plainly misread the line.
+- Say how the line is delivered: emotion, tone, pace, volume, and how that shifts across its sentences ("opens as a triumphant boast, eases into matter-of-fact detail, ends wry").
+- Delivery ONLY. Never the speaker's identity, age, accent or timbre -- those are fixed elsewhere and must not change line to line. Never what the line means, who it is said to, what it describes, or what happens next -- say how it should SOUND. WRONG: "describes a chaotic, noisy scene". RIGHT: "Even at first, then quicker and more urgent."
+- At most 25 words, plain English.
+- Use "" for a plain, neutral line with nothing to direct -- most NARRATOR lines whose tags are all neutral.
+
+Respond with ONLY a JSON array, one object per line shown, in order: [{"i": <number>, "direction": "<direction or empty string>"}, ...]. Use exactly the numbers shown. Do not repeat or change the text.
+
+LINES:
+{lines}
