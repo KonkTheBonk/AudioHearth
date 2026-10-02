@@ -63,6 +63,33 @@ IDLE_UNLOAD_SECONDS = int(os.environ.get("BREEZE_IDLE_UNLOAD_SECONDS", "600"))
 MAX_NEW_TOKENS = int(os.environ.get("BREEZE_MAX_NEW_TOKENS", "3000"))
 MAX_SEQ_LEN = int(os.environ.get("BREEZE_MAX_SEQ_LEN", "4096"))
 REPETITION_PENALTY = float(os.environ.get("BREEZE_REPETITION_PENALTY", "1.0"))
+# Upstream's own default (update_generation_config_for_breeze). Fixed per
+# runtime, not per request: FastStreamingConfig takes it at construction.
+TEMPERATURE = float(os.environ.get("BREEZE_TEMPERATURE", "0.9"))
+
+# Classifier-free guidance for the templates that HAVE a negative prompt --
+# design (tts_instruction) and direction (ref_edit_tata, whose negative is the
+# plain clone). Upstream's README uses 4 for both. A plain clone
+# (ref_clone_tata) and plain TTS have no negative branch, so guidance there is
+# not "weak", it is undefined: prepare_inputs raises on any cfg != 1.0. That
+# was the first-generation failure of 2026-09-10 (a request default of 2.0
+# reaching a plain clone).
+DEFAULT_CFG = float(os.environ.get("BREEZE_DEFAULT_CFG", "4.0"))
+FRAMES_PER_SECOND = 12   # the vendored Qwen3-TTS 12 Hz codec
+
+# Largest batch handed to the non-streaming generate() path. Measured
+# 2026-10-02 (clone + direction, cfg 4, ~4.5 s lines):
+#     4070   batch 1  0.65x realtime   8  3.10x   16  5.23x   32  7.75x  (10.3 GiB peak)
+#     R9700  batch 1  0.45x            8  2.66x   32  6.39x   64  7.61x  (13.5 GiB peak)
+# Generation is launch-bound, not compute-bound, so a batch costs little more
+# than its longest member. Two PROCESSES on one card were slower than one
+# (ROCm time-slices them), so batching is the only parallelism that pays.
+MAX_BATCH = int(os.environ.get("BREEZE_MAX_BATCH", "32"))
+# ...but memory grows with batch x LENGTH (the KV cache of every member lives
+# until the longest finishes), so a count alone OOMs on real narration: 32
+# lines of ~250 chars took the 4070 past 15 GiB where 32 short ones peaked at
+# 10.3. A batch closes at whichever limit it reaches first. 0 = no char limit.
+BATCH_CHARS = int(os.environ.get("BREEZE_BATCH_CHARS", "0"))
 
 # Granular fast paths. Upstream exposes these individually and they are the VRAM
 # dial: eager is ~7.7GB, --fast-all ~14.4GB. Defaulting to OFF keeps the service
@@ -113,6 +140,7 @@ class Engine:
             max_new_tokens=MAX_NEW_TOKENS,
             max_seq_len=MAX_SEQ_LEN,
             repetition_penalty=REPETITION_PENALTY,
+            temperature=TEMPERATURE,
             **{name: _flag(name) for name in _FAST_FLAGS},
         )
         runtime = FastBreezeStreamingRuntime(model, audio_tokenizer, config, tokenizer=tokenizer)
@@ -176,43 +204,143 @@ class Engine:
         ref_text: str = "",
         instruction: Optional[str] = None,
         seed: int = 42,
-        cfg_scale: float = 2.0,
-    ) -> bytes:
-        """One utterance -> signed 16-bit little-endian mono PCM.
+        cfg_scale: Optional[float] = None,
+        max_seconds: Optional[float] = None,
+    ) -> tuple:
+        """One utterance -> (s16le mono PCM, info).
 
         Mode is decided by what is supplied, mirroring upstream: a reference
-        pair clones, no reference plus an instruction designs a new identity.
-        The caller is responsible for enforcing the all-or-nothing pairing --
-        prepare_inputs raises on a half-supplied reference, but the error is
-        much clearer from the route.
+        pair clones, a reference plus an instruction directs the cloned voice,
+        no reference plus an instruction designs a new identity.
+
+        cfg follows the TEMPLATE, not the request: a template without a negative
+        prompt always runs at 1.0, whatever was asked, and one with a negative
+        prompt takes the request's value or DEFAULT_CFG. `info` reports what was
+        actually used, so a caller can record it next to the clip.
+
+        `max_seconds` stops generation once that much audio exists and marks the
+        result truncated -- the runaway guard. The runtime's own cap
+        (BREEZE_MAX_NEW_TOKENS) is one global number sized for the longest
+        legitimate line, so without this a runaway on a short line would run for
+        minutes before ending as audio nobody can use.
         """
+        request = {"text": text, "speaker": "S0"}
+        if instruction and instruction.strip():
+            request["instruction"] = instruction.strip()
+        if ref_audio_path is not None:
+            request["ref_audio_path"] = str(ref_audio_path)
+            request["ref_text"] = ref_text
+        template_name = select_template_name(request)
+        template = get_template(template_name)
+        if template.build_negative_segments is None:
+            cfg = 1.0
+        else:
+            cfg = DEFAULT_CFG if cfg_scale is None else float(cfg_scale)
+
         with self._lock:
             self._load_locked()
-
-            request = {"text": text, "speaker": "S0"}
-            if instruction:
-                request["instruction"] = instruction
-            if ref_audio_path is not None:
-                request["ref_audio_path"] = str(ref_audio_path)
-                request["ref_text"] = ref_text
-
             set_all_seeds(seed)
             inputs = prepare_inputs(
                 self._tokenizer,
                 self._audio_tokenizer,
                 self._model,
                 [request],
-                get_template(select_template_name(request)),
-                guidance_scale=cfg_scale,
+                template,
+                guidance_scale=cfg,
                 guidance_scale_ref=None,
                 guidance_scale_ins=None,
             )
 
+            limit = None if not max_seconds else int(max_seconds * self._sample_rate) * 2
             out = bytearray()
+            truncated = False
+            started = time.monotonic()
             for chunk in self._runtime.iter_audio_chunks(inputs, seed=seed):
                 out += _pcm16(chunk.audio)
+                if limit is not None and len(out) >= limit:
+                    del out[limit:]
+                    truncated = True
+                    break
             self._last_used = time.monotonic()
-            return bytes(out)
+            return bytes(out), {
+                "template": template_name, "cfg_scale": cfg, "truncated": truncated,
+                "generate_seconds": round(self._last_used - started, 3),
+            }
+
+
+    def synthesize_batch(
+        self,
+        requests: list,
+        *,
+        seed: int = 42,
+        cfg_scale: Optional[float] = None,
+        max_seconds: Optional[float] = None,
+    ) -> list:
+        """Several utterances in ONE non-streaming generate() -> [(pcm, info)].
+
+        `requests` are dicts with text and, optionally, ref_audio_path/ref_text
+        and instruction. They must all select the same template: cfg is one
+        scalar per batch, and a template without a negative prompt cannot share
+        a batch with one that has it. The caller groups; this raises otherwise.
+
+        One seed per batch -- generate() samples the whole batch from one RNG
+        stream, so a line's audio depends on what it was batched with. Same
+        trade qwen3-tts's batches already make.
+
+        `max_seconds` caps the batch: the runtime generates until every member
+        has finished, so a runaway would otherwise hold the whole batch to
+        BREEZE_MAX_NEW_TOKENS. A member that reaches the cap comes back marked
+        truncated.
+        """
+        built = []
+        for r in requests:
+            one = {"text": r["text"], "speaker": "S0"}
+            if r.get("instruction") and r["instruction"].strip():
+                one["instruction"] = r["instruction"].strip()
+            if r.get("ref_audio_path") is not None:
+                one["ref_audio_path"] = str(r["ref_audio_path"])
+                one["ref_text"] = r.get("ref_text", "")
+            built.append(one)
+        names = {select_template_name(r) for r in built}
+        if len(names) != 1:
+            raise ValueError(f"a batch must share one template, got {sorted(names)}")
+        template_name = names.pop()
+        template = get_template(template_name)
+        cfg = 1.0 if template.build_negative_segments is None else (
+            DEFAULT_CFG if cfg_scale is None else float(cfg_scale))
+        max_new = MAX_NEW_TOKENS if not max_seconds else max(1, int(max_seconds * FRAMES_PER_SECOND))
+
+        with self._lock:
+            self._load_locked()
+            set_all_seeds(seed)
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats()
+            inputs = prepare_inputs(
+                self._tokenizer, self._audio_tokenizer, self._model, built, template,
+                guidance_scale=cfg, guidance_scale_ref=None, guidance_scale_ins=None,
+            )
+            started = time.monotonic()
+            with torch.inference_mode():
+                audio = self._model.generate(
+                    **inputs, output_audio=True, audio_tokenizer=self._audio_tokenizer,
+                    max_new_tokens=max_new,
+                )
+            self._last_used = time.monotonic()
+            elapsed = round(self._last_used - started, 3)
+            peak_mib = (round(torch.cuda.max_memory_allocated() / 2**20)
+                        if torch.cuda.is_available() else None)
+            cap_samples = max_new * self._sample_rate // FRAMES_PER_SECOND
+            out = []
+            for a in audio:
+                pcm = _pcm16(a)
+                out.append((pcm, {
+                    "template": template_name, "cfg_scale": cfg, "batch": len(built),
+                    # Within a frame of the cap = it was still talking when stopped.
+                    "truncated": bool(max_seconds) and len(pcm) // 2 >= cap_samples - self._sample_rate // FRAMES_PER_SECOND,
+                    "generate_seconds": elapsed, "peak_mib": peak_mib,
+                    "batch_chars": sum(len(r["text"]) for r in built),
+                }))
+            return out
 
 
 def _pcm16(audio) -> bytes:

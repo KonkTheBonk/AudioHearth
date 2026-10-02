@@ -22,3 +22,5 @@ llm/active-*.ini
 
 __pycache__/
 *.pyc
+/breeze-voices
+/breeze-output

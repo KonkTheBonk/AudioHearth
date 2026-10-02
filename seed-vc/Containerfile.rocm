@@ -3,7 +3,7 @@
 # pins 2.4.0 (the CUDA image matches it); ROCm 10 wheels start at 2.13. If seed-vc
 # misbehaves here, that version gap is the first suspect, not the GPU.
 # Build: podman build -f Containerfile.rocm -t localhost/seed-vc-rocm:latest seed-vc/
-# ---- SHARED PREFIX: keep byte-identical in qwen3-tts/ and seed-vc/ ----------
+# ---- SHARED PREFIX: keep byte-identical in qwen3-tts/, seed-vc/, breeze-tts/ -
 # Identical leading layers let podman store the ~GB ROCm torch layer ONCE for
 # both images. Recipe = ai-stack's comfyui-image (the stack validated on this
 # R9700): plain Python + AMD's ROCm 10.0 torch wheels, which bundle the ROCm

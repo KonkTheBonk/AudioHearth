@@ -294,34 +294,35 @@ services:
       - MIOPEN_FIND_MODE=FAST        # see qwen3-tts-amd
     restart: "no"
 
-  # EVALUATION ONLY -- not wired into the pipeline. Breeze TTS 2 is being
-  # assessed as a possible replacement for qwen3-tts (voice design + cloning)
-  # AND seed-vc (emotion conversion), since it does all three in one model:
-  # voice design from a description, cloning from ref audio + transcript, and
-  # "voice direction" that steers delivery while holding identity.
+  # Breeze TTS 2: voice design, cloning AND direction (a free-text delivery
+  # instruction while cloning) in one model -- the second audio backend, which
+  # replaces qwen3-tts + seed-vc for a project switched to it. NOT wired into
+  # the pipeline yet (ai-audiobook plan, Phase 0 = validation).
   #
-  #   COMPOSE_PROFILES=breeze podman-compose up -d --build breeze-tts
-  #   COMPOSE_PROFILES=breeze podman-compose down
+  #   COMPOSE_PROFILES=breeze podman-compose build breeze-tts
+  #   COMPOSE_PROFILES=breeze podman-compose up -d breeze-tts
   #
-  # Profiled for the same reason seed-vc is, and more strictly: this model has
-  # NO unload endpoint. qwen3-tts has /v1/unload and an idle timer; Breeze's
-  # API exposes neither, so once loaded it holds VRAM until the process exits.
-  # On a 16GB card that means the profile is the ONLY lifecycle control there
-  # is -- 7.7GB eager against qwen3-tts's ~11GB peak does not fit, so these two
-  # must never be up together. (On the incoming 32GB card this relaxes.)
+  # The profile is needed on build and down too, or compose cannot see the
+  # service. Remove (podman rm) rather than stop when you mean one container:
+  # all services share pod_ai-tts, and starting the pod starts every member.
+  #
+  # Lifecycle matches qwen3-tts: lazy load on first request, /v1/unload, idle
+  # unload as a backstop, and exit 75 after an out-of-memory 507 so the
+  # restart policy brings back a clean process. ~7.7 GB eager: the
+  # one-model-per-card rule is per card -- it does not fit beside qwen3-tts on
+  # the 4070, it does on the R9700.
+  #
+  # LICENCE: the weights are BreezeBlue Research and Non-Commercial, and that
+  # covers OUTPUTS -- every clip this service makes is non-commercial.
   breeze-tts:
     build:
       context: ./breeze-tts
       dockerfile: Containerfile
-      # No arch args. Dropping flash-attn (the serving path pins eager
-      # attention) removed both FLASH_ATTN_CUDA_ARCHS and TORCH_CUDA_ARCH_LIST,
-      # and with them the whole class of build failure they existed to fix.
-      # BASE_IMAGE is the only knob left -- override it with a ROCm PyTorch base
-      # to target the R9700.
+      # BASE_IMAGE is the only arch knob; the R9700 has its own Containerfile.rocm.
     image: localhost/breeze-tts:latest
     profiles: ["breeze"]
     ports:
-      # Same localhost-only posture as the other two: no auth on this API.
+      # Same localhost-only posture as the others: no auth on this API.
       - "127.0.0.1:7860:7860"
     devices:
       - nvidia.com/gpu=all
@@ -331,31 +332,73 @@ services:
     cap_drop:
       - ALL
     volumes:
-      # Weights read-only, same posture as seed-vc. The server takes the model
-      # directory as a positional argument and loads from that path -- it has
-      # no reason to write there.
+      # Weights read-only: the server loads from this path and never writes.
       - ./models/breeze-tts:/models/breeze-tts:ro,Z
-      # Read-only: unlike qwen3-tts there is no voice registry to write into.
-      # References are passed per request as multipart, so the container only
-      # ever needs to READ clips -- and only for CLI/manual testing at that.
-      - ./voices:/voices:ro,Z
-      - ./output:/output:Z
+      # CAMPPlus speaker-verification weights for /v1/similarity (cast
+      # similarity, direction drift) -- the one part of seed-vc a Breeze
+      # project still needs, so it lives here now.
+      - ./models/campplus:/models/campplus:ro,Z
+      # The Breeze tree of the loaded project, NOT ./voices and ./output (those
+      # are Qwen's): breeze-voices -> <project>/breeze/voices, breeze-output ->
+      # <project>/breeze/audio, repointed by ai-audiobook's lib/tts_mounts.py.
+      # Read-only voices: references resolve server-side by registry name, with
+      # the transcript from each clip's .reference.txt sidecar.
+      - ./breeze-voices:/voices:ro,Z
+      - ./breeze-output:/output:Z
     environment:
       - BREEZE_MODEL_DIR=/models/breeze-tts
-      # Same backstop as the other two services, and with the same caveat:
-      # NOT a substitute for /v1/unload, because any request resets the timer
-      # -- health polls included. That is the lesson qwen3-tts's
-      # TTS_IDLE_UNLOAD_SECONDS already taught on this stack.
+      # A backstop, NOT a substitute for /v1/unload: any request resets the
+      # timer, health polls included (the TTS_IDLE_UNLOAD_SECONDS lesson).
       - BREEZE_IDLE_UNLOAD_SECONDS=600
-      # Defence in depth. The model loads from the mounted path, so nothing
-      # should reach the network at runtime; this makes a stray hub call fail
-      # loudly instead of silently fetching. Same rationale as seed-vc's image.
+      # The model loads from the mounted path; make a stray hub call fail loudly.
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
-      # Same allocator fragmentation remedy as qwen3-tts above -- unproven for
-      # this model, but the failure mode it prevents is identical in shape.
+      # Kept on CUDA, where qwen3-tts runs with it; unmeasured for this model.
+      # NOT on the ROCm service (see qwen3-tts-amd).
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
-    # Same reasoning as seed-vc: the profile is the lifecycle control, and a
-    # restart policy would fight it. Doubly so here, where a container coming
-    # back on its own would pin VRAM with no unload endpoint to recover it.
-    restart: "no"
+      # Batching is where Breeze's speed comes from (engine.MAX_BATCH). Measured
+      # 2026-10-02 on real chapter lines: 32 lines / 9,100 chars = 9.3x realtime
+      # at an 11.2 GiB peak; peak grows ~0.58 MiB per char, and 32 lines of
+      # ~375 chars OOMed. The char budget is the limit that matters.
+      - BREEZE_MAX_BATCH=32
+      - BREEZE_BATCH_CHARS=8500
+    restart: on-failure
+
+  breeze-tts-amd:
+    build:
+      context: ./breeze-tts
+      dockerfile: Containerfile.rocm
+    image: localhost/breeze-tts-rocm:latest
+    profiles: ["breeze-amd"]
+    ports:
+      - "127.0.0.1:7861:7860"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    cap_drop:
+      - ALL
+    volumes:
+      - ./models/breeze-tts:/models/breeze-tts:ro
+      - ./models/campplus:/models/campplus:ro
+      - ./breeze-voices:/voices:ro       # see breeze-tts
+      - ./breeze-output:/output
+      # Own MIOpen dirs: two processes on one find DB is how the qwen3-tts-amd
+      # and seed-vc-amd split came about.
+      - ./miopen-amd/breeze-config:/root/.config/miopen
+      - ./miopen-amd/breeze-cache:/root/.cache/miopen
+    environment:
+      - BREEZE_MODEL_DIR=/models/breeze-tts
+      - BREEZE_IDLE_UNLOAD_SECONDS=600
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      # NO expandable_segments: on ROCm it crashed qwen3-tts on its second
+      # request (HSA_STATUS_ERROR_MEMORY_FAULT, 2026-10-01).
+      - MIOPEN_FIND_MODE=FAST        # see qwen3-tts-amd
+      # Real chapter lines: 48 / 10,900 chars = 7.6x realtime at 13.1 GiB; 64 was
+      # slower again (7.1x), so more is not better on this card.
+      - BREEZE_MAX_BATCH=48
+      - BREEZE_BATCH_CHARS=11000
+    restart: on-failure
