@@ -31,6 +31,13 @@ to the legacy machine-wide `.seed_registry.json` so nothing changes behaviour
 before the migration runs. `migrate_to_project_layout` splits that file: bad
 entries to the local bad-seed file, used entries into the project manifest.
 
+PER BACKEND (2026-10-02). A Breeze voice is a different model's render of its
+seed, so a seed bad against Qwen says nothing about Breeze and a seed claimed
+by a Qwen voice does not block the same number for a Breeze one. Every function
+takes `backend` (default: that of the project asked about, else the loaded one): Breeze keeps its bad seeds in
+web/bad_seeds.breeze.local.json (nothing shipped yet) and its claims under the
+manifest's `breeze_used_seeds`.
+
 Writes hold `fileio.path_lock` across their read-modify-write. jobs.BookBusyError
 does not cover either file: it is keyed on book name, and two projects
 generating at once is the intended use. Without the lock, two interleaved
@@ -41,6 +48,7 @@ import json
 import random
 from pathlib import Path
 
+import audio_backend
 import fileio
 import projects
 import vault
@@ -49,6 +57,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SHIPPED_BAD_PATH = _REPO_ROOT / "bad_seeds.json"
 LOCAL_BAD_PATH = _REPO_ROOT / "web" / "bad_seeds.local.json"
+BREEZE_LOCAL_BAD_PATH = _REPO_ROOT / "web" / "bad_seeds.breeze.local.json"
 
 # Pre-migration fallback only. Still read (and still written, while no project
 # is loaded) so an install that has not migrated behaves exactly as before.
@@ -82,35 +91,49 @@ def _bad_file(path: Path) -> dict:
     return {str(k): v for k, v in seeds.items()} if isinstance(seeds, dict) else {}
 
 
-def bad_seeds() -> dict:
+def _backend(backend: str = None, project_dir=None) -> str:
+    """`backend`, else that of the project asked about, else the loaded one's."""
+    return audio_backend.validate(backend) if backend is not None else audio_backend.active(project_dir)
+
+
+def _bad_paths(backend: str) -> tuple:
+    """(shipped, local) bad-seed files for one backend; shipped may be None."""
+    if backend == audio_backend.DEFAULT:
+        return SHIPPED_BAD_PATH, LOCAL_BAD_PATH
+    return None, BREEZE_LOCAL_BAD_PATH
+
+
+def bad_seeds(backend: str = None) -> dict:
     """Every seed known to render wrong, shipped and local unioned.
 
     Local wins on a collision: a machine that has re-confirmed a shipped
     entry with a better reason should keep its own wording.
     """
-    merged = _bad_file(SHIPPED_BAD_PATH)
-    merged.update(_bad_file(LOCAL_BAD_PATH))
+    shipped, local = _bad_paths(_backend(backend))
+    merged = _bad_file(shipped) if shipped else {}
+    merged.update(_bad_file(local))
     return merged
 
 
-def is_bad(seed) -> bool:
-    return str(seed) in bad_seeds()
+def is_bad(seed, backend: str = None) -> bool:
+    return str(seed) in bad_seeds(backend)
 
 
-def mark_bad(seed: int, reason: str = "") -> None:
+def mark_bad(seed: int, reason: str = "", backend: str = None) -> None:
     """Record that `seed` produced a confirmed-implausible result.
 
     Always writes the LOCAL file, never the shipped one -- see the header.
     """
-    with fileio.path_lock(LOCAL_BAD_PATH):
-        data = _read_json(LOCAL_BAD_PATH)
+    _, local = _bad_paths(_backend(backend))
+    with fileio.path_lock(local):
+        data = _read_json(local)
         seeds = data.get("seeds")
         if not isinstance(seeds, dict):
             seeds = {}
         seeds[str(seed)] = {"reason": reason}
         payload = {"schema": 1, "seeds": seeds}
-        LOCAL_BAD_PATH.parent.mkdir(parents=True, exist_ok=True)
-        fileio.atomic_write_text(LOCAL_BAD_PATH, json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
+        local.parent.mkdir(parents=True, exist_ok=True)
+        fileio.atomic_write_text(local, json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True))
 
 
 # -- used seeds --------------------------------------------------------------
@@ -119,17 +142,21 @@ def _legacy() -> dict:
     return _read_json(LEGACY_REGISTRY_PATH)
 
 
-def used_seeds(project_dir=None) -> dict:
+def used_seeds(project_dir=None, backend: str = None) -> dict:
     """{seed: [owners]} for the active project, or the legacy registry's
-    `used` entries while no project is loaded."""
+    `used` entries while no project is loaded (Qwen only -- Breeze needs a
+    project)."""
     project_dir = project_dir or projects.active_project()
+    backend = _backend(backend, project_dir)
     if project_dir is not None:
-        return projects.used_seeds(project_dir)
+        return projects.used_seeds(project_dir, backend)
+    if backend != audio_backend.DEFAULT:
+        return {}
     return {seed: entry.get("owners") or []
             for seed, entry in _legacy().items() if entry.get("status") == "used"}
 
 
-def mark_used(seed: int, owner: str, project_dir=None) -> None:
+def mark_used(seed: int, owner: str, project_dir=None, backend: str = None) -> None:
     """Record that `seed` is currently assigned to `owner` (a character or
     archetype name) -- informational, and what makes a fresh automatic
     suggestion skip it for anyone else.
@@ -139,8 +166,11 @@ def mark_used(seed: int, owner: str, project_dir=None) -> None:
     even once something else holds it.
     """
     project_dir = project_dir or projects.active_project()
+    backend = _backend(backend, project_dir)
     if project_dir is not None:
-        projects.mark_seed_used(project_dir, seed, owner)
+        projects.mark_seed_used(project_dir, seed, owner, backend)
+        return
+    if backend != audio_backend.DEFAULT:
         return
     with fileio.path_lock(LEGACY_REGISTRY_PATH):
         registry = _legacy()
@@ -156,24 +186,25 @@ def mark_used(seed: int, owner: str, project_dir=None) -> None:
 
 # -- the combined question ---------------------------------------------------
 
-def status(seed: int, project_dir=None) -> dict | None:
+def status(seed: int, project_dir=None, backend: str = None) -> dict | None:
     """What is known about `seed`, in the old registry's shape, or None.
 
     Bad outranks used: a seed that renders wrong is worth reporting as such
     even while a character still holds it.
     """
     key = str(seed)
-    bad = bad_seeds().get(key)
+    backend = _backend(backend, project_dir)
+    bad = bad_seeds(backend).get(key)
     if bad is not None:
         return {"status": "bad", "reason": bad.get("reason", ""),
-                "owners": used_seeds(project_dir).get(key) or []}
-    owners = used_seeds(project_dir).get(key)
+                "owners": used_seeds(project_dir, backend).get(key) or []}
+    owners = used_seeds(project_dir, backend).get(key)
     if owners is not None:
         return {"status": "used", "owners": owners}
     return None
 
 
-def is_available(seed: int, project_dir=None) -> bool:
+def is_available(seed: int, project_dir=None, backend: str = None) -> bool:
     """Whether `seed` is safe to hand out as a FRESH automatic suggestion --
     not marked bad anywhere, and not already claimed in this project.
 
@@ -183,11 +214,12 @@ def is_available(seed: int, project_dir=None) -> bool:
     stored voice_seed directly, not through this function.
     """
     key = str(seed)
-    return key not in bad_seeds() and key not in used_seeds(project_dir)
+    backend = _backend(backend, project_dir)
+    return key not in bad_seeds(backend) and key not in used_seeds(project_dir, backend)
 
 
 def pick_random_available(min_val: int = RANDOM_SEED_MIN, max_val: int = RANDOM_SEED_MAX,
-                          project_dir=None) -> int:
+                          project_dir=None, backend: str = None) -> int:
     """Draw a fresh random seed not already used or marked bad. Bounded
     attempt count rather than an unbounded loop -- if the range is somehow
     exhausted (astronomically unlikely at this range size), raises rather
@@ -206,7 +238,8 @@ def pick_random_available(min_val: int = RANDOM_SEED_MIN, max_val: int = RANDOM_
     Both lookups are read once, outside the loop: at 50 attempts the previous
     version re-read the registry file up to 50 times per draw.
     """
-    bad, used = bad_seeds(), used_seeds(project_dir)
+    backend = _backend(backend, project_dir)
+    bad, used = bad_seeds(backend), used_seeds(project_dir, backend)
     for _ in range(_MAX_RANDOM_ATTEMPTS):
         candidate = str(random.randint(min_val, max_val))
         if candidate not in bad and candidate not in used:

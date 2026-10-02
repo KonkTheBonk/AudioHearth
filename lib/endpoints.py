@@ -72,12 +72,11 @@ SERVICES = {
         "label": "Breeze TTS 2",
         "default": "http://localhost:7860",
         "env": "AUDIOBOOK_BREEZE_URL",
-        "help": "Breeze TTS 2 (lib/breeze_tts.py). An ALTERNATIVE to the Qwen3-TTS "
-                "backend, not an addition to the pipeline -- it does voice design, "
-                "cloning and delivery direction in one model. Runs behind the "
-                "`breeze` compose profile and is normally down. It holds VRAM with "
-                "no unload endpoint, so it must never be up alongside qwen3-tts on "
-                "a 16GB card.",
+        "help": "Breeze TTS 2 (lib/breeze_tts.py): voice design, cloning and per-line "
+                "direction in one model -- the audio backend of a project switched to "
+                "Breeze. One server per card (breeze-tts :7860 on the 4070, "
+                "breeze-tts-amd :7861 on the R9700); TTS Setup on the Voice step "
+                "decides which are on.",
         "probe": "/health",
     },
 }

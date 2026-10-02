@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pynvml
 
+import breeze_tts
 import llm
 import tts
 
@@ -39,14 +40,25 @@ def ensure_tts_not_loaded() -> None:
     function only cares about the TTS side). If the server isn't even
     reachable, there's obviously nothing of its to conflict with.
     """
-    if not tts.is_available():
-        return
-    loaded = tts.loaded_model()
-    if loaded:
-        raise RuntimeError(
-            f"ai-tts server has {loaded!r} resident -- call tts.unload() "
-            "before starting this LLM stage."
-        )
+    if tts.is_available():
+        loaded = tts.loaded_model()
+        if loaded:
+            raise RuntimeError(
+                f"ai-tts server has {loaded!r} resident -- call tts.unload() "
+                "before starting this LLM stage."
+            )
+    # A Breeze project's servers, same rule. Asked only when up: in a Qwen
+    # project they are stopped.
+    for url in breeze_tts.servers():
+        try:
+            loaded = breeze_tts.loaded_model(url)
+        except breeze_tts.BreezeTTSError:
+            continue
+        if loaded:
+            raise RuntimeError(
+                f"The Breeze TTS server at {url} has its model resident -- call breeze_tts.unload() "
+                "before starting this LLM stage."
+            )
 
 
 def ensure_llm_not_loaded() -> None:

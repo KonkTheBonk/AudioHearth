@@ -207,8 +207,8 @@ const BACKEND_NOTES = {
   qwen: "Qwen3-TTS designs each voice and seed-vc gives it 16 emotion clips; narration picks the clip per line.",
   breeze: "Breeze TTS 2 designs voices (accents included) and directs every line in free text -- no emotion " +
           "packs, so the seed_vc step is hidden. Everything Breeze renders is non-commercial: its weights " +
-          "licence covers the audio. Breeze voice design and narration are still being built -- until then " +
-          "those steps refuse to run in this mode.",
+          "licence covers the audio. Voice design works; Breeze narration is still being built -- until then " +
+          "the Recording booth refuses to run in this mode.",
 };
 
 function renderAudioBackend(backend) {
@@ -232,13 +232,14 @@ document.querySelectorAll("[data-backend-choice]").forEach(btn => {
     const backend = btn.dataset.backendChoice;
     if (backend === state.audioBackend) return;
     const status = document.getElementById("backend-status");
-    status.textContent = "Switching...";
+    status.textContent = "Switching -- stopping one backend's servers and starting the other's...";
     try {
-      await api("/api/audio-backend", {
+      const r = await api("/api/audio-backend", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ backend }),
       });
+      if (r.containers?.error) alert(`Switched, but: ${r.containers.error}\n\nOpen TTS Setup on the Voice step and Apply to retry.`);
       location.reload();                  // every audio panel belongs to the other tree
     } catch (e) {
       status.textContent = e.message;
@@ -1270,13 +1271,19 @@ function vramLegend() {
   </div>`;
 }
 
+// The "TTS" buttons and summaries mean the active backend's servers: Qwen's
+// qwen3-tts pair, or in a Breeze project the breeze-tts pair.
+function audioSetupKind(kind) {
+  return kind === "tts" && state.audioBackend === "breeze" ? "breeze" : kind;
+}
+
 async function refreshAudioSetupSummaries() {
   for (const kind of ["tts", "seed_vc"]) {
     const spans = document.querySelectorAll(`[data-audio-summary="${kind}"]`);
     if (!spans.length) continue;
     let text = "";
     try {
-      const d = await api(`/api/audio/setup/${kind}`);
+      const d = await api(`/api/audio/setup/${audioSetupKind(kind)}`);
       text = d.summary + (d.custom ? "" : " (default setup)");
     } catch (e) { /* leave empty */ }
     for (const span of spans) span.textContent = text;
@@ -1288,7 +1295,7 @@ async function showAudioSetupModal(kind) {
   backdrop.className = "ab-modal-backdrop";
   const modal = document.createElement("div");
   modal.className = "ab-modal";
-  const title = kind === "tts" ? "TTS Setup" : "seed-vc Setup";
+  const title = { tts: "TTS Setup", seed_vc: "seed-vc Setup", breeze: "Breeze TTS Setup" }[kind];
   modal.innerHTML = `<div class="ab-modal-title">${title}</div><div class="ab-modal-sub">Loading...</div>`;
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
@@ -1335,7 +1342,7 @@ async function showAudioSetupModal(kind) {
       </div>
       <div data-audio-text="${c.service}" style="font-size:12px;color:var(--color-neutral-700);margin-top:6px"></div>
       ${c.greedy ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:2px">ROCm also takes spare memory for kernel
-        workspaces while this card ${isTTS ? "renders" : "converts"}, so real use can climb above the estimate, toward what is free.</div>` : ""}
+        workspaces while this card ${kind === "seed_vc" ? "converts" : "renders"}, so real use can climb above the estimate, toward what is free.</div>` : ""}
       ${measuredLine(c)}
       ${c.enabled && !c.running ? `<div style="font-size:12px;color:#fb4934;margin-top:2px">Its container is not running -- Apply starts it.</div>` : ""}
     </div>`;
@@ -1344,7 +1351,9 @@ async function showAudioSetupModal(kind) {
     <div class="ab-modal-title">${title}</div>
     <div class="ab-modal-sub">${isTTS
       ? "Which cards narrate, and how many lines each one renders per batch. Bigger batches render faster and need more VRAM (measured on the R9700: 1.0 lines/s at 12, 2.2 at 48). Voice design always runs on the primary."
-      : "Which cards convert emotion packs. Each character's pack goes to whichever card is free (~50 s on the 4070, ~90 s on the R9700)."}
+      : kind === "breeze"
+        ? "Which cards run Breeze TTS 2. Voice design spreads over every card that is on; either card can be the only one. The same seed gives a different voice on each card, so a voice is always regenerated on the card that made it while that card is on. While this project is on Breeze, the Qwen3-TTS and seed-vc servers stay stopped."
+        : "Which cards convert emotion packs. Each character's pack goes to whichever card is free (~50 s on the 4070, ~90 s on the R9700)."}
       Switching a card off stops its container. Saved with this project.</div>
     ${vramLegend()}
     <div style="display:flex;flex-direction:column;gap:var(--space-3)">${d.cards.map(cardRow).join("")}</div>
@@ -1443,18 +1452,18 @@ async function showAudioSetupModal(kind) {
     }
     if (!confirm(isTTS
       ? `Apply this TTS setup?\n\nCards switched on or off have their containers started or stopped, and each card renders one worst-case batch so its real peak can be measured -- under a minute. Nothing else may be running.`
-      : `Apply this seed-vc setup?\n\nCards switched on or off have their containers started or stopped. Nothing else may be running.`)) return;
+      : `Apply this ${title}?\n\nCards switched on or off have their containers started or stopped. Nothing else may be running.`)) return;
     run(`/api/audio/setup/${kind}`, { cards: st },
         isTTS ? "Applying -- starting/stopping containers and measuring each card..." : "Applying -- starting/stopping containers...");
   });
   modal.querySelector("#audio-reset")?.addEventListener("click", () => {
-    if (!confirm(`Go back to the default ${isTTS ? "TTS" : "seed-vc"} setup (every card on${isTTS ? ", 12 lines per batch" : ""}) for this project?`)) return;
+    if (!confirm(`Go back to the default ${title} (every card on${isTTS ? ", 12 lines per batch" : ""}) for this project?`)) return;
     run(`/api/audio/setup/${kind}/reset`, null, "Restoring the default setup...");
   });
 }
 
 for (const btn of document.querySelectorAll("[data-audio-setup]")) {
-  btn.addEventListener("click", () => showAudioSetupModal(btn.dataset.audioSetup));
+  btn.addEventListener("click", () => showAudioSetupModal(audioSetupKind(btn.dataset.audioSetup)));
 }
 
 async function refreshEndpointsSummary() {
@@ -4218,6 +4227,18 @@ async function showImportPackModal(index, characterName) {
   render();
 }
 
+// The per-voice dial and the description, by backend: Qwen designs from an
+// instruct at a temperature, Breeze from its design text at a cfg (how hard the
+// voice follows the description -- temperature is fixed per Breeze server).
+function voiceDesignFields(status, meta) {
+  const breeze = state.audioBackend === "breeze";
+  return breeze
+    ? { paramLabel: "cfg", paramKey: "cfg_scale", step: "0.1",
+        paramValue: meta.cfg_scale ?? status.cfg_default ?? "", instructLabel: "design" }
+    : { paramLabel: "temperature", paramKey: "temperature", step: "0.01",
+        paramValue: meta.temperature ?? status.temperature_default ?? "", instructLabel: "instruct" };
+}
+
 function renderNeutralVoices() {
   const listEl = document.getElementById("neutral-voice-list");
   const player = document.getElementById("neutral-voice-player");
@@ -4257,6 +4278,8 @@ function renderNeutralVoices() {
     const status = state.neutralVoiceStatuses?.[index]
       || { exists: false, is_enriched: false, metadata: null, instruct_preview: null, reference_text_default: "", temperature_default: 0.72 };
     const meta = status.metadata || {};
+    const fields = voiceDesignFields(status, meta);
+    const breeze = state.audioBackend === "breeze";
 
     const card = document.createElement("div");
     card.className = "ab-char-card";
@@ -4275,7 +4298,9 @@ function renderNeutralVoices() {
     genBtn.textContent = status.exists ? "Regenerate" : "Generate";
     if (!status.is_enriched) {
       genBtn.disabled = true;
-      genBtn.title = "Enrich this character first (Step 2)";
+      genBtn.title = breeze
+        ? "No Breeze voice design yet -- run Enrich, or Extend to Breeze, on Step 2 (or write one in the design field below)"
+        : "Enrich this character first (Step 2)";
     }
     header.appendChild(genBtn);
 
@@ -4303,7 +4328,9 @@ function renderNeutralVoices() {
     importBtn.className = "btn btn-secondary";
     importBtn.style.cssText = "padding:6px 14px;font-size:13px";
     importBtn.textContent = "Import pack";
-    importBtn.title = "Adopt a finished voice pack -- neutral clip and all 16 emotions -- from this project or another one, instead of generating it again";
+    importBtn.title = breeze
+      ? "Adopt a finished Breeze voice -- the anchor clip and its transcript -- from this project or another one, instead of designing it again"
+      : "Adopt a finished voice pack -- neutral clip and all 16 emotions -- from this project or another one, instead of generating it again";
     importBtn.addEventListener("click", (ev) => { ev.stopPropagation(); showImportPackModal(index, c.name); });
     header.appendChild(importBtn);
 
@@ -4318,8 +4345,8 @@ function renderNeutralVoices() {
     body.innerHTML = `
       <div class="ab-edit-row"><span class="ab-prop-label">text</span><textarea class="input" data-field="text" style="min-height:70px"></textarea></div>
       <div class="ab-edit-row"><span class="ab-prop-label">seed</span><input class="input" type="number" data-field="seed"></div>
-      <div class="ab-edit-row"><span class="ab-prop-label">temperature</span><input class="input" type="number" step="0.01" data-field="temperature"></div>
-      <div class="ab-edit-row"><span class="ab-prop-label">instruct</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">${fields.paramLabel}</span><input class="input" type="number" step="${fields.step}" data-field="param"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">${fields.instructLabel}</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
       <div class="ab-seed-warning" style="display:none;color:var(--color-accent-700);font-size:12px"></div>
       <div class="ab-upload-row" style="border-top:1px solid var(--color-divider);padding-top:8px;margin-top:4px">
         <div class="ab-edit-row"><span class="ab-prop-label">upload clip</span>
@@ -4335,10 +4362,17 @@ function renderNeutralVoices() {
     const seedInput = body.querySelector('[data-field="seed"]');
     seedInput.value = meta.seed ?? "";
     seedInput.placeholder = "auto-assigned on generate";
-    body.querySelector('[data-field="temperature"]').value = meta.temperature ?? status.temperature_default;
+    body.querySelector('[data-field="param"]').value = fields.paramValue;
     const instructField = body.querySelector('[data-field="instruct"]');
     instructField.value = meta.instruct ?? status.instruct_preview ?? "";
-    if (!status.is_enriched) instructField.placeholder = "not enriched yet -- enrich this character first, or write one by hand";
+    if (!status.is_enriched) instructField.placeholder = breeze
+      ? "no Breeze design yet -- run Enrich or Extend to Breeze on Step 2, or write one by hand"
+      : "not enriched yet -- enrich this character first, or write one by hand";
+    // Breeze: a hand-written description is enough to design from. (Qwen's
+    // generation also needs the enrichment fields themselves.)
+    if (breeze) instructField.addEventListener("input", () => {
+      if (!status.is_enriched) genBtn.disabled = !instructField.value.trim();
+    });
     card.appendChild(body);
 
     header.addEventListener("click", (ev) => {
@@ -4362,7 +4396,9 @@ function renderNeutralVoices() {
         warnEl.style.display = "none";
         return;
       }
-      const collisions = state.characters.filter((other, j) => j !== index && other.voice_seed === val);
+      // The backend's own seed: a Breeze voice's is breeze.seed, not voice_seed.
+      const seedOf = o => breeze ? o.breeze?.seed : o.voice_seed;
+      const collisions = state.characters.filter((other, j) => j !== index && seedOf(other) === val);
       if (collisions.length) {
         warnEl.textContent = `⚠ Seed ${val} is also used by ${collisions.map(o => o.name).join(", ")}. You can proceed anyway.`;
         warnEl.style.display = "block";
@@ -4380,7 +4416,7 @@ function renderNeutralVoices() {
       try {
         const textVal = body.querySelector('[data-field="text"]').value;
         const seedVal = seedInput.value;
-        const tempVal = body.querySelector('[data-field="temperature"]').value;
+        const paramVal = body.querySelector('[data-field="param"]').value;
         const instructVal = instructField.value;
         const { job_id } = await api("/api/voices/neutral/generate", {
           method: "POST",
@@ -4389,7 +4425,7 @@ function renderNeutralVoices() {
             index,
             text: textVal || undefined,
             seed: seedVal !== "" ? Number(seedVal) : undefined,
-            temperature: tempVal !== "" ? Number(tempVal) : undefined,
+            [fields.paramKey]: paramVal !== "" ? Number(paramVal) : undefined,
             instruct: instructVal || undefined,
           }),
         });
@@ -4732,7 +4768,8 @@ function renderArchetypePool() {
   neutralBtn.disabled = neutralMissing === 0;
   neutralBtn.title = neutralMissing === 0 ? "Every archetype already has a neutral clip" : "";
 
-  const packMissing = archetypes.filter(a => a.emotion_pack.count < a.emotion_pack.total).length;
+  // Breeze voices have no emotion pack (emotion_pack is null).
+  const packMissing = archetypes.filter(a => a.emotion_pack && a.emotion_pack.count < a.emotion_pack.total).length;
   const packBtn = document.getElementById("archetype-pack-generate-all-btn");
   packBtn.disabled = packMissing === 0;
   packBtn.title = packMissing === 0 ? "Every archetype already has a full emotion pack" : "";
@@ -4748,7 +4785,7 @@ function renderArchetypePool() {
       <div style="font-weight:700;flex:1">${a.name}</div>
       <span class="tag tag-neutral">${a.sex} / ${a.age_bucket}</span>
       <span class="tag ${a.neutral.exists ? "tag-accent-2" : "tag-warn"}">neutral: ${a.neutral.exists ? "generated" : "no clip"}</span>
-      <span class="tag ${a.emotion_pack.count === a.emotion_pack.total ? "tag-accent-2" : "tag-warn"}">pack: ${a.emotion_pack.count}/${a.emotion_pack.total}</span>
+      ${a.emotion_pack ? `<span class="tag ${a.emotion_pack.count === a.emotion_pack.total ? "tag-accent-2" : "tag-warn"}">pack: ${a.emotion_pack.count}/${a.emotion_pack.total}</span>` : ""}
     `;
 
     // Always present (not conditional on having pack clips) -- the seed
@@ -4760,13 +4797,14 @@ function renderArchetypePool() {
     // same way a real character already can, instead of only ever
     // resolving seed+the computed default instruct.
     const meta = a.neutral.metadata || {};
+    const fields = voiceDesignFields(a.neutral, meta);
     const body = document.createElement("div");
     body.style.cssText = "display:none;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--color-divider)";
     body.innerHTML = `
       <div class="ab-edit-row"><span class="ab-prop-label">text</span><textarea class="input" data-field="text" style="min-height:70px"></textarea></div>
       <div class="ab-edit-row"><span class="ab-prop-label">seed</span><input class="input" type="number" data-field="seed" style="max-width:160px"></div>
-      <div class="ab-edit-row"><span class="ab-prop-label">temperature</span><input class="input" type="number" step="0.01" data-field="temperature" style="max-width:160px"></div>
-      <div class="ab-edit-row"><span class="ab-prop-label">instruct</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">${fields.paramLabel}</span><input class="input" type="number" step="${fields.step}" data-field="param" style="max-width:160px"></div>
+      <div class="ab-edit-row"><span class="ab-prop-label">${fields.instructLabel}</span><textarea class="input" data-field="instruct" style="min-height:56px"></textarea></div>
       <div style="font-size:12px;color:var(--color-neutral-700)">Leave seed blank on Regenerate to draw a fresh random seed automatically; enter a specific value to pin one instead.</div>
       <div class="ab-emotion-clips" style="display:flex;flex-wrap:wrap;gap:6px"></div>
     `;
@@ -4774,11 +4812,11 @@ function renderArchetypePool() {
     const seedInput = body.querySelector('[data-field="seed"]');
     seedInput.value = a.voice_seed ?? "";
     seedInput.placeholder = "random on regenerate";
-    body.querySelector('[data-field="temperature"]').value = meta.temperature ?? a.neutral.temperature_default ?? "";
+    body.querySelector('[data-field="param"]').value = fields.paramValue;
     const instructField = body.querySelector('[data-field="instruct"]');
     instructField.value = meta.instruct ?? a.neutral.instruct_preview ?? "";
     const clipsContainer = body.querySelector(".ab-emotion-clips");
-    for (const clip of a.emotion_pack.clips || []) {
+    for (const clip of a.emotion_pack?.clips || []) {
       if (!clip.exists) continue;
       const clipBtn = document.createElement("button");
       clipBtn.className = "btn btn-secondary";
@@ -4807,7 +4845,7 @@ function renderArchetypePool() {
       try {
         const seedVal = seedInput.value.trim();
         const textVal = body.querySelector('[data-field="text"]').value;
-        const tempVal = body.querySelector('[data-field="temperature"]').value;
+        const paramVal = body.querySelector('[data-field="param"]').value;
         const instructVal = instructField.value;
         const { job_id } = await api("/api/voices/archetypes/generate", {
           method: "POST",
@@ -4816,7 +4854,7 @@ function renderArchetypePool() {
             name: a.name, stage: "neutral",
             seed: seedVal !== "" ? Number(seedVal) : undefined,
             text: textVal || undefined,
-            temperature: tempVal !== "" ? Number(tempVal) : undefined,
+            [fields.paramKey]: paramVal !== "" ? Number(paramVal) : undefined,
             instruct: instructVal || undefined,
           }),
         });
@@ -4833,7 +4871,8 @@ function renderArchetypePool() {
     const packGenBtn = document.createElement("button");
     packGenBtn.className = "btn btn-primary";
     packGenBtn.style.cssText = "padding:6px 12px;font-size:13px";
-    packGenBtn.textContent = a.emotion_pack.count > 0 ? "Regen pack" : "Gen pack";
+    packGenBtn.hidden = !a.emotion_pack;     // Breeze: no packs
+    packGenBtn.textContent = a.emotion_pack?.count > 0 ? "Regen pack" : "Gen pack";
     packGenBtn.disabled = !a.neutral.exists;
     packGenBtn.title = a.neutral.exists ? "" : "Generate the neutral voice first";
     packGenBtn.addEventListener("click", async (ev) => {

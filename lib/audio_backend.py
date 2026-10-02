@@ -46,16 +46,18 @@ LINKS = {
     "breeze-output": ("breeze", projects.AUDIO_DIR, "AUDIOBOOK_BREEZE_OUTPUT"),
 }
 
-# Jobs that only exist for the Qwen backend so far. Breeze voice design and
-# narration come in later phases of the Breeze work; until then a project
-# switched to Breeze refuses these rather than rendering Qwen audio into the
-# Breeze tree, where it would be mistaken for Breeze output.
+# Jobs a Breeze project refuses, and why. The emotion pool and packs are
+# seed-vc's, which Breeze replaces outright: delivery is directed per line, so
+# there is nothing to convert. Narration comes in phase 4 of the Breeze work;
+# until then a Breeze project refuses it rather than rendering Qwen audio into
+# the Breeze tree, where it would be mistaken for Breeze output. Voice design
+# (Step 3) runs on either backend.
+_NO_PACKS = "Breeze has no emotion packs -- it directs each line's delivery instead, so this step is not needed"
+_LATER = "Breeze narration is still being built"
 QWEN_ONLY_JOBS = {
-    "voice_gen", "voice_gen_batch", "voice_import", "discard_voices",
-    "pool_clip", "pool_clip_batch",
-    "emotion_pack", "emotion_pack_clip", "emotion_pack_batch",
-    "archetype_pool_batch", "archetype_single",
-    "narration", "narration_batch", "reassemble",
+    **{kind: _NO_PACKS for kind in ("pool_clip", "pool_clip_batch",
+                                    "emotion_pack", "emotion_pack_clip", "emotion_pack_batch")},
+    **{kind: _LATER for kind in ("narration", "narration_batch", "reassemble")},
 }
 
 
@@ -160,6 +162,5 @@ def require_job(kind: str) -> None:
     backend = active()
     if backend != DEFAULT and kind in QWEN_ONLY_JOBS:
         raise BackendError(
-            f"This project is switched to {LABELS[backend]}, which cannot do this step yet -- Breeze "
-            f"voice design and narration are still being built. Switch back to {LABELS[DEFAULT]} on "
-            f"the Import step to use it.")
+            f"This project is switched to {LABELS[backend]}. {QWEN_ONLY_JOBS[kind]}. Switch back to "
+            f"{LABELS[DEFAULT]} on the Import step to use it.")

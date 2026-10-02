@@ -23,6 +23,7 @@ generic_pool.py. Never written into any book's characters.json.
 import json
 from pathlib import Path
 
+import audio_backend
 import emotion_conversion
 import fileio
 import seed_registry
@@ -41,28 +42,39 @@ import voice_paths
 # changed. This sidecar lets a manually-chosen or successfully-randomized
 # replacement seed override the hardcoded default, independent of any book.
 _OVERRIDES_PATH = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices") / ".archetype_seed_overrides.json"
+_OVERRIDES_FILE = ".archetype_seed_overrides.json"
 
 
-def _load_overrides() -> dict:
-    if not _OVERRIDES_PATH.is_file():
+def _overrides_path(backend: str = None) -> Path:
+    """Qwen's file where it always was; Breeze's in the Breeze voices tree --
+    a seed rescued for one model means nothing to the other."""
+    if audio_backend.resolve(backend) == audio_backend.DEFAULT:
+        return _OVERRIDES_PATH
+    return voice_paths.root(backend) / _OVERRIDES_FILE
+
+
+def _load_overrides(backend: str = None) -> dict:
+    path = _overrides_path(backend)
+    if not path.is_file():
         return {}
     try:
-        return json.loads(_OVERRIDES_PATH.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
 
 
-def _save_overrides(overrides: dict) -> None:
+def _save_overrides(overrides: dict, backend: str = None) -> None:
     # atomic_write_text, not write_text: this sits in the same directory as
     # seed_registry's file, holds the same class of small JSON state, and is
     # written from the same request-handler threads -- there is no reason for
     # the two to have different durability. A torn write here loses every
     # archetype's chosen seed, not just the one being set.
-    _OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fileio.atomic_write_text(_OVERRIDES_PATH, json.dumps(overrides, indent=2, ensure_ascii=False))
+    path = _overrides_path(backend)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(path, json.dumps(overrides, indent=2, ensure_ascii=False))
 
 
-def set_seed_override(name: str, seed: int) -> None:
+def set_seed_override(name: str, seed: int, backend: str = None) -> None:
     """Persist a manually-chosen or successfully-randomized seed for one
     archetype, so it's used instead of ARCHETYPES's hardcoded default from
     now on. Also records it in the project-wide seed_registry.
@@ -72,20 +84,20 @@ def set_seed_override(name: str, seed: int) -> None:
     # Same read-modify-write hazard as seed_registry.mark_used, and the same
     # reason jobs.BookBusyError doesn't cover it: this file is project-wide,
     # so two books can reach it concurrently by design.
-    with fileio.path_lock(_OVERRIDES_PATH):
-        overrides = _load_overrides()
+    with fileio.path_lock(_overrides_path(backend)):
+        overrides = _load_overrides(backend)
         overrides[name] = seed
-        _save_overrides(overrides)
-    seed_registry.mark_used(seed, owner=name)
+        _save_overrides(overrides, backend)
+    seed_registry.mark_used(seed, owner=name, backend=backend)
 
 
-def randomize_seed(name: str) -> int:
+def randomize_seed(name: str, backend: str = None) -> int:
     """Draw and persist a fresh seed for one archetype, avoiding anything
     the project-wide registry already knows is claimed or confirmed bad --
     the actual escape hatch for a stuck seed like 9109/9110. Returns the
     new seed."""
-    seed = seed_registry.pick_random_available()
-    set_seed_override(name, seed)
+    seed = seed_registry.pick_random_available(backend=backend)
+    set_seed_override(name, seed, backend)
     return seed
 
 # Distinct from real-cast seeds (voice_generation.BASE_SEED = 1000+) and
@@ -186,6 +198,28 @@ ARCHETYPES = {
     },
 }
 
+# What each archetype's Breeze voice is designed from -- written by hand, like
+# the profile fields above, in the shape enrichment gives a real character's
+# `breeze.design`: identity only (age, sex, pitch, timbre, articulation), one
+# fixed sound (validation.situational), and no accent, because these stand in
+# for anyone. The two of a bucket differ in timbre and pace so they stay apart
+# by ear, as the _1/_2 Qwen profiles do.
+BREEZE_DESIGNS = {
+    "generic_young_male_1": "A man in his mid-twenties with a warm, resonant voice of medium pitch. His delivery is relaxed and easygoing, with clear, natural articulation.",
+    "generic_young_male_2": "A man in his late twenties with a crisp, clear voice of medium pitch. He speaks briskly and efficiently, with clipped, precise articulation.",
+    "generic_middleage_male_1": "A man in his early forties with a low, resonant, mellow baritone. His delivery is steady and unhurried, with an even, assured tone.",
+    "generic_middleage_male_2": "A man in his late forties with a deep, gruff voice and a slightly rough texture. He speaks plainly and bluntly, at a firm, even pace.",
+    "generic_kid_1": "A child of about nine with a bright, sweet, high-pitched voice. The speech is lively and clear, with a light, quick pace.",
+    "generic_young_female_1": "A woman in her early twenties with a warm, sweet voice, slightly high in pitch. Her delivery is open and friendly, with soft, clear articulation.",
+    "generic_young_female_2": "A woman in her mid-twenties with a crisp, clear voice, slightly high in pitch. She speaks with confident, precise articulation and an economical pace.",
+    "generic_elderly_male_1": "A man in his late sixties with a low, husky, weathered voice. His delivery is measured and deliberate, with a slight rasp.",
+    "generic_elderly_male_2": "A man in his mid-seventies with a deep, mellow, aged voice. He speaks slowly and deliberately, in a kindly but firm tone.",
+    "generic_middleage_female_1": "A woman around forty with a resonant, composed voice, slightly high in pitch. Her delivery is calm and capable, with clear articulation.",
+    "generic_middleage_female_2": "A woman in her mid-forties with a husky, dry voice, slightly high in pitch. She speaks directly, at a brisk pace, in a matter-of-fact tone.",
+    "generic_elderly_female_1": "A woman in her mid-sixties with a soft, mellow, aged voice of medium pitch. Her delivery is gentle and unhurried, with a patient, even pace.",
+    "generic_elderly_female_2": "A woman in her early seventies with a crisp, powerful, aged voice of medium pitch. She speaks sharply and with authority, with precise articulation.",
+}
+
 # No numeric age ranges exist anywhere in voice_instruct.AGE_BUCKETS -- these
 # two representative ages are defined here purely to make the one decision
 # _teen_nearest_bucket needs (crossover lands at ~17-18, matching where most
@@ -210,11 +244,20 @@ def get_archetype(name: str) -> dict:
     KeyError for an unknown name. `voice_seed` reflects a persisted override
     (set_seed_override/randomize_seed) when one exists, falling back to the
     hardcoded ARCHETYPES default otherwise.
+
+    `breeze` = {design, seed} like a real character's, the seed from the
+    Breeze override file or the same default number (a different model, so
+    the same number is an unrelated voice). Read from the Breeze tree only
+    in a Breeze project -- elsewhere that tree may not be mounted at all.
     """
     profile = {"name": name, **ARCHETYPES[name]}
-    override = _load_overrides().get(name)
+    override = _load_overrides("qwen").get(name)
     if override is not None:
         profile["voice_seed"] = override
+    breeze_seed = ARCHETYPES[name]["voice_seed"]
+    if audio_backend.active() != audio_backend.DEFAULT:
+        breeze_seed = _load_overrides("breeze").get(name, breeze_seed)
+    profile["breeze"] = {"design": BREEZE_DESIGNS[name], "seed": breeze_seed}
     return profile
 
 
@@ -291,6 +334,21 @@ def generate_all_neutral_voices(book_name: str, *, progress_callback=None, cance
             "current": 0, "total": len(todo),
         })
 
+    if voice_generation.is_breeze():
+        # Over every Breeze server that is up. Each archetype's first seed is
+        # its own (distinct by construction), retries draw and persist a fresh
+        # one, as below.
+        def design_one(profile, server, report):
+            voice_generation.generate_with_retries(
+                profile, profiles, book_name=book_name, category=voice_paths.GENERIC_VOICES,
+                first_seed=profile["breeze"]["seed"], next_seed=lambda: randomize_seed(profile["name"]),
+                base_url=server, progress_callback=report)
+
+        result = voice_generation._run_on_breeze_servers(
+            todo, design_one, label=lambda p: p["name"], noun="archetypes",
+            progress_callback=progress_callback, cancel_event=cancel_event)
+        return {"generated": result["done"], "already": already, "failed": result["failed"]}
+
     generated, failed = [], []
     for step, profile in enumerate(todo, start=1):
         if cancel_event is not None and cancel_event.is_set():
@@ -356,7 +414,8 @@ def discard_unused_individual_voices(book_name: str, characters_path: Path, *, p
             "current": 0, "total": len(todo),
         })
 
-    registered_voices = {v["name"] for v in tts.list_voices()} if tts.is_available() else set()
+    registered_voices = ({v["name"] for v in tts.list_voices()}
+                         if not voice_generation.is_breeze() and tts.is_available() else set())
 
     discarded, untouched = [], []
     for step, character in enumerate(todo, start=1):

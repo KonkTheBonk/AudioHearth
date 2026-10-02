@@ -25,6 +25,7 @@ import shutil
 import time
 from pathlib import Path
 
+import audio_backend
 import emotion_conversion
 import fileio
 import seed_registry
@@ -37,7 +38,13 @@ MANIFEST = "pack.json"
 # emotion_references packs hold the shared conversion SOURCES, which have no
 # neutral -- nothing converts onto it (emotion_conversion.POOL_EMOTIONS).
 # Everything else carries the full set including the anchor.
-def expected_clips(category: str) -> list:
+#
+# A Breeze pack is the anchor alone: delivery is directed per line, so there is
+# no emotion set and no conversion sources. `backend` defaults to the loaded
+# project's -- the tree voice_paths.root() reads.
+def expected_clips(category: str, backend: str = None) -> list:
+    if audio_backend.resolve(backend) != audio_backend.DEFAULT:
+        return [] if category == voice_paths.EMOTION_REFERENCES else ["neutral"]
     return (emotion_conversion.POOL_EMOTIONS if category == voice_paths.EMOTION_REFERENCES
             else emotion_conversion.EMOTIONS)
 
@@ -290,6 +297,12 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
     available = [e for e in wanted if (src / f"{e}.wav").is_file()]
     if not available:
         raise FileNotFoundError(f"{src} holds no clips for category {dst_category!r}")
+    # Checked before anything is touched: Breeze clones from the clip AND its
+    # transcript, so a pack without one would replace a working voice with a
+    # broken one.
+    if audio_backend.active() != audio_backend.DEFAULT and not _neutral_transcript(src):
+        raise FileNotFoundError(f"{src} has no transcript for its neutral clip (neutral.reference.txt) -- "
+                                f"Breeze cannot clone a voice without one.")
 
     def report(message, **extra):
         if progress_callback:
@@ -300,7 +313,11 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
     # a half-finished pack cannot leave one emotion from the previous identity
     # behind -- a single stale clip is one line in the wrong voice, which is
     # exactly the kind of error that only shows up in the finished audio.
-    registered_voices = {v["name"] for v in tts.list_voices()} if tts.is_available() else set()
+    # Breeze has no server registry: a clip and its transcript sidecar in the
+    # tree ARE the registration, and the copy below writes both.
+    breeze = audio_backend.active() != audio_backend.DEFAULT
+    registered_voices = ({v["name"] for v in tts.list_voices()} if not breeze and tts.is_available()
+                         else set())
     if dst.is_dir():
         emotion_conversion.discard_emotion_pack(dst_book, dst_category, dst_name,
                                                 registered_voices=registered_voices)
@@ -333,14 +350,15 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
     # server transcodes and writes a sidecar for each. A 13-archetype pool is
     # 208 of them, which is long enough that a caller with no per-clip signal
     # looks like it has hung.
-    for emotion in available:
+    for emotion in ([] if breeze else available):
         text = transcript if emotion == "neutral" else reference_texts.get(emotion, "")
         voice_name = voice_paths.registry_name(dst_book, dst_category, dst_name, emotion)
         tts.register_voice(name=voice_name, audio_path=dst / f"{emotion}.wav", reference_text=text)
         registered.append(voice_name)
         report(f"{dst_name}: registered {emotion} ({len(registered)}/{len(available)})",
                clip=len(registered), clip_total=len(available), pack=dst_name)
-    report(f"{dst_name}: registered {len(registered)} clip(s).")
+    report(f"{dst_name}: registered {len(registered)} clip(s)." if not breeze
+           else f"{dst_name}: copied (Breeze reads the clip and its transcript from disk).")
 
     source_manifest = read_manifest(src, src_book, src_category, src_name)
     seed = source_manifest.get("voice_seed")
@@ -373,6 +391,14 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
 POOL_CATEGORIES = (voice_paths.GENERIC_VOICES, voice_paths.EMOTION_REFERENCES)
 
 
+def pool_categories(backend: str = None) -> tuple:
+    """POOL_CATEGORIES that exist for `backend`: Breeze has no emotion
+    references (nothing is converted), only the archetype voices."""
+    if audio_backend.resolve(backend) != audio_backend.DEFAULT:
+        return (voice_paths.GENERIC_VOICES,)
+    return POOL_CATEGORIES
+
+
 def import_pool(src_root: Path, src_book: str, dst_book: str, *, categories=None,
                 progress_callback=None, cancel_event=None) -> dict:
     """Import another project's shared voice pool.
@@ -384,7 +410,7 @@ def import_pool(src_root: Path, src_book: str, dst_book: str, *, categories=None
     copy under the new book's name, not a reference.
     """
     src_root = Path(src_root)
-    wanted = list(categories or POOL_CATEGORIES)
+    wanted = [c for c in (categories or POOL_CATEGORIES) if c in pool_categories()]
     # Refuse an empty source rather than reporting a successful import of
     # nothing. The first real use of this pointed one directory too high --
     # <project> instead of <project>/voices -- and got back

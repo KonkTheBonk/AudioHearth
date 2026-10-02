@@ -140,6 +140,9 @@ def defaults() -> dict:
         # safely reuse a seed. The machine-wide half of the old registry --
         # seeds that render wrong against the MODEL -- stays in seed_registry.
         "used_seeds": {},
+        # The same for the Breeze backend: a Breeze voice is a different model's
+        # render of its seed, so its claims are kept apart from Qwen's.
+        "breeze_used_seeds": {},
         # The LLM Setup (lib/llm_setup.py): {"ctx_per_worker", "cards":
         # {service: {"enabled", "workers"}}, "measured": {service: {...}}}.
         # Empty = the ai-tts starting presets. Applied when the project loads.
@@ -183,7 +186,7 @@ def _merge(stored: dict, base: dict) -> dict:
     for key, value in (stored or {}).items():
         if key not in base:
             continue
-        if key == "used_seeds":
+        if key in SEED_KEYS.values():
             out[key] = {str(k): v for k, v in (value or {}).items()} if isinstance(value, dict) else {}
         elif key in ("llm", "audio"):
             # Replaced whole, never merged: Reset saves {} and must clear it,
@@ -220,18 +223,24 @@ def load(project_dir) -> dict:
     return merged
 
 
-def save(project_dir, values: dict) -> dict:
+def save(project_dir, values) -> dict:
     """Merge `values` into the manifest and write it back atomically.
 
     Holds the path lock across read-modify-write: `used_seeds` is claimed
     from voice-generation job threads while the UI may be saving pacing from
     a request handler, and an interleaved write loses one seed's claim --
     the exact failure seed_registry's lock exists to prevent.
+
+    `values` may be a function of the current manifest, for a change that
+    depends on what is stored (adding one seed's owner): computed INSIDE the
+    lock, or two concurrent claims each write the dict they read and one is lost.
     """
     project_dir = Path(project_dir)
     path = manifest_path(project_dir) or (project_dir / f"{project_dir.name}{MANIFEST_SUFFIX}")
     with fileio.path_lock(path):
         current = load(project_dir)
+        if callable(values):
+            values = values(current)
         merged = _merge(values, current)
         merged["schema_version"] = SCHEMA_VERSION
         merged["updated"] = _now()
@@ -534,24 +543,38 @@ def stage_settings(project_dir, stage: str = None) -> dict:
 # that module's header for why the other half (seeds that render wrong against
 # the model itself) is machine-wide and shipped instead.
 
-def used_seeds(project_dir) -> dict:
-    return load(project_dir)["used_seeds"]
+SEED_KEYS = {"qwen": "used_seeds", "breeze": "breeze_used_seeds"}
 
 
-def mark_seed_used(project_dir, seed: int, owner: str) -> None:
-    seeds = used_seeds(project_dir)
-    owners = seeds.get(str(seed))
-    if owners is None:
-        owners = []
-    elif isinstance(owners, str):
-        owners = [owners]
-    if owner not in owners:
-        owners.append(owner)
-    save(project_dir, {"used_seeds": {**seeds, str(seed): owners}})
+def _seed_key(backend: str) -> str:
+    if backend not in SEED_KEYS:
+        raise ValueError(f"Unknown audio backend {backend!r}")
+    return SEED_KEYS[backend]
 
 
-def seed_owners(project_dir, seed: int) -> list:
-    owners = used_seeds(project_dir).get(str(seed))
+def used_seeds(project_dir, backend: str = DEFAULT_BACKEND) -> dict:
+    return load(project_dir)[_seed_key(backend)]
+
+
+def mark_seed_used(project_dir, seed: int, owner: str, backend: str = DEFAULT_BACKEND) -> None:
+    key = _seed_key(backend)
+
+    def claim(current):
+        seeds = current[key]
+        owners = seeds.get(str(seed))
+        if owners is None:
+            owners = []
+        elif isinstance(owners, str):
+            owners = [owners]
+        if owner not in owners:
+            owners = owners + [owner]
+        return {key: {**seeds, str(seed): owners}}
+
+    save(project_dir, claim)
+
+
+def seed_owners(project_dir, seed: int, backend: str = DEFAULT_BACKEND) -> list:
+    owners = used_seeds(project_dir, backend).get(str(seed))
     if owners is None:
         return []
     return [owners] if isinstance(owners, str) else list(owners)

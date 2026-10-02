@@ -305,12 +305,15 @@ def verify_bound(project_dir, expected: int = None) -> dict:
     holding the previous project, and the remedy (recreate them) is the same
     operation that just failed.
     """
+    import breeze_tts
     import tts
-    # The Qwen tree: tts.list_voices() asks the Qwen server.
-    voices_root = projects.voices_dir(project_dir, "qwen")
+    # The tree of the backend whose servers are running (audio_setup stops the
+    # other's), asked of that backend's server.
+    backend = audio_backend.active(project_dir)
+    voices_root = projects.voices_dir(project_dir, backend)
     on_disk = expected if expected is not None else sum(1 for _ in voices_root.rglob("*.wav"))
     try:
-        serving = len(tts.list_voices())
+        serving = len(breeze_tts.list_voices() if backend == "breeze" else tts.list_voices())
     except Exception as e:                     # unreachable is a different problem
         return {"bound": None, "on_disk": on_disk, "serving": None, "error": str(e)}
     result = {"bound": serving == on_disk, "on_disk": on_disk, "serving": serving,

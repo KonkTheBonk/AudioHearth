@@ -558,10 +558,11 @@
 
       <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
         <div class="card-kicker">Generic archetype pool</div>
-        <div class="card-body">13 permanent synthetic voices (young/middle-aged/elderly x male/female, plus one shared kid voice) -- each a full narration-ready voice (neutral anchor + 16-emotion pack), generated once and reused across every book. Supporting-cast characters (see Cast tiering in the Characters step) are redirected to one of these instead of getting their own individually-generated voice.</div>
+        <div class="card-body" data-backend-only="qwen">13 permanent synthetic voices (young/middle-aged/elderly x male/female, plus one shared kid voice) -- each a full narration-ready voice (neutral anchor + 16-emotion pack), generated once and reused across every book. Supporting-cast characters (see Cast tiering in the Characters step) are redirected to one of these instead of getting their own individually-generated voice.</div>
+        <div class="card-body" data-backend-only="breeze">13 permanent synthetic voices (young/middle-aged/elderly x male/female, plus one shared kid voice), each designed from a fixed description with no accent. Supporting-cast characters (see Cast tiering in the Characters step) are redirected to one of these instead of getting their own voice; Breeze directs their lines like anyone else's, so there is no emotion pack.</div>
         <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">
           <button class="btn btn-primary" id="archetype-neutral-generate-all-btn" style="padding:8px 16px">Generate all missing neutral voices</button>
-          <button class="btn btn-primary" id="archetype-pack-generate-all-btn" style="padding:8px 16px">Generate all missing emotion packs</button>
+          <button class="btn btn-primary" id="archetype-pack-generate-all-btn" style="padding:8px 16px" data-backend-only="qwen">Generate all missing emotion packs</button>
           <button class="btn btn-secondary" id="archetype-import-pool-btn" style="padding:8px 16px" title="Copy another project's finished archetype voices and shared emotion references into this book, instead of generating them again">Import pool from another project</button>
         </div>
         <div id="archetype-import-progress-wrap" style="display:none;margin-top:var(--space-3)">

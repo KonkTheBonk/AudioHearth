@@ -338,21 +338,23 @@ def test_renumbering_a_volume_renames_every_tree():
 # -- what Breeze mode refuses ------------------------------------------------
 
 def test_breeze_mode_refuses_qwen_only_jobs_and_nothing_else():
-    """Until Breeze voices and narration exist, a Breeze project must not run
-    the Qwen ones -- they would render Qwen audio into the Breeze tree."""
+    """A Breeze project runs its own voice design (Step 3) but refuses the
+    seed-vc steps it replaces, and narration until Breeze narration exists --
+    that would render Qwen audio into the Breeze tree."""
     project = projects.create(_tmp(), "P")
     with _active(project):
         for kind in audio_backend.QWEN_ONLY_JOBS:
             audio_backend.require_job(kind)             # Qwen: everything runs
         audio_backend.set_active(project, "breeze")
-        for kind in ("narration", "voice_gen", "emotion_pack_batch"):
+        for kind in ("narration", "emotion_pack_batch", "pool_clip"):
             try:
                 audio_backend.require_job(kind)
             except audio_backend.BackendError as e:
                 assert "Breeze" in str(e)
             else:
                 raise AssertionError(f"{kind} ran in Breeze mode")
-        for kind in ("extract", "chunk", "enrich", "resolve_speakers", "export"):
+        for kind in ("extract", "chunk", "enrich", "resolve_speakers", "export",
+                     "voice_gen", "voice_gen_batch", "archetype_single", "archetype_pool_batch", "voice_import"):
             audio_backend.require_job(kind)
 
 

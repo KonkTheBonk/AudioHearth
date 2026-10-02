@@ -23,6 +23,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "web"))
+# Hermetic: never the user's loaded project. Its audio backend decides which
+# bad-seed file a bare seed_registry call writes -- with a Breeze project
+# loaded, a test's seed 4242 landed in the real web/bad_seeds.breeze.local.json.
+os.environ["AUDIOBOOK_PROJECT"] = str(Path(tempfile.mkdtemp()) / "no-project")
 
 import projects        # noqa: E402
 import seed_registry   # noqa: E402
@@ -365,6 +369,9 @@ def test_a_book_keeps_its_own_name_inside_a_differently_named_project():
     project = projects.create(root / "projects", "SpaceCrusade")
     saved, saved_web = projects.CONFIG_PATH, web_config.CONFIG_PATH
     projects.CONFIG_PATH = web_config.CONFIG_PATH = root / "config.json"
+    # This one loads its project through config.json, which the module's
+    # AUDIOBOOK_PROJECT pin would override.
+    pinned = os.environ.pop("AUDIOBOOK_PROJECT", None)
     try:
         web_config.save({"projects_root": str(root / "projects"), "current_project": str(project)})
         web_config.set_book("The_High_Crusade")
@@ -376,6 +383,8 @@ def test_a_book_keeps_its_own_name_inside_a_differently_named_project():
         assert projects.book_dir(project, "The_High_Crusade").parent == project
     finally:
         projects.CONFIG_PATH, web_config.CONFIG_PATH = saved, saved_web
+        if pinned is not None:
+            os.environ["AUDIOBOOK_PROJECT"] = pinned
 
 
 def test_without_a_project_the_ingested_name_still_wins():

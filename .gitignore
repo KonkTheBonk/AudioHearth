@@ -43,3 +43,4 @@ temp_feedback/                  # audits and review notes stay local, like local
 # bad_seeds.json at the repo root and is tracked; this one must not be, so a
 # normal generation run never dirties the tree and a pull never conflicts.
 web/bad_seeds.local.json
+web/bad_seeds.breeze.local.json

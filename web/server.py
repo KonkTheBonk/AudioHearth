@@ -769,6 +769,11 @@ def set_audio_backend(req: AudioBackendChoice):
     voice, narration and export steps work in. Refused while anything runs --
     a render that changed trees halfway through would write half a chapter
     into each.
+
+    Then only the new backend's servers run (audio_setup.apply_backend): a
+    Breeze project stops every Qwen and seed-vc server, and the reverse. A
+    container that fails to start or stop does not undo the switch -- it is
+    reported, and Apply in TTS Setup retries it.
     """
     try:
         audio_backend.validate(req.backend)
@@ -780,7 +785,11 @@ def set_audio_backend(req: AudioBackendChoice):
             raise HTTPException(400, "No project loaded -- the audio backend is a project setting.")
         audio_backend.set_active(project, req.backend)
         narration.reset_voice_fingerprints()
-    return _audio_backend_state()
+        try:
+            containers = audio_setup.apply_backend(project)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            containers = {"error": f"The TTS containers could not be switched over: {e}"}
+    return {**_audio_backend_state(), "containers": containers}
 
 
 @app.post("/api/projects/relocate-notes")
@@ -3081,7 +3090,8 @@ class NeutralVoiceGenerateRequest(BaseModel):
     index: int  # position in characters.json -- see neutral_voice_status's docstring for why not name
     text: str | None = None
     seed: int | None = None
-    temperature: float | None = None
+    temperature: float | None = None   # Qwen
+    cfg_scale: float | None = None     # Breeze
     instruct: str | None = None
 
 
@@ -3114,13 +3124,13 @@ def generate_neutral_voice_endpoint(req: NeutralVoiceGenerateRequest):
     character_name = character["name"]  # captured at request time, used as the staleness guard below
 
     def run(progress_callback, cancel_event):
+        params = dict(text=req.text, temperature=req.temperature, cfg_scale=req.cfg_scale,
+                      instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event)
         if req.seed is not None:
             # Explicit human choice -- one attempt, no automatic
             # substitution even if the acoustic gate flags it.
             metadata = voice_generation.generate_neutral_voice(
-                character, all_characters, book_name=name, text=req.text, seed=req.seed, temperature=req.temperature,
-                instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
-            )
+                character, all_characters, book_name=name, seed=req.seed, **params)
         else:
             # No explicit seed -- try the character's current/resolved seed
             # first, then let the acoustic gate retry with fresh random
@@ -3128,22 +3138,9 @@ def generate_neutral_voice_endpoint(req: NeutralVoiceGenerateRequest):
             # so retrying with the SAME seed would just reproduce the same
             # wrong result -- the same bug class found on the generic
             # archetype pool).
-            for attempt in range(1, voice_generation.MAX_ACOUSTIC_RETRIES + 1):
-                attempt_seed = None if attempt == 1 else seed_registry.pick_random_available()
-                metadata = voice_generation.generate_neutral_voice(
-                    character, all_characters, book_name=name, text=req.text, seed=attempt_seed, temperature=req.temperature,
-                    instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
-                )
-                if metadata.get("acoustic_check") != "implausible":
-                    break
-                if attempt < voice_generation.MAX_ACOUSTIC_RETRIES:
-                    progress_callback({"message": f"{character_name}: attempt {attempt}/{voice_generation.MAX_ACOUSTIC_RETRIES} sounded wrong-gender, retrying with a new seed..."})
-            else:
-                progress_callback({"message": f"{character_name}: still implausible after {voice_generation.MAX_ACOUSTIC_RETRIES} attempts -- needs a manual look (try a specific seed)."})
+            metadata = voice_generation.generate_with_retries(character, all_characters, book_name=name, **params)
         if metadata["seed_changed"]:
-            characters_store.patch_character(
-                path, req.index, character_name, {"voice_seed": metadata["seed"]}, progress_callback,
-            )
+            voice_generation.persist_seed(path, req.index, character_name, metadata["seed"], progress_callback)
         return metadata
 
     job_id = _start_job(run, name, kind="voice_gen")
@@ -3188,9 +3185,7 @@ def upload_neutral_voice_endpoint(
         finally:
             scratch_path.unlink(missing_ok=True)
         if metadata["seed_changed"]:
-            characters_store.patch_character(
-                path, index, character_name, {"voice_seed": metadata["seed"]}, progress_callback,
-            )
+            voice_generation.persist_seed(path, index, character_name, metadata["seed"], progress_callback)
         return metadata
 
     job_id = _start_job(run, name, kind="voice_gen")
@@ -3232,7 +3227,8 @@ def check_neutral_voice_similarity(req: SimilarityCheckRequest):
     collisions) -- fast enough (a handful of small embeddings, not a TTS
     call) to run synchronously rather than through the job system, and it's
     read-only so it can't race with anything the per-book job lock guards.
-    502 if seed-vc isn't up (COMPOSE_PROFILES=vc, not always running).
+    502 if seed-vc isn't up (COMPOSE_PROFILES=vc, not always running) -- in a
+    Breeze project the Breeze server does this instead.
     """
     book = config.book_name()
     path = _characters_path(book)
@@ -3244,7 +3240,7 @@ def check_neutral_voice_similarity(req: SimilarityCheckRequest):
         return voice_generation.check_cast_similarity(
             book, characters, threshold=req.threshold, extra_names=archetype_names,
         )
-    except seed_vc.SeedVCError as e:
+    except (seed_vc.SeedVCError, tts.TTSError) as e:   # TTSError: a Breeze project's server
         raise HTTPException(502, str(e))
 
 
@@ -4867,12 +4863,22 @@ def archetype_pool_status():
         {
             "name": name,
             **{k: v for k, v in generic_cast.ARCHETYPES[name].items() if k != "voice_seed"},
-            "voice_seed": generic_cast.get_archetype(name)["voice_seed"],  # reflects a persisted override if one exists, not just the hardcoded default
+            # The active backend's seed, reflecting a persisted override if one
+            # exists, not just the hardcoded default.
+            "voice_seed": voice_generation.seed_of(generic_cast.get_archetype(name)),
             "neutral": voice_generation.neutral_voice_status(book, voice_paths.GENERIC_VOICES, generic_cast.get_archetype(name)),
-            "emotion_pack": emotion_conversion.emotion_pack_status(book, voice_paths.GENERIC_VOICES, name),
+            # Breeze voices have no emotion pack.
+            "emotion_pack": (None if voice_generation.is_breeze() else
+                             emotion_conversion.emotion_pack_status(book, voice_paths.GENERIC_VOICES, name)),
         }
         for name in generic_cast.ARCHETYPES
     ]}
+
+
+def _refuse_breeze_pack(stage: str) -> None:
+    if stage == "emotion_pack" and voice_generation.is_breeze():
+        raise HTTPException(409, "This project is switched to Breeze TTS 2, which has no emotion packs -- "
+                                 "it directs each line's delivery instead.")
 
 
 class ArchetypeBatchGenerateRequest(BaseModel):
@@ -4883,6 +4889,7 @@ class ArchetypeBatchGenerateRequest(BaseModel):
 def generate_all_archetypes(req: ArchetypeBatchGenerateRequest):
     if req.stage not in ("neutral", "emotion_pack"):
         raise HTTPException(400, f"Unknown stage {req.stage!r}.")
+    _refuse_breeze_pack(req.stage)
     name = config.book_name()  # job registered under the current book purely for the shared job/SSE mechanism, same looseness as /api/voices/pool/generate
 
     def run(progress_callback, cancel_event):
@@ -4899,7 +4906,8 @@ class ArchetypeGenerateRequest(BaseModel):
     stage: str  # "neutral" | "emotion_pack"
     seed: int = None  # neutral stage only -- explicit override; omitted on an already-generated archetype means "randomize", see below
     text: str = None  # neutral stage only -- same manual-override fields the main-cast neutral-voice card already has, added here for side-by-side testing (e.g. isolating why some archetypes land wrong-gender regardless of seed)
-    temperature: float | None = None
+    temperature: float | None = None   # Qwen
+    cfg_scale: float | None = None     # Breeze
     instruct: str | None = None
 
 
@@ -4925,6 +4933,7 @@ def generate_one_archetype(req: ArchetypeGenerateRequest):
         raise HTTPException(404, f"Unknown archetype {req.name!r}.")
     if req.stage not in ("neutral", "emotion_pack"):
         raise HTTPException(400, f"Unknown stage {req.stage!r}.")
+    _refuse_breeze_pack(req.stage)
     book = config.book_name()
 
     def run(progress_callback, cancel_event):
@@ -4939,8 +4948,8 @@ def generate_one_archetype(req: ArchetypeGenerateRequest):
             profile = generic_cast.get_archetype(req.name)
             return voice_generation.generate_neutral_voice(
                 profile, generic_cast.all_archetype_profiles(), book_name=book, category=voice_paths.GENERIC_VOICES,
-                seed=req.seed, text=req.text, temperature=req.temperature, instruct=req.instruct,
-                progress_callback=progress_callback, cancel_event=cancel_event,
+                seed=req.seed, text=req.text, temperature=req.temperature, cfg_scale=req.cfg_scale,
+                instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
             )
 
         # No explicit seed -- automatic resolution, so the acoustic gate is
@@ -4950,12 +4959,13 @@ def generate_one_archetype(req: ArchetypeGenerateRequest):
         # (generation is deterministic) with no way to escape it.
         is_regenerate = voice_generation.resolve_neutral_clip_path(book, voice_paths.GENERIC_VOICES, req.name) is not None
         for attempt in range(1, voice_generation.MAX_ACOUSTIC_RETRIES + 1):
-            seed = generic_cast.randomize_seed(req.name) if is_regenerate or attempt > 1 else generic_cast.get_archetype(req.name)["voice_seed"]
+            seed = (generic_cast.randomize_seed(req.name) if is_regenerate or attempt > 1
+                    else voice_generation.seed_of(generic_cast.get_archetype(req.name)))
             profile = generic_cast.get_archetype(req.name)
             metadata = voice_generation.generate_neutral_voice(
                 profile, generic_cast.all_archetype_profiles(), book_name=book, category=voice_paths.GENERIC_VOICES,
-                seed=seed, text=req.text, temperature=req.temperature, instruct=req.instruct,
-                progress_callback=progress_callback, cancel_event=cancel_event,
+                seed=seed, text=req.text, temperature=req.temperature, cfg_scale=req.cfg_scale,
+                instruct=req.instruct, progress_callback=progress_callback, cancel_event=cancel_event,
             )
             if metadata.get("acoustic_check") != "implausible":
                 return metadata

@@ -34,6 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+import breeze_tts
 import errlog
 import llm
 import seed_vc
@@ -140,7 +141,9 @@ def _release_gpu_when_idle() -> None:
     # each card, the display card included. model-router's residents are the
     # user's and are left alone.
     # *_all: narration and emotion packs spread over every enabled server.
-    for unload in (tts.unload_all, seed_vc.unload_all, llm.release_dedicated):
+    # breeze_tts.unload_all: a Breeze project's servers; in a Qwen project
+    # they are stopped and the call costs a refused connection.
+    for unload in (tts.unload_all, seed_vc.unload_all, breeze_tts.unload_all, llm.release_dedicated):
         try:
             unload()
         except Exception:

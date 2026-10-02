@@ -19,6 +19,19 @@ Stored per project (manifest key `audio`: {"tts": {...}, "seed_vc": {...},
 servers: lines per batch is the client's own batching (narration), and on/off
 is endpoints.json plus the container's state.
 
+A project switched to Breeze TTS 2 (lib/audio_backend.py) runs the third kind,
+`breeze`, instead of both of the above -- one server per card, either of which
+may be the only one on:
+
+    breeze-tts      4070   :7860
+    breeze-tts-amd  R9700  :7861
+
+Only the active backend's servers run: `write` (project load) and
+`apply_backend` (the Import step's switch) stop the other backend's, so a Breeze
+project leaves no idle Qwen or seed-vc server holding VRAM, and the reverse.
+Breeze batching is the server's own (BREEZE_MAX_BATCH / BREEZE_BATCH_CHARS in
+ai-tts's compose), so its cards have no lines setting here yet.
+
 Lines per batch drive VRAM and speed. A batch's cost tracks count x LONGEST
 line (batched generation pads to the longest), and narration budgets it at
 CHARS_PER_LINE per line -- 12 lines = the 2,400 padded characters it has always
@@ -27,6 +40,8 @@ used on the 4070 -- so the setting moves both limits together.
 import time
 from pathlib import Path
 
+import audio_backend
+import breeze_tts
 import endpoints
 import narration
 import projects
@@ -63,9 +78,25 @@ CARDS = {
          "url": "http://127.0.0.1:8095", "primary": False,
          "vram": {"fixed": 5261}, "greedy": True},
     ),
+    # ~7.7 GB per engine, eager (Phase 0, 03-validation.md); a narration batch
+    # adds to it (engine.MAX_BATCH's measurements) -- measured in Phase 4.
+    "breeze": (
+        {"service": "breeze-tts", "label": "RTX 4070 Ti SUPER", "vendor": "nvidia",
+         "url": "http://127.0.0.1:7860", "primary": False,
+         "vram": {"fixed": 7700}, "greedy": False},
+        {"service": "breeze-tts-amd", "label": "Radeon AI PRO R9700", "vendor": "amd",
+         "url": "http://127.0.0.1:7861", "primary": False,
+         "vram": {"fixed": 7700}, "greedy": True},
+    ),
 }
 KINDS = tuple(CARDS)
-LABELS = {"tts": "TTS", "seed_vc": "seed-vc"}
+LABELS = {"tts": "TTS", "seed_vc": "seed-vc", "breeze": "Breeze TTS"}
+# The kinds each audio backend runs; the rest are stopped while it is active.
+BACKEND_KINDS = {"qwen": ("tts", "seed_vc"), "breeze": ("breeze",)}
+
+
+def kinds_for(backend: str) -> tuple:
+    return BACKEND_KINDS[audio_backend.validate(backend)]
 
 CHARS_PER_LINE = narration.BATCH_CHAR_BUDGET // narration.BATCH_SIZE   # 200
 DEFAULT_LINES = narration.BATCH_SIZE
@@ -186,19 +217,44 @@ def services_to_run(setups: dict) -> tuple:
 
 
 def write(project_dir) -> tuple:
-    """Point endpoints.json at the project's setup for both kinds, touching no
+    """Point endpoints.json at the project's setup for every kind, touching no
     container. Returns (services to run, services to stop) for the caller --
-    project loading feeds these to the container recreate it does anyway."""
+    project loading feeds these to the container recreate it does anyway.
+
+    Only the project's backend's kinds run; every server of the other
+    backend is in the stop list."""
     setups = {kind: current(project_dir, kind) for kind in KINDS}
     for kind, setup in setups.items():
         _set_endpoints(kind, setup)
-    return services_to_run(setups)
+    active = kinds_for(audio_backend.active(project_dir))
+    run, stop = services_to_run({k: s for k, s in setups.items() if k in active})
+    stop += [c["service"] for k in KINDS if k not in active for c in CARDS[k]]
+    return run, stop
+
+
+def apply_backend(project_dir) -> dict:
+    """Bring the containers in line with the project's backend, after the
+    Import step's switch: the other backend's servers stopped, this one's
+    enabled cards started. Returns {"started": [...], "stopped": [...]}; does
+    not wait for a started server to finish loading."""
+    run, stop = write(project_dir)
+    running = {c["service"] for k in KINDS for c in CARDS[k] if _running(c)}
+    to_stop = [s for s in stop if s in running]
+    to_start = [s for s in run if s not in running]
+    if to_stop:
+        tts_mounts.stop_services(to_stop)
+    if to_start:
+        tts_mounts.start_services(to_start)
+    return {"started": to_start, "stopped": to_stop}
 
 
 def _running(c: dict) -> bool:
     try:
-        return (tts.is_available(c["url"]) if c["service"].startswith("qwen3-tts")
-                else seed_vc.is_available(c["url"]))
+        if c["service"].startswith("qwen3-tts"):
+            return tts.is_available(c["url"])
+        if c["service"].startswith("breeze-tts"):
+            return breeze_tts.is_available(c["url"])
+        return seed_vc.is_available(c["url"])
     except Exception:
         return False
 
@@ -279,6 +335,12 @@ def apply(project_dir, kind: str, setup: dict | None, *, measure: bool = True) -
     Does NOT save -- the caller stores the setup with what was measured."""
     effective = setup or default_setup(kind)
     _set_endpoints(kind, effective)
+    if kind not in kinds_for(audio_backend.active(project_dir)):
+        # The other backend's setup: kept for when the project switches back,
+        # but its servers stay down while this backend is active.
+        return {"kind": kind, "custom": setup is not None, "inactive": True,
+                "cards": [{"service": c["service"], "label": c["label"],
+                           "enabled": effective["cards"][c["service"]]["enabled"]} for c in CARDS[kind]]}
     to_start = [c for c in CARDS[kind] if effective["cards"][c["service"]]["enabled"] and not _running(c)]
     to_stop = [c["service"] for c in CARDS[kind] if not effective["cards"][c["service"]]["enabled"]]
     if to_stop:
@@ -319,6 +381,8 @@ def _model_resident(kind: str, c: dict) -> bool:
     try:
         if kind == "tts":
             return bool(tts.loaded_model(c["url"]))
+        if kind == "breeze":
+            return bool(breeze_tts.loaded_model(c["url"]))
         health = seed_vc.health(c["url"])
         return bool(health.get("loaded_v1") or health.get("loaded_v2") or health.get("loaded"))
     except Exception:

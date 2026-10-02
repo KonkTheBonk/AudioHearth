@@ -15,12 +15,38 @@ Every clip lives under voice_paths.folder(book_name, category, name) --
 one real per-book, per-character folder holding the neutral anchor
 alongside its whole emotion pack (see voice_paths.py) -- not a flat,
 book-agnostic directory like before this session's sixth round.
+
+BREEZE (audio_backend "breeze", 2026-10-02). The same steps against Breeze TTS 2,
+in the project's Breeze tree (voice_paths.root() follows the loaded project's
+backend), with these differences:
+
+  * the description is the character's Breeze design (voice_enrichment.
+    breeze_design_for: the invented one when differentiation gave it one), not
+    the Qwen instruct built from the enrichment fields;
+  * the seed is `breeze.seed` on the character, never `voice_seed` -- the two
+    models render one number as two unrelated voices -- and seed_registry keeps
+    a separate used/bad list for it;
+  * the per-voice dial is cfg (adherence to the description, default 4), not
+    temperature, which Breeze fixes per server process;
+  * the clip is designed under the server's /output (its /voices is read-only)
+    and moved into the voices tree, with `neutral.reference.txt` beside it --
+    that pair is the whole registration, there is no server registry;
+  * one seed gives a different voice on the R9700 than on the 4070, so the
+    clip records which server made it and a regenerate goes back to it;
+  * "Generate all" spreads over every Breeze server that is up, one character
+    per pull (_run_on_breeze_servers).
 """
 import json
+import shutil
 import subprocess
+import threading
 import time
+import uuid
+from collections import deque
 from pathlib import Path
 
+import audio_backend
+import breeze_tts
 import characters_store
 import fileio
 import resource_monitor
@@ -51,6 +77,10 @@ REFERENCE_TEXT = (
     "not. So be it. Whatever comes of it now is out of my hands."
 )
 
+# Breeze design's cfg: how hard the voice follows its description. Upstream's
+# value, and what the Phase 0 listening test was judged at.
+CFG_DEFAULT = breeze_tts.DESIGN_CFG_DEFAULT
+
 # Server default is 0.9 (see ai-tts/server/qwen_tts/inference/qwen3_tts_model.py).
 # 20% lower by default here -- same as the original script -- but always a
 # first-class, visible/editable parameter in the web UI, not a hidden constant.
@@ -65,6 +95,98 @@ BASE_SEED = 1000  # matches assign_character_seeds.py's convention
 # judged "too similar by ear" was among them. Shown to the user as an
 # editable default, not hardcoded -- see check_cast_similarity.
 SIMILARITY_THRESHOLD_DEFAULT = 0.7
+
+
+def is_breeze(backend: str = None) -> bool:
+    return audio_backend.resolve(backend) != audio_backend.DEFAULT
+
+
+def seed_of(character: dict, backend: str = None):
+    """The character's stored seed for `backend`: `voice_seed` for Qwen,
+    `breeze.seed` for Breeze."""
+    if is_breeze(backend):
+        return (character.get("breeze") or {}).get("seed")
+    return character.get("voice_seed")
+
+
+def persist_seed(characters_path: Path, index: int, name: str, seed: int, progress_callback=None,
+                 backend: str = None) -> bool:
+    """Write the seed a generation used back into characters.json, into the
+    backend's own field (patch_character re-reads the file under its lock)."""
+    if is_breeze(backend):
+        return characters_store.patch_character(characters_path, index, name, {}, progress_callback,
+                                                nested={"breeze": {"seed": seed}})
+    return characters_store.patch_character(characters_path, index, name, {"voice_seed": seed}, progress_callback)
+
+
+def _with_seed(character: dict, seed: int, backend: str = None) -> None:
+    """Set the seed on an in-memory character (see generate_all_neutral_voices
+    for why the in-memory copy has to follow what was persisted)."""
+    if is_breeze(backend):
+        character["breeze"] = {**(character.get("breeze") or {}), "seed": seed}
+    else:
+        character["voice_seed"] = seed
+
+
+def design_description(character: dict, backend: str = None) -> str | None:
+    """What the voice is designed from, for the backend: the Qwen instruct
+    built from the enrichment fields, or the Breeze design. None when the
+    character has not got what that needs yet."""
+    if is_breeze(backend):
+        return voice_enrichment.breeze_design_for(character) or None
+    if not all(f in character for f in voice_enrichment.REQUIRED_FIELDS):
+        return None
+    return voice_instruct.build_voice_design_instruct(
+        sex=character["sex"], age_bucket=character["age_bucket"],
+        age_number=character["age_number"], pitch=character["pitch"],
+        characteristics=character["characteristics"], is_human=character["is_human"],
+        vocal_trait=character.get("vocal_trait"),
+    )
+
+
+def _breeze_server(preferred: str = None) -> str:
+    """A Breeze server to design on: `preferred` (the one that made the
+    existing clip, so its seed gives the same voice again) when it is up, else
+    the first that is."""
+    up = breeze_tts.available_servers()
+    if preferred and preferred.rstrip("/") in up:
+        return preferred.rstrip("/")
+    if not up:
+        raise breeze_tts.BreezeTTSError(
+            "No Breeze TTS server is answering -- open TTS Setup on the Voice step and switch a card on "
+            "(its container takes a minute to come up).")
+    return up[0]
+
+
+def _breeze_design_clip(description: str, text: str, seed: int, cfg_scale: float, dest: Path,
+                        base_url: str, progress_callback=None) -> dict:
+    """Design one clip on `base_url` and move it to `dest` in the voices tree.
+
+    The server writes under its /output (its /voices mount is read-only), to a
+    unique scratch name so two designs at once never collide; both trees are in
+    the project folder, so the move is a rename. A server that answers out of
+    memory restarts itself (ai-tts breeze-tts/server/app.py): wait for the new
+    process and try once more, as narration does.
+    """
+    scratch = f"_design/{uuid.uuid4().hex}"
+    for attempt in (1, 2):
+        try:
+            clip = breeze_tts.design(description, text, scratch, seed, cfg_scale, base_url=base_url)
+            break
+        except tts.TTSError as e:
+            if attempt == 2 or not tts.is_restarting(str(e)):
+                raise
+            if progress_callback:
+                progress_callback({"message": "The Breeze server ran out of memory and is restarting -- trying again..."})
+            if not breeze_tts.wait_for_restart(base_url):
+                raise
+    src = audio_backend.mount_root("breeze", "output") / f"{scratch}.wav"
+    if not src.is_file():
+        raise breeze_tts.BreezeTTSError(f"The Breeze server reported {clip.get('path')!r} but {src} does not exist -- "
+                                        f"is it mounting this project's breeze-output?")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dest))
+    return clip
 
 
 def resolve_neutral_clip_path(book_name: str, category: str, character_name: str) -> Path | None:
@@ -87,7 +209,7 @@ def _read_metadata(book_name: str, category: str, name: str) -> dict | None:
 
 
 def resolve_seed(character: dict, all_characters: list, book_name: str = None,
-                 category: str = voice_paths.MAIN_CHARACTERS) -> int:
+                 category: str = voice_paths.MAIN_CHARACTERS, backend: str = None) -> int:
     """The seed to suggest to the user before generation -- the character's
     already-assigned `voice_seed` if it has one, else the next unused value
     starting from BASE_SEED (same convention as assign_character_seeds.py),
@@ -101,7 +223,7 @@ def resolve_seed(character: dict, all_characters: list, book_name: str = None,
     suggestion for this character is always "whatever was last actually
     used."
     """
-    existing = character.get("voice_seed")
+    existing = seed_of(character, backend)
     if existing is not None:
         return existing
     # Then whatever this character's own pack on disk was built with. Without
@@ -113,9 +235,9 @@ def resolve_seed(character: dict, all_characters: list, book_name: str = None,
         recorded = voice_packs.recorded_seed(book_name, category, character.get("name") or "")
         if recorded is not None:
             return recorded
-    used = {c["voice_seed"] for c in all_characters if c.get("voice_seed") is not None}
+    used = {seed_of(c, backend) for c in all_characters if seed_of(c, backend) is not None}
     seed = BASE_SEED
-    while seed in used or not seed_registry.is_available(seed):
+    while seed in used or not seed_registry.is_available(seed, backend=backend):
         seed += 1
     return seed
 
@@ -134,24 +256,20 @@ def neutral_voice_status(book_name: str, category: str, character: dict) -> dict
     """
     name = character["name"]
     exists = resolve_neutral_clip_path(book_name, category, name) is not None
-
-    is_enriched = all(f in character for f in voice_enrichment.REQUIRED_FIELDS)
-    instruct_preview = None
-    if is_enriched:
-        instruct_preview = voice_instruct.build_voice_design_instruct(
-            sex=character["sex"], age_bucket=character["age_bucket"],
-            age_number=character["age_number"], pitch=character["pitch"],
-            characteristics=character["characteristics"], is_human=character["is_human"],
-            vocal_trait=character.get("vocal_trait"),
-        )
+    breeze = is_breeze()
+    instruct_preview = design_description(character)
 
     return {
         "exists": exists,
-        "is_enriched": is_enriched,
+        # Has what the backend designs from: the enrichment fields for Qwen,
+        # a Breeze design (Enrich, or Extend to Breeze) for Breeze.
+        "is_enriched": instruct_preview is not None,
         "metadata": _read_metadata(book_name, category, name),
         "instruct_preview": instruct_preview,
         "reference_text_default": REFERENCE_TEXT,
-        "temperature_default": TEMPERATURE_DEFAULT,
+        "backend": audio_backend.active(),
+        "temperature_default": None if breeze else TEMPERATURE_DEFAULT,
+        "cfg_default": CFG_DEFAULT if breeze else None,
     }
 
 
@@ -199,7 +317,7 @@ def recheck_acoustic_plausibility(book_name: str, category: str, character: dict
 def generate_neutral_voice(
     character: dict, all_characters: list, *, book_name: str, category: str = voice_paths.MAIN_CHARACTERS,
     text: str = None, seed: int = None, temperature: float = None, instruct: str = None,
-    progress_callback=None, cancel_event=None,
+    cfg_scale: float = None, base_url: str = None, progress_callback=None, cancel_event=None,
 ) -> dict:
     """Generate (or regenerate -- design_voice overwrites unconditionally,
     confirmed against the TTS server's own save handler, no delete needed
@@ -234,7 +352,15 @@ def generate_neutral_voice(
     A failed check permanently marks the seed "bad" in the project-wide
     seed_registry, so no future automatic suggestion anywhere draws it
     again.
+
+    Breeze (the loaded project's backend): designs from the Breeze design with
+    `cfg_scale` (temperature does not apply), on `base_url` or the server that
+    made the existing clip -- see the module docstring.
     """
+    if is_breeze():
+        return _generate_breeze_neutral(
+            character, all_characters, book_name=book_name, category=category, text=text, seed=seed,
+            instruct=instruct, cfg_scale=cfg_scale, base_url=base_url, progress_callback=progress_callback)
     name = character["name"]
     registry_name = voice_paths.registry_name(book_name, category, name, "neutral")
     if progress_callback:
@@ -279,18 +405,7 @@ def generate_neutral_voice(
     metadata["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
 
     clip_path = voice_paths.clip_path(book_name, category, name, "neutral")
-    plausible = voice_acoustics.is_plausible_for_sex(clip_path, character.get("sex"))
-    if plausible is None:
-        metadata["acoustic_check"] = "skipped"
-        seed_registry.mark_used(resolved_seed, owner=registry_name)
-    elif plausible:
-        metadata["acoustic_check"] = "passed"
-        seed_registry.mark_used(resolved_seed, owner=registry_name)
-    else:
-        metadata["acoustic_check"] = "implausible"
-        seed_registry.mark_bad(resolved_seed, reason=f"F0 implausible for sex={character.get('sex')!r} (owner: {registry_name})")
-        if progress_callback:
-            progress_callback({"message": f"{name}: ⚠ generated clip's pitch doesn't match sex={character.get('sex')!r} -- seed {resolved_seed} marked bad."})
+    _acoustic_gate(metadata, clip_path, character, resolved_seed, registry_name, progress_callback)
 
     fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
     # Describe the pack next to its clips, so it stays legible after a rename
@@ -303,6 +418,85 @@ def generate_neutral_voice(
         progress_callback({"message": f"{name}: neutral voice generated."})
 
     metadata["seed_changed"] = resolved_seed != character.get("voice_seed")
+    return metadata
+
+
+def _acoustic_gate(metadata: dict, clip_path: Path, character: dict, seed: int, registry_name: str,
+                   progress_callback=None) -> None:
+    """The F0 sex check on a fresh clip, recorded in `metadata` and the seed
+    registry (of the loaded project's backend)."""
+    name = character["name"]
+    plausible = voice_acoustics.is_plausible_for_sex(clip_path, character.get("sex"))
+    if plausible is None:
+        metadata["acoustic_check"] = "skipped"
+        seed_registry.mark_used(seed, owner=registry_name)
+    elif plausible:
+        metadata["acoustic_check"] = "passed"
+        seed_registry.mark_used(seed, owner=registry_name)
+    else:
+        metadata["acoustic_check"] = "implausible"
+        seed_registry.mark_bad(seed, reason=f"F0 implausible for sex={character.get('sex')!r} (owner: {registry_name})")
+        if progress_callback:
+            progress_callback({"message": f"{name}: ⚠ generated clip's pitch doesn't match sex={character.get('sex')!r} -- seed {seed} marked bad."})
+
+
+def _generate_breeze_neutral(character: dict, all_characters: list, *, book_name: str, category: str,
+                             text: str = None, seed: int = None, instruct: str = None, cfg_scale: float = None,
+                             base_url: str = None, progress_callback=None) -> dict:
+    """generate_neutral_voice for a Breeze project. Same contract: metadata
+    written before the call, the acoustic gate after, no retry of its own."""
+    name = character["name"]
+    registry_name = voice_paths.registry_name(book_name, category, name, "neutral")
+    description = (instruct or "").strip() or design_description(character)
+    if not description:
+        raise ValueError(f"{name} has no Breeze voice design yet -- run Enrich, or Extend to Breeze, on Step 2 "
+                         f"(or write a description in the card).")
+    if progress_callback:
+        progress_callback({"message": f"Preparing to design {name}'s Breeze voice..."})
+
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
+
+    previous = _read_metadata(book_name, category, name) or {}
+    server = _breeze_server(base_url or previous.get("server"))
+    resolved_text = text or REFERENCE_TEXT
+    resolved_seed = seed if seed is not None else resolve_seed(character, all_characters, book_name, category)
+    resolved_cfg = cfg_scale if cfg_scale is not None else CFG_DEFAULT
+    breeze = character.get("breeze") or {}
+    metadata = {
+        "backend": "breeze",
+        "text": resolved_text,
+        "instruct": description,
+        "seed": resolved_seed,
+        "cfg_scale": resolved_cfg,
+        # The same seed renders a different voice on the other card.
+        "server": server,
+        "instruct_inputs": {
+            "design": breeze.get("design"), "invented": breeze.get("invented"),
+            "accent": character.get("accent"), "sex": character.get("sex"),
+            "age_bucket": character.get("age_bucket"), "age_number": character.get("age_number"),
+        },
+        "generated_at": None,
+    }
+    meta_path = voice_paths.metadata_path(book_name, category, name, "neutral")
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
+
+    if progress_callback:
+        progress_callback({"message": f"Designing {name}'s voice (seed {resolved_seed}, cfg {resolved_cfg})..."})
+    clip_path = voice_paths.clip_path(book_name, category, name, "neutral")
+    _breeze_design_clip(description, resolved_text, resolved_seed, resolved_cfg, clip_path, server, progress_callback)
+    # The transcript sidecar is what makes the clip a voice the server can
+    # clone: it refuses a reference without one.
+    fileio.atomic_write_text(clip_path.parent / "neutral.reference.txt", resolved_text)
+
+    metadata["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    _acoustic_gate(metadata, clip_path, character, resolved_seed, registry_name, progress_callback)
+    fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
+    voice_packs.write_manifest(book_name, category, name, character, source="generated")
+    if progress_callback:
+        progress_callback({"message": f"{name}: Breeze voice designed."})
+
+    metadata["seed_changed"] = resolved_seed != seed_of(character)
     return metadata
 
 
@@ -353,9 +547,14 @@ def upload_neutral_voice(
     meta_path = voice_paths.metadata_path(book_name, category, name, "neutral")
     fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
 
-    if progress_callback:
-        progress_callback({"message": f"Registering {name}'s uploaded voice..."})
-    tts.register_voice(name=registry_name, audio_path=dest, reference_text=resolved_text)
+    if is_breeze():
+        # The clip and its transcript sidecar, both written above, are the
+        # whole registration for Breeze.
+        metadata["backend"] = "breeze"
+    else:
+        if progress_callback:
+            progress_callback({"message": f"Registering {name}'s uploaded voice..."})
+        tts.register_voice(name=registry_name, audio_path=dest, reference_text=resolved_text)
 
     metadata["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     fileio.atomic_write_text(meta_path, json.dumps(metadata, indent=2, ensure_ascii=False))
@@ -364,7 +563,7 @@ def upload_neutral_voice(
     if progress_callback:
         progress_callback({"message": f"{name}: uploaded voice registered."})
 
-    metadata["seed_changed"] = resolved_seed != character.get("voice_seed")
+    metadata["seed_changed"] = resolved_seed != seed_of(character)
     return metadata
 
 
@@ -394,6 +593,11 @@ def generate_all_neutral_voices(
     character's generation finishes.
 
     Returns {"generated": [names], "already": [names], "failed": [names]}.
+
+    Breeze: the same, spread over every Breeze server that is up
+    (_run_on_breeze_servers). Seeds are assigned to the whole batch BEFORE
+    any worker starts -- resolved one at a time against the cast, so two
+    workers can never be handed the same "next unused" seed.
     """
     characters = json.loads(characters_path.read_text(encoding="utf-8"))
     todo = [
@@ -407,6 +611,27 @@ def generate_all_neutral_voices(
             "message": f"{len(already)} already generated, {len(todo)} to generate...",
             "current": 0, "total": len(todo),
         })
+
+    if is_breeze():
+        # What characters.json holds now -- the in-memory seeds are about to
+        # be pre-assigned, so `seed_changed` can no longer say what to persist.
+        stored = {orig_index: seed_of(character) for orig_index, character in todo}
+        for _, character in todo:
+            _with_seed(character, resolve_seed(character, characters, book_name))
+
+        def design_one(item, server, report):
+            orig_index, character = item
+            metadata = generate_with_retries(
+                character, characters, book_name=book_name, first_seed=seed_of(character),
+                base_url=server, progress_callback=report)
+            if metadata["seed"] != stored[orig_index]:
+                persist_seed(characters_path, orig_index, character["name"], metadata["seed"], report)
+            _with_seed(character, metadata["seed"])
+
+        result = _run_on_breeze_servers(todo, design_one, label=lambda item: item[1]["name"],
+                                        noun="characters", progress_callback=progress_callback,
+                                        cancel_event=cancel_event)
+        return {"generated": result["done"], "already": already, "failed": result["failed"]}
 
     generated = []
     failed = []
@@ -470,6 +695,99 @@ def generate_all_neutral_voices(
     return {"generated": generated, "already": already, "failed": failed}
 
 
+def generate_with_retries(character: dict, all_characters: list, *, book_name: str,
+                          category: str = voice_paths.MAIN_CHARACTERS, first_seed: int = None,
+                          next_seed=None, progress_callback=None, **kwargs) -> dict:
+    """generate_neutral_voice with the acoustic gate's retry: the resolved (or
+    `first_seed`) seed first, then a fresh one from `next_seed()` (default: a
+    random available seed) after each implausible result. The loop every bulk
+    and automatic path runs -- see generate_all_neutral_voices."""
+    name = character["name"]
+    for attempt in range(1, MAX_ACOUSTIC_RETRIES + 1):
+        if attempt == 1:
+            seed = first_seed
+        else:
+            seed = next_seed() if next_seed else seed_registry.pick_random_available()
+        metadata = generate_neutral_voice(character, all_characters, book_name=book_name, category=category,
+                                          seed=seed, progress_callback=progress_callback, **kwargs)
+        if metadata.get("acoustic_check") != "implausible":
+            return metadata
+        if progress_callback and attempt < MAX_ACOUSTIC_RETRIES:
+            progress_callback({"message": f"{name}: attempt {attempt}/{MAX_ACOUSTIC_RETRIES} sounded wrong-gender, retrying with a new seed..."})
+    if progress_callback:
+        progress_callback({"message": f"{name}: still implausible after {MAX_ACOUSTIC_RETRIES} attempts -- needs a manual look (try a specific seed)."})
+    return metadata
+
+
+def _unreachable(error: Exception) -> bool:
+    return isinstance(error, tts.TTSError) and str(error).startswith("Cannot reach")
+
+
+def _run_on_breeze_servers(items: list, work, *, label, noun: str, progress_callback=None,
+                           cancel_event=None) -> dict:
+    """Run `work(item, server_url, report)` over `items` with one thread per
+    Breeze server that is up, each pulling the next item when it finishes one
+    -- so a faster card simply does more of them.
+
+    A server that stops answering hands its item back and its thread stops;
+    the others carry on. Any other failure is that item's alone. Items still
+    queued when every server has gone are reported failed, not silently
+    dropped. Returns {"done": [labels], "failed": [labels]}.
+    """
+    servers = breeze_tts.available_servers()
+    if not servers:
+        raise breeze_tts.BreezeTTSError(
+            "No Breeze TTS server is answering -- open TTS Setup on the Voice step and switch a card on.")
+    queue, lock = deque(items), threading.Lock()
+    done, failed, total = [], [], len(items)
+
+    def report(event):
+        if progress_callback:
+            with lock:
+                n = len(done) + len(failed)
+            progress_callback({"current": n, "total": total, **event})
+
+    def worker(server):
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            with lock:
+                if not queue:
+                    return
+                item = queue.popleft()
+            try:
+                work(item, server, report)
+            except Exception as e:
+                if _unreachable(e):
+                    with lock:
+                        queue.appendleft(item)
+                    report({"message": f"{server} stopped answering -- its share goes to the other card(s). ({e})"})
+                    return
+                with lock:
+                    failed.append(label(item))
+                report({"message": f"{label(item)}: failed ({e!r})"})
+                continue
+            with lock:
+                done.append(label(item))
+            report({"message": f"{label(item)}: done."})
+
+    if progress_callback:
+        progress_callback({"message": f"Designing {total} {noun} on {len(servers)} Breeze server(s): "
+                                      f"{', '.join(servers)}", "current": 0, "total": total})
+    threads = [threading.Thread(target=worker, args=(url,), daemon=True, name=f"breeze-design-{url}")
+               for url in servers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if cancel_event is not None and cancel_event.is_set():
+        if progress_callback:
+            progress_callback({"message": f"Cancelled -- {len(queue)} {noun} not started."})
+    else:
+        failed.extend(label(item) for item in queue)
+    return {"done": done, "failed": failed}
+
+
 def discard_neutral_voice(book_name: str, category: str, character_name: str, *, registered_voices: set = None) -> dict:
     """Delete a character's individually-generated neutral clip -- local
     files (wav, metadata sidecar, reference text) and its TTS registration.
@@ -496,6 +814,9 @@ def discard_neutral_voice(book_name: str, category: str, character_name: str, *,
             path.unlink()
             removed_files.append(path.name)
 
+    if is_breeze():
+        # No server registry: removing the files was the whole job.
+        return {"character": name, "removed_files": removed_files, "unregistered": False}
     if registered_voices is None:
         registered_voices = {v["name"] for v in tts.list_voices()} if tts.is_available() else set()
     unregistered = registry_name in registered_voices
@@ -533,7 +854,8 @@ def check_cast_similarity(book_name: str, characters: list, threshold: float = N
     Only compares characters that actually have a generated clip -- a
     character still at "no clip" contributes nothing to compare yet.
     Raises seed_vc.SeedVCError if the seed-vc container isn't reachable
-    (it's profile-gated, COMPOSE_PROFILES=vc, not always up).
+    (it's profile-gated, COMPOSE_PROFILES=vc, not always up) -- or, in a
+    Breeze project, breeze_tts.BreezeTTSError when no Breeze server is.
     """
     threshold = SIMILARITY_THRESHOLD_DEFAULT if threshold is None else threshold
     main_cast = [
@@ -547,7 +869,13 @@ def check_cast_similarity(book_name: str, characters: list, threshold: float = N
     if len(main_cast) < 1 or len(names) < 2:
         return {"threshold": threshold, "pairs": [], "flagged": [], "checked": [disp for disp, _ in main_cast + extra]}
 
-    raw_pairs = seed_vc.pairwise_similarity([f"{name}.wav" for name in names])
+    clips = [f"{name}.wav" for name in names]
+    if is_breeze():
+        # The Breeze server runs the same CAMPPlus model (scores match
+        # seed-vc's), so a Breeze project needs no seed-vc for this.
+        raw_pairs = breeze_tts.similarity(clips, base_url=_breeze_server())
+    else:
+        raw_pairs = seed_vc.pairwise_similarity(clips)
     pairs = [
         {"a": display_by_registry.get(p["a"][:-4], p["a"][:-4]), "b": display_by_registry.get(p["b"][:-4], p["b"][:-4]), "score": p["score"]}
         for p in raw_pairs

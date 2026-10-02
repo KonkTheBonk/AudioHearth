@@ -14,7 +14,8 @@ from pathlib import Path
 import fileio
 
 
-def patch_character(path: Path, index: int, expected_name: str, fields: dict, progress_callback=None) -> bool:
+def patch_character(path: Path, index: int, expected_name: str, fields: dict, progress_callback=None,
+                    nested: dict = None) -> bool:
     """Re-read `path` fresh, then apply `fields` onto the character at
     `index` -- but only if that character's `name` still matches
     `expected_name`, the staleness guard against a concurrent merge having
@@ -24,6 +25,10 @@ def patch_character(path: Path, index: int, expected_name: str, fields: dict, pr
     persisting rather than guess which character to patch, and surface a
     warning via progress_callback instead of silently corrupting an
     unrelated character's fields.
+
+    `nested` = {key: {sub: value}} merged INTO the dict at `key` rather than
+    replacing it -- `{"breeze": {"seed": 1003}}` keeps the stored design. Read
+    from the fresh file, so an edit made while a slow call ran is kept.
 
     Held under a path-scoped lock so this read-modify-write can't itself
     race a concurrent PATCH/merge doing the same. Returns True if the write
@@ -35,12 +40,15 @@ def patch_character(path: Path, index: int, expected_name: str, fields: dict, pr
         if not (0 <= index < len(fresh)) or fresh[index].get("name") != expected_name:
             if progress_callback:
                 progress_callback({
-                    "message": f"Warning: could not persist {sorted(fields)} for "
+                    "message": f"Warning: could not persist {sorted({**fields, **(nested or {})})} for "
                                f"{expected_name!r} -- the cast changed (merge or edit) "
                                f"while this was running. Re-open Step 2/3 to see current state.",
                 })
             return False
         fresh[index].update(fields)
+        for key, sub in (nested or {}).items():
+            current = fresh[index].get(key)
+            fresh[index][key] = {**(current if isinstance(current, dict) else {}), **sub}
         fileio.atomic_write_text(path, json.dumps(fresh, indent=2, ensure_ascii=False))
         return True
 
