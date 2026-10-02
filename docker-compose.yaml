@@ -1,0 +1,361 @@
+# Audio stack for the ai-audiobook pipeline, plus its own LLM workers. One root.
+#
+#   qwen3-tts  (8090)  always on   -- voice design + cloning  (pipeline stages 5, 6)
+#   seed-vc    (8091)  on demand   -- voice identity transfer (stage 5b)
+#   llm-4070   (8092)  always on   -- Gemma 12B x5 on the RTX 4070 Ti SUPER  } text stages:
+#   llm-r9700  (8093)  always on   -- Gemma 12B x5 on the Radeon AI PRO R9700 } extract, chunk...
+#   breeze-tts (7860)  on demand   -- evaluation only, not yet in the pipeline
+#   qwen3-tts-amd (8094) / seed-vc-amd (8095)  profile "amd", on demand -- the
+#              same two TTS servers on the R9700 via ROCm, each a pool member
+#              beside its 4070 twin (narration batches / emotion-pack characters).
+#
+# The two llm-* routers hold NO model while idle (llama.cpp router mode), so being
+# "always on" costs no VRAM. See the comment above llm-4070.
+#
+# seed-vc sits behind a compose profile deliberately. The card is 16GB, Qwen at
+# batch 12 peaks around 11GB, and the pipeline runs strictly one stage at a
+# time -- so the two must never hold weights simultaneously. A profiled service
+# simply isn't running unless asked for, which enforces that better than an
+# idle timer does:
+#
+#   podman-compose up -d qwen3-tts                                  # normal
+#   COMPOSE_PROFILES=vc podman-compose up -d --build seed-vc        # when converting
+#   COMPOSE_PROFILES=vc podman-compose down                         # teardown
+#
+# The profile is REQUIRED on teardown too, not just on up. Without it compose
+# cannot see seed-vc at all: `down` and `stop` skip it silently, then fail to
+# remove the pod because a container it doesn't know about is still running
+# ("cannot remove container ... as it is running"). Same for `build seed-vc`,
+# which reports "missing services [seed-vc]".
+#
+# Ports bind to 127.0.0.1 only. These are localhost pipeline services with no
+# authentication; publishing them on 0.0.0.0 would expose them to the LAN.
+
+services:
+  qwen3-tts:
+    build:
+      context: ./qwen3-tts
+      dockerfile: Containerfile
+    image: localhost/qwen3-tts:latest
+    ports:
+      - "127.0.0.1:8090:8090"
+    devices:
+      - nvidia.com/gpu=all
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    volumes:
+      # Mounted at /models so config.ini's paths stay unchanged after the
+      # per-service split of the models directory.
+      - ./models/qwen3-tts:/models:Z
+      - ./voices:/voices:Z
+      - ./output:/output:Z
+      - ./qwen3-tts/config.ini:/config.ini:ro,Z
+    environment:
+      - TTS_IDLE_UNLOAD_SECONDS=600
+      - TTS_DEFAULT_DTYPE=auto
+      # Real, live, confirmed-repeatable finding (ai-audiobook's batched
+      # narration work): PyTorch's default CUDA caching allocator never
+      # fully releases its reserved memory pool between successful
+      # requests within one long-running process -- a sufficiently long
+      # sequence of batch=12 /v1/voice_clone calls climbs from ~5GB toward
+      # this card's ~15.6GB ceiling and eventually OOMs, even immediately
+      # after a fresh container restart (not just accumulated across
+      # multiple test runs). expandable_segments is PyTorch's own
+      # recommended remedy for exactly this fragmentation pattern -- it's
+      # literally suggested in the OOM error message itself.
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    restart: unless-stopped
+
+  seed-vc:
+    build:
+      context: ./seed-vc
+      dockerfile: Containerfile
+    image: localhost/seed-vc:latest
+    profiles: ["vc"]
+    ports:
+      - "127.0.0.1:8091:8091"
+    devices:
+      - nvidia.com/gpu=all
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    cap_drop:
+      - ALL
+    volumes:
+      # Weights read-only: every checkpoint was audited and pre-fetched, and
+      # HF_HUB_OFFLINE=1 in the image means nothing is downloaded at runtime.
+      - ./models/seed-vc/hf:/models/hf:ro,Z
+      # Reads the reference clips qwen3-tts wrote; writes converted ones back.
+      - ./voices:/voices:Z
+      - ./output:/output:Z
+    environment:
+      - SEEDVC_IDLE_UNLOAD_SECONDS=600
+      # Set to 1 to load upstream's full stack (821MB F0 DiT + 44kHz BigVGAN +
+      # rmvpe, ~5GB of weights and VRAM) so `f0_condition` and `pitch_shift`
+      # actually do something. Off = speech-only; those params are ignored
+      # silently, which is not obvious from the API. See app.py's ensure().
+      - SEEDVC_ENABLE_F0=${SEEDVC_ENABLE_F0:-0}
+    # Deliberately NOT unless-stopped. The profile above is the lifecycle
+    # control; a restart policy fights it. With unless-stopped, podman brought
+    # this container back on its own days after it was created, invisible to
+    # every profile-less compose command -- and it could return while qwen3-tts
+    # holds its ~11GB, which is exactly what the profile exists to prevent.
+    restart: "no"
+
+  # ===========================================================================
+  # AUDIOBOOK LLM WORKERS -- one Gemma 12B per card, as a pool (2026-10-01).
+  #
+  # Two independent llama.cpp routers, each given ONE card's device nodes, each
+  # serving the same model id ("Gemma 4 12B QAT Q4_K_XL - 60k x5 - Audiobook").
+  # The audiobook spreads its parallel workers across both by free slots: 5 on
+  # the 4070, 5 on the R9700, both cards busy at once.
+  #
+  # WHY NOT ai-stack's pooled backend: a 12B fits one card, and splitting it
+  # across both was measured 2.4x SLOWER than one card (x5: 155 tok/s pooled vs
+  # 371 on the 4070 alone, 279 on the R9700 alone) -- every token crosses
+  # CUDA -> host RAM -> ROCm and the cards take turns. Two copies keep both busy.
+  #
+  # MEASURED 2026-10-01 (forced 1024 tok/stream, temp 0.7, reasoning off; one
+  # session, NOT to Benchmark Methodology):
+  #   llm-4070 alone, 5 streams    370 tok/s      llm-r9700 alone, 5 streams  286
+  #   pool, 40-request queue over 10 workers: 561 tok/s sustained (85% of the
+  #   sum; CPU < 2 cores of 32). 1.7x the old one-card ~330; 3.1x splitting one
+  #   copy across both cards. 12,049 MiB on the 4070 + 12,125 on the R9700.
+  #
+  # THESE BYPASS ai-stack's model-router, and therefore its VRAM guard. Together
+  # they hold ~12 GB on EACH card while loaded. The audiobook compensates:
+  #   * before loading here, it unloads whatever model-router holds (after any
+  #     answer in flight finishes -- the router's own rule);
+  #   * when its last job ends, and before any TTS stage, it unloads these.
+  # What it CANNOT stop: OpenCode/Open WebUI loading a model through the router
+  # WHILE an audiobook text stage runs. The router does not know these exist, so
+  # that can OOM either side. Don't start an LLM chat mid-run.
+  #
+  # PRESETS: each loads llm/active-<card>.ini, a symlink. It points at the hand-kept
+  # llm/presets-<card>.ini (the starting point) until the audiobook's "LLM Setup"
+  # writes llm/custom/presets-<card>.ini for the loaded project and repoints it;
+  # "Reset" points it back. The audiobook recreates the container after either.
+  # The workers and context per worker above are those of the starting files.
+  #
+  # Router mode (--models-preset, --models-max 1): nothing is loaded until the
+  # first request, and POST /models/unload releases it. A plain `-m` server would
+  # pin 12 GB on the DISPLAY card permanently.
+  #
+  # Image: ai-stack's localhost/llama-combined:11028 (build 11028, the production
+  # build), restricted to one vendor per container. Weights read-only from
+  # ai-stack's models directory -- one copy on disk, shared.
+  llm-4070:
+    image: localhost/llama-combined:11028
+    command: "--models-preset /presets/active-4070.ini --models-max 1 --host 0.0.0.0 --port 8080 --flash-attn on --sleep-idle-seconds 900"
+    ports:
+      - "127.0.0.1:8092:8080"
+    devices:
+      - nvidia.com/gpu=all
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    volumes:
+      - /mnt/SteamSSD/ai-stack/models:/models:ro
+      - ./llm:/presets:ro
+    restart: unless-stopped
+
+  # Same as llm-4070, R9700 only. /dev/kfd is REQUIRED by ROCm (bare "no usable
+  # GPU" without it); /dev/dri gives the render node. No NVIDIA device: CUDA in
+  # this image then finds no card, which is the point.
+  # DO NOT add group_add: [render, video] -- see ai-stack's compose: names resolve
+  # against the CONTAINER's /etc/group and the container never starts.
+  llm-r9700:
+    image: localhost/llama-combined:11028
+    command: "--models-preset /presets/active-r9700.ini --models-max 1 --host 0.0.0.0 --port 8080 --flash-attn on --sleep-idle-seconds 900"
+    ports:
+      - "127.0.0.1:8093:8080"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    volumes:
+      - /mnt/SteamSSD/ai-stack/models:/models:ro
+      - ./llm:/presets:ro
+    restart: unless-stopped
+
+  # ===========================================================================
+  # AMD TTS -- qwen3-tts + seed-vc on the R9700 via ROCm (2026-10-01).
+  #
+  #   COMPOSE_PROFILES=amd podman-compose up -d qwen3-tts-amd
+  #   COMPOSE_PROFILES=amd podman-compose stop qwen3-tts-amd
+  #
+  # qwen3-tts-amd is a NARRATION POOL member (audiobook issue #9): with
+  # http://127.0.0.1:8094 enabled under "tts" in the audiobook's endpoints.json,
+  # narration hands batches to whichever server is free. Down = narration runs
+  # on the 4070 alone, as before. seed-vc-amd likewise takes emotion-pack
+  # characters beside seed-vc (endpoints.json "seed_vc"). The audiobook's
+  # "TTS Setup" / "seed-vc Setup" start and stop these per project.
+  # Same server code as the CUDA services; images built from
+  # */Containerfile.rocm (ROCm 10.0 torch, the stack ai-stack's ComfyUI runs on
+  # this card -- 7.2 corrupts fp32 GEMM on gfx1201).
+  #
+  # How they fit next to the production TTS:
+  #   * profile "amd": a bare `up` never starts these. The audiobook's project
+  #     switch REMOVES them on `down` (their mounts point into the old project)
+  #     and recreates the ones that were running.
+  #   * /voices READ-ONLY: only the primary (qwen3-tts) registers voices, so
+  #     the registry has one writer. Cloning existing voices only needs reads;
+  #     registering NEW voices here fails, by design.
+  #   * /output -> ./output, the SAME directory as the 4070 services: the
+  #     audiobook moves each clip from there, whichever server rendered it.
+  #   * models read-only: one copy on disk, shared with the CUDA services.
+  #
+  # RESULTS 2026-10-01 -- both RUN CORRECTLY on the R9700, slower than the 4070:
+  #   qwen3-tts  batch of 8 narration lines, steady state  7.6x vs 9.4x realtime
+  #              NEW line lengths (= real narration)       5.8-6.6x vs 7.8x
+  #              same line on both cards, CAMPPlus speaker similarity 0.921
+  #              (same card, different lines: 0.875) -- same voice. VoiceDesign OK.
+  #   seed-vc    v1+F0 (emotion packs) 24.2s vs 13.9s / 5 clips; v2 277s vs 145s
+  #              same emotion on both cards: 0.986 (v1) / 0.990 (v2) -- same output
+  # Three things it took, all ROCm-specific:
+  #   1. NO expandable_segments: crashed qwen3-tts on its 2nd request
+  #      (HSA_STATUS_ERROR_MEMORY_FAULT in masked_fill, "Page not present").
+  #   2. MIOPEN_FIND_MODE=FAST: default mode re-tunes every new tensor shape --
+  #      new narration lines ran 4.2-4.7x realtime instead of 5.8-6.6x.
+  #   3. RMVPE (the F0 extractor) bypasses MIOpen: ROCm 10.0's MIOpen cannot
+  #      compile its own activation kernel (MIOpenNeuron.cpp, typedef clash in
+  #      miopen_cstdint.hpp) -> every v1+F0 conversion failed. Patched in
+  #      seed-vc/server/vendor/modules/rmvpe.py, ROCm-only; identical F0 output.
+  # STOP THEM when not narrating: idle with no model loaded they still hold
+  # ~1.6 GB of the R9700 and keep it 3% busy; stopped, 57 MiB and 0%.
+  qwen3-tts-amd:
+    image: localhost/qwen3-tts-rocm:latest
+    profiles: ["amd"]
+    ports:
+      - "127.0.0.1:8094:8090"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    volumes:
+      - ./models/qwen3-tts:/models:ro
+      - ./voices:/voices:ro
+      - ./output:/output
+      - ./qwen3-tts/config.ini:/config.ini:ro
+      # MIOpen's tuning results (find DB) and compiled kernels. Kept on the host
+      # so tuning survives container recreates -- inside the container both die
+      # with it, and every new text length re-pays the search.
+      - ./miopen-amd/config:/root/.config/miopen
+      - ./miopen-amd/cache:/root/.cache/miopen
+    environment:
+      - TTS_IDLE_UNLOAD_SECONDS=600
+      - TTS_DEFAULT_DTYPE=auto
+      # NO expandable_segments here, unlike the CUDA service: on ROCm it crashed
+      # the server on its SECOND request -- HSA_STATUS_ERROR_MEMORY_FAULT in a
+      # plain masked_fill kernel, "Page not present" (2026-10-01). Expandable
+      # segments unmap/remap virtual memory between allocations; ROCm's path
+      # for that is the less-travelled one.
+      #
+      # MIOPEN_FIND_MODE=FAST: skip the per-shape kernel search. Measured
+      # 2026-10-01 without it: a batch of NEW narration lines ran 4.2-4.7x
+      # realtime vs 7.8x once tuned -- and narration is almost all new shapes.
+      - MIOPEN_FIND_MODE=FAST
+    # on-failure, not "no": the server exits (75) after an out-of-memory 507 so
+    # a clean process replaces it -- see TTS_RESTART_ON_OOM in server/app.py.
+    # A stop from the app's TTS Setup is a user stop, which podman never undoes.
+    restart: on-failure
+
+  seed-vc-amd:
+    image: localhost/seed-vc-rocm:latest
+    profiles: ["amd"]
+    ports:
+      - "127.0.0.1:8095:8091"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    cap_drop:
+      - ALL
+    volumes:
+      - ./models/seed-vc/hf:/models/hf:ro
+      - ./voices:/voices:ro
+      - ./output:/output
+      # Separate MIOpen dirs from qwen3-tts-amd: two processes on one find DB.
+      - ./miopen-amd/seedvc-config:/root/.config/miopen
+      - ./miopen-amd/seedvc-cache:/root/.cache/miopen
+    environment:
+      - SEEDVC_IDLE_UNLOAD_SECONDS=600
+      - SEEDVC_ENABLE_F0=${SEEDVC_ENABLE_F0:-0}
+      - MIOPEN_FIND_MODE=FAST        # see qwen3-tts-amd
+    restart: "no"
+
+  # EVALUATION ONLY -- not wired into the pipeline. Breeze TTS 2 is being
+  # assessed as a possible replacement for qwen3-tts (voice design + cloning)
+  # AND seed-vc (emotion conversion), since it does all three in one model:
+  # voice design from a description, cloning from ref audio + transcript, and
+  # "voice direction" that steers delivery while holding identity.
+  #
+  #   COMPOSE_PROFILES=breeze podman-compose up -d --build breeze-tts
+  #   COMPOSE_PROFILES=breeze podman-compose down
+  #
+  # Profiled for the same reason seed-vc is, and more strictly: this model has
+  # NO unload endpoint. qwen3-tts has /v1/unload and an idle timer; Breeze's
+  # API exposes neither, so once loaded it holds VRAM until the process exits.
+  # On a 16GB card that means the profile is the ONLY lifecycle control there
+  # is -- 7.7GB eager against qwen3-tts's ~11GB peak does not fit, so these two
+  # must never be up together. (On the incoming 32GB card this relaxes.)
+  breeze-tts:
+    build:
+      context: ./breeze-tts
+      dockerfile: Containerfile
+      # No arch args. Dropping flash-attn (the serving path pins eager
+      # attention) removed both FLASH_ATTN_CUDA_ARCHS and TORCH_CUDA_ARCH_LIST,
+      # and with them the whole class of build failure they existed to fix.
+      # BASE_IMAGE is the only knob left -- override it with a ROCm PyTorch base
+      # to target the R9700.
+    image: localhost/breeze-tts:latest
+    profiles: ["breeze"]
+    ports:
+      # Same localhost-only posture as the other two: no auth on this API.
+      - "127.0.0.1:7860:7860"
+    devices:
+      - nvidia.com/gpu=all
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    cap_drop:
+      - ALL
+    volumes:
+      # Weights read-only, same posture as seed-vc. The server takes the model
+      # directory as a positional argument and loads from that path -- it has
+      # no reason to write there.
+      - ./models/breeze-tts:/models/breeze-tts:ro,Z
+      # Read-only: unlike qwen3-tts there is no voice registry to write into.
+      # References are passed per request as multipart, so the container only
+      # ever needs to READ clips -- and only for CLI/manual testing at that.
+      - ./voices:/voices:ro,Z
+      - ./output:/output:Z
+    environment:
+      - BREEZE_MODEL_DIR=/models/breeze-tts
+      # Same backstop as the other two services, and with the same caveat:
+      # NOT a substitute for /v1/unload, because any request resets the timer
+      # -- health polls included. That is the lesson qwen3-tts's
+      # TTS_IDLE_UNLOAD_SECONDS already taught on this stack.
+      - BREEZE_IDLE_UNLOAD_SECONDS=600
+      # Defence in depth. The model loads from the mounted path, so nothing
+      # should reach the network at runtime; this makes a stray hub call fail
+      # loudly instead of silently fetching. Same rationale as seed-vc's image.
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      # Same allocator fragmentation remedy as qwen3-tts above -- unproven for
+      # this model, but the failure mode it prevents is identical in shape.
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    # Same reasoning as seed-vc: the profile is the lifecycle control, and a
+    # restart policy would fight it. Doubly so here, where a container coming
+    # back on its own would pin VRAM with no unload endpoint to recover it.
+    restart: "no"

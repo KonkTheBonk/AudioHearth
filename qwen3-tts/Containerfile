@@ -1,0 +1,31 @@
+# cuda12.8 rather than the cuda13 the llama.cpp image in ai-stack uses: the
+# 580 driver supports both, and 12.8 is the better-worn path for torch wheels
+# on Ada (SM 8.9). Runtime, not devel -- nothing here compiles CUDA kernels.
+FROM docker.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime
+
+# libsndfile is soundfile's native backend; librosa needs ffmpeg for anything
+# that isn't a plain wav (reference samples arriving as mp3/flac, say).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libsndfile1 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Copied before the source so image rebuilds after a server.py edit reuse the
+# cached dependency layer instead of re-resolving every wheel.
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY server/ /app/
+
+# HF_HOME lands on the mounted models volume so any incidental download
+# survives a container rebuild instead of being baked into a layer.
+ENV HF_HOME=/models/.hf \
+    PYTHONUNBUFFERED=1 \
+    TTS_CONFIG=/config.ini \
+    TTS_VOICES_DIR=/voices \
+    TTS_OUTPUT_DIR=/output
+
+EXPOSE 8090
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8090"]

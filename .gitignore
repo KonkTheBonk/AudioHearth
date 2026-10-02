@@ -1,0 +1,24 @@
+# Weights and caches -- re-downloadable or regenerated, and far too big for git.
+/models/
+*.bin
+*.safetensors
+miopen-amd/
+
+# Data. voices/ and output/ are symlinks into the loaded project (ai-audiobook's
+# lib/tts_mounts.py repoints them); the rest are one-off pre-migration copies.
+/voices
+/output
+/output-*/
+/output.*/
+/voices.*/
+/voices_backup*/
+
+# Written by ai-audiobook's LLM Setup on every apply (lib/llm_setup.py).
+llm/custom/
+llm/active-*.ini
+
+# Hand backups from before this was a repo -- git history replaces them.
+*.bak-*
+
+__pycache__/
+*.pyc

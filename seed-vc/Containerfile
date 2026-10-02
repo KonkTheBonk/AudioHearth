@@ -1,0 +1,38 @@
+# Matches seed-vc's own torch==2.4.0 pin exactly. Runtime, not devel: BigVGAN's
+# CUDA kernel is opt-in via use_cuda_kernel, which seed_vc_wrapper leaves False,
+# so nothing here needs nvcc.
+FROM docker.io/pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libsndfile1 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY server/ /app/
+
+# Deliberately NOT adding an in-container non-root user. Podman runs rootless
+# here, so container UID 0 is already mapped to the unprivileged host account --
+# it is not host root. Introducing a second UID inside instead maps it to a
+# subuid that owns none of the bind mounts, which breaks every write to /output
+# for no real gain. Confinement comes from cap_drop: ALL, no-new-privileges and
+# the rootless user namespace itself (see docker-compose.yaml).
+
+# HF_HUB_OFFLINE is the real network control: every checkpoint was fetched and
+# audited ahead of time into the mounted cache, so the container never reaches
+# out at runtime. If a weight is missing it fails loudly instead of silently
+# downloading something unvetted.
+ENV HF_HOME=/models/hf \
+    HF_HUB_OFFLINE=1 \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app:/app/vendor \
+    SEEDVC_VOICES_DIR=/voices \
+    SEEDVC_OUTPUT_DIR=/output
+
+EXPOSE 8091
+
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8091"]

@@ -1,0 +1,11 @@
+# Pinned from requirements.lock.txt (pip freeze of the verified 2026-09-09 build).
+# flash-attn is deliberately ABSENT: the serving path pins
+# attn_implementation="eager" (see server/engine.py), so it is never imported.
+# That removes the only CUDA-only dependency and the 22-minute source compile.
+# pytest/ruff are upstream dev deps and are not needed to serve.
+transformers==4.57.3
+qwen-tts==0.1.1
+numpy==2.3.4
+soundfile==0.14.0
+fastapi==0.141.1
+uvicorn==0.52.4
