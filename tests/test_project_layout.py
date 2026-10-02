@@ -224,7 +224,7 @@ def test_settings_survive_an_archive_round_trip():
     projects.record_stage(project, "chunk", model="fast", reasoning_effort="none")
     projects.save(project, {"cast_tiering": {"min_chars": 2000},
                             "narration": {"min_chunk_chars": 0}})
-    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    _wav(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
 
     out, restored_root = _tmp(), _tmp()
     archive.archive(project, out / "d.tar", workers=2)
@@ -416,9 +416,9 @@ def test_a_pre_existing_project_is_recognised_and_relocated():
     # book/ is flattened, not nested one deeper than everything that reads it.
     assert (book / "The_High_Crusade.txt").is_file(), sorted(p.name for p in book.iterdir())
     assert not (book / "book").exists()
-    # The manifest and the two bind-mount points stay put.
+    # The manifest and the two backends' audio trees stay put.
     assert {p.name for p in project.iterdir()} == {
-        "SpaceCrusade.absp", "voices", "audio", "The_High_Crusade"}
+        "SpaceCrusade.absp", "qwen", "breeze", "The_High_Crusade"}
     assert not projects.notes_at_project_root(project)
     assert "script" in result["moved"]
 
@@ -459,8 +459,11 @@ def test_repoint_links_both_mounts_at_the_project():
     try:
         tts_mounts.repoint(project)
         assert (tts_root / "voices").is_symlink()
-        assert Path(os.readlink(tts_root / "voices")) == project / projects.VOICES_DIR
-        assert Path(os.readlink(tts_root / "output")) == project / projects.AUDIO_DIR
+        assert Path(os.readlink(tts_root / "voices")) == projects.voices_dir(project, "qwen")
+        assert Path(os.readlink(tts_root / "output")) == projects.audio_dir(project, "qwen")
+        # Breeze's pair, into its own tree -- never the Qwen one.
+        assert Path(os.readlink(tts_root / "breeze-voices")) == projects.voices_dir(project, "breeze")
+        assert Path(os.readlink(tts_root / "breeze-output")) == projects.audio_dir(project, "breeze")
     finally:
         tts_mounts.TTS_ROOT = original
 
@@ -490,7 +493,7 @@ def test_verify_bound_reports_a_container_still_on_the_old_project():
     while every path on disk said otherwise, and nothing reported it."""
     root = _tmp()
     project = projects.create(root, "A Book")
-    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    _wav(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
 
     import tts
     original = tts.list_voices
@@ -518,7 +521,7 @@ def test_a_duplicate_container_is_reported_as_not_bound():
     qwen3-tts was bound correctly the whole time."""
     root = _tmp()
     project = projects.create(root, "A Book")
-    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    _wav(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
 
     import tts
     original_list, original_containers = tts.list_voices, tts_mounts.project_containers
@@ -545,7 +548,7 @@ def test_more_services_is_not_a_duplicate():
     convention" on every project load. Duplicates are per service."""
     root = _tmp()
     project = projects.create(root, "A Book")
-    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    _wav(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
 
     import tts
     original_list, original_containers = tts.list_voices, tts_mounts.project_containers
@@ -583,7 +586,7 @@ def test_an_unaskable_podman_is_not_read_as_no_containers():
     during the first migration -- so an empty list there would be a lie."""
     root = _tmp()
     project = projects.create(root, "A Book")
-    _wav(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    _wav(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
     import tts
     original_list, original_containers = tts.list_voices, tts_mounts.project_containers
     try:
@@ -712,8 +715,8 @@ def test_migration_moves_only_this_book_out_of_the_shared_trees():
     layout = _legacy_layout()
     result = _migrate(layout)
     project = Path(result["project_dir"])
-    assert (project / "voices" / layout["book"] / "main_characters" / "Jax" / "neutral.wav").is_file()
-    assert (project / "audio" / "narration" / layout["book"] / "Chapter 1" / "0000.wav").is_file()
+    assert (projects.voices_dir(project) / layout["book"] / "main_characters" / "Jax" / "neutral.wav").is_file()
+    assert (projects.audio_dir(project) / "narration" / layout["book"] / "Chapter 1" / "0000.wav").is_file()
     # The sibling book stayed behind, in the displaced folder, untouched.
     assert (Path(result["displaced"]["voices"]) / "Another Book" / "x.wav").is_file()
     assert (Path(result["displaced"]["audio"]) / "narration" / "Another Book").is_dir()
@@ -736,7 +739,7 @@ def test_migration_leaves_working_symlinks_behind():
     voices, output = layout["tts"] / "voices", layout["tts"] / "output"
     assert voices.is_symlink() and output.is_symlink()
     assert (voices / layout["book"] / "main_characters" / "Jax" / "neutral.wav").is_file()
-    assert Path(os.readlink(voices)).resolve() == (project / "voices").resolve()
+    assert Path(os.readlink(voices)).resolve() == projects.voices_dir(project).resolve()
 
 
 def test_migration_splits_the_seed_registry_by_scope():
@@ -778,7 +781,7 @@ def test_a_moved_pack_keeps_its_reference_sidecar():
     fails on every line of that character with nothing saying why."""
     layout = _legacy_layout()
     project = Path(_migrate(layout)["project_dir"])
-    clip = project / "voices" / layout["book"] / "main_characters" / "Jax"
+    clip = projects.voices_dir(project) / layout["book"] / "main_characters" / "Jax"
     assert (clip / "neutral.wav").is_file()
     assert (clip / "neutral.reference.txt").read_text(encoding="utf-8") == "hello"
 
@@ -862,10 +865,10 @@ def _project_with_audio() -> Path:
     root = _tmp()
     project = projects.create(root, "Archivable")
     (project / "characters.json").write_text('[{"name": "Jax"}]', encoding="utf-8")
-    clips = project / projects.VOICES_DIR / "main_characters" / "Jax"
+    clips = projects.voices_dir(project) / "main_characters" / "Jax"
     _wav(clips / "neutral.wav", seed=1)
     (clips / "neutral.reference.txt").write_text("hello there", encoding="utf-8")
-    _wav(project / projects.AUDIO_DIR / "narration" / "Chapter 1" / "0000.wav", seed=2)
+    _wav(projects.audio_dir(project) / "narration" / "Chapter 1" / "0000.wav", seed=2)
     projects.mark_seed_used(project, 1009, "Jax")
     return project
 
@@ -887,11 +890,11 @@ def test_flac_conversion_is_lossless():
     different header and byte-identical audio, so hashing the files would
     fail a round trip that is actually perfect."""
     project = _project_with_audio()
-    original = _pcm(project / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    original = _pcm(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
     out, restored_root = _tmp(), _tmp()
     archive.archive(project, out / "a.tar", workers=2)
     restored = Path(archive.restore(out / "a.tar", restored_root, workers=2)["project_dir"])
-    after = _pcm(restored / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.wav")
+    after = _pcm(projects.voices_dir(restored) / "main_characters" / "Jax" / "neutral.wav")
     assert after == original, f"{len(after)} bytes back from {len(original)}"
 
 
@@ -912,7 +915,7 @@ def test_the_reference_sidecars_survive_the_round_trip():
     out, restored_root = _tmp(), _tmp()
     archive.archive(project, out / "a.tar", workers=2)
     restored = Path(archive.restore(out / "a.tar", restored_root, workers=2)["project_dir"])
-    sidecar = restored / projects.VOICES_DIR / "main_characters" / "Jax" / "neutral.reference.txt"
+    sidecar = projects.voices_dir(restored) / "main_characters" / "Jax" / "neutral.reference.txt"
     assert sidecar.is_file() and sidecar.read_text(encoding="utf-8") == "hello there"
 
 
@@ -965,14 +968,14 @@ def test_names_with_spaces_and_apostrophes_survive_the_round_trip():
     would catch a regression back to a shell call."""
     root = _tmp()
     project = projects.create(root, "Brightblade-Jez Cajiao")
-    clips = project / projects.VOICES_DIR / "main_characters" / "Yen\u2019ma Rultahir"
+    clips = projects.voices_dir(project) / "main_characters" / "Yen\u2019ma Rultahir"
     _wav(clips / "neutral.wav", seed=3)
     (clips / "neutral.reference.txt").write_text("test", encoding="utf-8")
     out, restored_root = _tmp(), _tmp()
     archive.archive(project, out / "b.tar", workers=2)
     restored = Path(archive.restore(out / "b.tar", restored_root, workers=2)["project_dir"])
     assert restored.name == "Brightblade-Jez Cajiao"
-    back = restored / projects.VOICES_DIR / "main_characters" / "Yen\u2019ma Rultahir" / "neutral.wav"
+    back = projects.voices_dir(restored) / "main_characters" / "Yen\u2019ma Rultahir" / "neutral.wav"
     assert back.is_file(), sorted(p.name for p in restored.rglob("*"))
     assert _pcm(back) == _pcm(clips / "neutral.wav")
 

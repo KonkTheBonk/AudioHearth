@@ -157,7 +157,7 @@ def describe(folder: Path, book: str, category: str, name: str) -> dict:
         except (json.JSONDecodeError, OSError):
             neutral_text = None
     return {
-        "root": str(voice_paths.VOICES_ROOT),
+        "root": str(voice_paths.root()),
         "book": book, "category": category, "name": name,
         "clips": len(available), "total": len(wanted),
         "complete": len(available) == len(wanted),
@@ -191,7 +191,7 @@ def packs_in(root: Path, book: str, category: str = None) -> list:
 
 def scan(root: Path = None) -> list:
     """Every pack under every book in `root`."""
-    root = Path(root) if root else voice_paths.VOICES_ROOT
+    root = Path(root) if root else voice_paths.root()
     if not root.is_dir():
         return []
     out = []
@@ -210,7 +210,7 @@ def unused_in(book_name: str, characters: list, root: Path = None) -> list:
     A fuzzy comparison would judge them the same character and hide the only
     pack anyone wants to import.
     """
-    root = Path(root) if root else voice_paths.VOICES_ROOT
+    root = Path(root) if root else voice_paths.root()
     owned = {validation.normalized_name(c.get("name")) for c in characters if c.get("name")}
     return [p for p in packs_in(root, book_name, voice_paths.MAIN_CHARACTERS)
             if validation.normalized_name(p["name"]) not in owned]

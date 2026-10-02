@@ -260,7 +260,7 @@ def _probe_tts(c: dict, lines: int) -> dict:
     finally:
         stop.set()
         sampler.join()
-        probe_dir = narration._OUTPUT_MOUNT_ROOT / Path(prefix).parent
+        probe_dir = narration._mount_root("qwen") / Path(prefix).parent
         for clip in probe_dir.glob(f"{c['service']}*.wav"):
             clip.unlink(missing_ok=True)
         try:

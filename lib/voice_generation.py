@@ -541,7 +541,7 @@ def check_cast_similarity(book_name: str, characters: list, threshold: float = N
         for c in characters
         if c.get("voice_mode") != "archetype" and resolve_neutral_clip_path(book_name, voice_paths.MAIN_CHARACTERS, c["name"]) is not None
     ]
-    extra = [(n, n) for n in (extra_names or []) if (voice_paths.VOICES_ROOT / f"{n}.wav").is_file()]
+    extra = [(n, n) for n in (extra_names or []) if (voice_paths.root() / f"{n}.wav").is_file()]
     display_by_registry = {reg: disp for disp, reg in main_cast + extra}
     names = [reg for _, reg in main_cast + extra]
     if len(main_cast) < 1 or len(names) < 2:

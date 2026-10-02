@@ -9,10 +9,12 @@ for browsing and expensive for everything else: see issues #7, #8, #11, #35.
     <projects root>/                 user-chosen, DEFAULT_PROJECTS_ROOT
       <project>/
         <project>.absp               this manifest
-        book/                        source text + original epub/pdf
-        notes/                       Phase A notes, Characters/, script/, ...
-        voices/                      reference clips   -> bind-mounted at /voices
-        audio/                       rendered audio    -> bind-mounted at /output
+        <book>/                      source text, notes, Characters/, script/
+        qwen/                        Qwen3-TTS + seed-vc audio (see BACKENDS)
+          voices/                    reference clips   -> bind-mounted at /voices
+          audio/                     rendered audio    -> bind-mounted at /output
+          <book>/narration, export/
+        breeze/                      the same, for Breeze TTS 2
 
 `.absp` is ordinary JSON. The extension exists so a file picker can filter for
 it and so it is never confused with the dozen other .json files a project
@@ -48,6 +50,18 @@ DEFAULT_PROJECTS_ROOT = Path("/mnt/SteamSSD")
 VOICES_DIR = "voices"
 AUDIO_DIR = "audio"
 
+# The audio backends a project can render with. Each owns a parallel tree of
+# AUDIO assets -- reference clips, rendered chunks, chapter wavs and manifests,
+# exports -- under `<project>/<backend>/`, so one project can hold both and
+# switching between them destroys nothing. Text artifacts (notes, cast,
+# scripts) are shared: they carry one field set per backend instead.
+#
+# Two trees rather than one, because the licences differ: Breeze's weights
+# make every clip it renders non-commercial, Qwen's do not. Keeping the
+# outputs apart keeps that line visible on disk.
+BACKENDS = ("qwen", "breeze")
+DEFAULT_BACKEND = "qwen"
+
 # Only the two bind-mount points are created up front. Everything else lives
 # in a folder named after the BOOK, which is not known until one is ingested:
 #
@@ -55,9 +69,12 @@ AUDIO_DIR = "audio"
 #       <project>.absp
 #       <book>/                         <- derived from the book itself
 #           <book>.txt, .chapters.json, _uploads/
-#           Chapter .../, Characters/, script/, narration/, export/
-#       voices/   -> mounted at /voices
-#       audio/    -> mounted at /output
+#           Chapter .../, Characters/, script/
+#       qwen/                           <- one tree per audio backend
+#           voices/   -> mounted at /voices
+#           audio/    -> mounted at /output
+#           <book>/narration/, <book>/export/
+#       breeze/  (same shape)
 #
 # The project name and the book name are deliberately independent. Tying them
 # together is what tore a project in half: `vault_path() / book_name` has to
@@ -65,7 +82,12 @@ AUDIO_DIR = "audio"
 # two names were forced to match, and ingesting a book whose file was named
 # differently sent its notes to a sibling directory. vault_path() is the
 # PROJECT now, so the book names its own subfolder and nothing has to agree.
-SUBDIRS = (VOICES_DIR, AUDIO_DIR)
+SUBDIRS = BACKENDS
+# Where the audio lived before the backend split (2026-10-02): directly at the
+# project root, and narration/ + export/ inside the book's folder.
+# move_to_backend_layout() moves them once.
+LEGACY_SUBDIRS = (VOICES_DIR, AUDIO_DIR)
+BOOK_AUDIO_DIRS = ("narration", "export")
 
 
 def _now() -> str:
@@ -127,6 +149,10 @@ def defaults() -> dict:
         # {"enabled"}}}, "measured": {service: {...}}}. A kind left out means
         # every card on at today's batch size.
         "audio": {},
+        # Which backend's tree the audio steps work in -- see BACKENDS and
+        # lib/audio_backend.py. Its own key, not inside `audio`: that one is
+        # replaced whole by the setup popup, and Reset would switch backends.
+        "audio_backend": DEFAULT_BACKEND,
     }
 
 
@@ -227,12 +253,97 @@ def book_dir(project_dir, book_name: str) -> Path:
     return Path(project_dir) / book_name
 
 
-def voices_dir(project_dir) -> Path:
-    return Path(project_dir) / VOICES_DIR
+def _backend(backend: str) -> str:
+    if backend not in BACKENDS:
+        raise ValueError(f"Unknown audio backend {backend!r} -- expected one of {', '.join(BACKENDS)}.")
+    return backend
 
 
-def audio_dir(project_dir) -> Path:
-    return Path(project_dir) / AUDIO_DIR
+def backend_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
+    return Path(project_dir) / _backend(backend)
+
+
+def voices_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
+    return backend_dir(project_dir, backend) / VOICES_DIR
+
+
+def audio_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
+    return backend_dir(project_dir, backend) / AUDIO_DIR
+
+
+def backend_book_dir(project_dir, book_name: str, backend: str = DEFAULT_BACKEND) -> Path:
+    """Where one backend keeps a book's narration/ and export/."""
+    return backend_dir(project_dir, backend) / book_name
+
+
+def legacy_audio_layout(project_dir, book_name: str = None) -> list:
+    """What still sits where the audio lived before the backend split, as
+    [(source, destination)]. Empty = nothing to move.
+
+    `book_name` defaults to book_of(); without a book only the two mount
+    folders can be placed.
+    """
+    project_dir = Path(project_dir)
+    moves = []
+    for sub in LEGACY_SUBDIRS:
+        src = project_dir / sub
+        if src.is_dir() and not src.is_symlink():
+            moves.append((src, backend_dir(project_dir, DEFAULT_BACKEND) / sub))
+    book_name = book_name or book_of(project_dir)
+    if book_name:
+        for sub in BOOK_AUDIO_DIRS:
+            src = book_dir(project_dir, book_name) / sub
+            if src.is_dir() and not src.is_symlink():
+                moves.append((src, backend_book_dir(project_dir, book_name, DEFAULT_BACKEND) / sub))
+    return moves
+
+
+def _is_empty_dir(path: Path) -> bool:
+    return path.is_dir() and not any(path.iterdir())
+
+
+def move_to_backend_layout(project_dir, book_name: str = None, progress_callback=None) -> dict:
+    """Move a project's existing audio into the Qwen tree -- once, by rename.
+
+    Everything rendered before the backend split was rendered by Qwen3-TTS +
+    seed-vc, so it all belongs under `qwen/`. Same-filesystem renames: fast,
+    nothing copied, nothing re-rendered. Registry names do not change either:
+    they are relative to the voices mount, and the Qwen containers mount
+    `qwen/voices` at /voices exactly as they mounted `voices` before. Narration
+    manifests hold chunk hashes and indices, never paths.
+
+    The caller must have STOPPED the containers: renaming a live bind-mount
+    source once wedged podman (see tts_mounts.stop_containers).
+
+    Refuses rather than merges when a destination already holds files -- two
+    copies of the same tree, and nothing here can tell which is current. An
+    EMPTY destination (made by create() or an earlier half-run) is replaced.
+    """
+    project_dir = Path(project_dir)
+    moves = legacy_audio_layout(project_dir, book_name)
+    clashes = [str(dst) for _, dst in moves if dst.exists() and not _is_empty_dir(dst)]
+    if clashes:
+        raise FileExistsError(
+            f"{', '.join(clashes)} already hold files -- the old and the new audio layout both exist "
+            f"here, and nothing can tell which is current. Resolve by hand.")
+    moved = []
+    for src, dst in moves:
+        if dst.exists():
+            dst.rmdir()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, dst)
+        moved.append(f"{src.relative_to(project_dir)} -> {dst.relative_to(project_dir)}")
+        if progress_callback:
+            progress_callback({"message": f"moved {moved[-1]}"})
+    ensure_backend_dirs(project_dir)
+    return {"moved": moved}
+
+
+def ensure_backend_dirs(project_dir) -> None:
+    """Both backends' mount folders, so either set of links can point at them."""
+    for backend in BACKENDS:
+        for sub in (VOICES_DIR, AUDIO_DIR):
+            (backend_dir(project_dir, backend) / sub).mkdir(parents=True, exist_ok=True)
 
 
 # -- creation and discovery --------------------------------------------------
@@ -252,8 +363,7 @@ def create(root, name: str) -> Path:
     project_dir = Path(root) / name
     if is_project(project_dir):
         raise FileExistsError(f"{project_dir} is already a project.")
-    for sub in SUBDIRS:
-        (project_dir / sub).mkdir(parents=True, exist_ok=True)
+    ensure_backend_dirs(project_dir)
     save(project_dir, {"name": name, "created": _now()})
     return project_dir
 
@@ -311,7 +421,8 @@ def book_of(project_dir) -> str | None:
     if title and (project_dir / title / f"{title}.txt").is_file():
         return title
     found = sorted(d.name for d in project_dir.iterdir()
-                   if d.is_dir() and d.name not in SUBDIRS and (d / f"{d.name}.txt").is_file())
+                   if d.is_dir() and d.name not in SUBDIRS + LEGACY_SUBDIRS
+                   and (d / f"{d.name}.txt").is_file())
     if len(found) == 1:
         return found[0]
     if not title and notes_at_project_root(project_dir):
@@ -337,8 +448,8 @@ def notes_at_project_root(project_dir) -> bool:
 def relocate_notes(project_dir, book_name: str, progress_callback=None) -> dict:
     """Move a pre-existing project's notes into `<project>/<book name>/`.
 
-    Everything at the project root that is not the manifest or one of the two
-    bind-mount points belongs to the book. Same-device renames, so this is
+    Everything at the project root that is not the manifest, a backend's audio
+    tree or one of the two pre-split mount folders belongs to the book. Same-device renames, so this is
     fast and duplicates nothing.
 
     Refuses rather than merges if the destination already holds an entry of
@@ -348,7 +459,7 @@ def relocate_notes(project_dir, book_name: str, progress_callback=None) -> dict:
     project_dir = Path(project_dir)
     if not book_name:
         raise ValueError("Which book these notes belong to has to be known to move them.")
-    keep = {VOICES_DIR, AUDIO_DIR, book_name}
+    keep = {*SUBDIRS, *LEGACY_SUBDIRS, book_name}
     dst = book_dir(project_dir, book_name)
     moved, clashes = [], []
     entries = [e for e in sorted(project_dir.iterdir())

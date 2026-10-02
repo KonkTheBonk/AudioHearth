@@ -30,6 +30,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import audio_backend
 import character_modeling
 import fileio
 import vault
@@ -38,6 +39,19 @@ import vault
 # somewhere else corrupts the tree it is renaming. Same env_path expression on
 # both sides is what keeps them equal (issue #11).
 NARRATION_OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "narration"
+
+
+def _audio_trees(book_dir: Path, book_name: str) -> list:
+    """[(narration dir, rendered-chunk dir)] for EVERY audio backend's tree --
+    not just the active one. A label renamed in one tree and not the other
+    strands the other backend's audio under a label nothing computes any more.
+    NARRATION_OUTPUT_ROOT stays the Qwen clip root (tests patch it)."""
+    trees = []
+    for backend, folder in audio_backend.book_audio_dirs(book_dir.parent, book_name):
+        clips = (NARRATION_OUTPUT_ROOT if backend == audio_backend.DEFAULT
+                 else audio_backend.mount_root(backend, "output") / "narration")
+        trees.append((folder / "narration", clips / book_name))
+    return trees
 
 
 def _bare_label(label: str) -> str:
@@ -86,9 +100,10 @@ def _stage_renames(book_dir: Path, book_name: str, label_map: dict) -> tuple:
         stage(book_dir / f"Chapter {old}", book_dir / f"Chapter {new}")
         stage(book_dir / "script" / f"Chapter {old}.json", book_dir / "script" / f"Chapter {new}.json")
         stage(book_dir / "script" / f"Chapter {old}.json.hash", book_dir / "script" / f"Chapter {new}.json.hash")
-        stage(book_dir / "narration" / f"Chapter {old}.manifest.json", book_dir / "narration" / f"Chapter {new}.manifest.json")
-        stage(book_dir / "narration" / f"Chapter {old}.wav", book_dir / "narration" / f"Chapter {new}.wav")
-        stage(NARRATION_OUTPUT_ROOT / book_name / old, NARRATION_OUTPUT_ROOT / book_name / new)
+        for narration, clips in _audio_trees(book_dir, book_name):
+            stage(narration / f"Chapter {old}.manifest.json", narration / f"Chapter {new}.manifest.json")
+            stage(narration / f"Chapter {old}.wav", narration / f"Chapter {new}.wav")
+            stage(clips / old, clips / new)
 
     return renames, conflicts
 
@@ -111,27 +126,32 @@ def plan_migration(vault_path: Path, book_name: str, text: str, chapters: list) 
 
 def volume_impact(vault_path: Path, book_name: str, labels: list) -> dict:
     """What removing/replacing a volume would destroy -- the numbers behind
-    the UI's typed confirmation. Read-only."""
+    the UI's typed confirmation. Read-only. Audio is counted across every
+    backend's tree, since removal deletes from all of them."""
     book_dir = vault_path / book_name
     clips = seconds = scripted = 0
     chapters_with_audio = 0
+    trees = _audio_trees(book_dir, book_name)
     for label in labels:
-        manifest = book_dir / "narration" / f"Chapter {label}.manifest.json"
-        if manifest.is_file():
-            try:
-                m = json.loads(manifest.read_text(encoding="utf-8"))
-                clips += sum(1 for c in m.get("chunks", []) if c.get("status") == "done")
-            except (json.JSONDecodeError, OSError):
-                pass
-        wav = book_dir / "narration" / f"Chapter {label}.wav"
-        if wav.is_file():
-            chapters_with_audio += 1
-            try:
-                seconds += float(subprocess.run(
-                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)],
-                    capture_output=True, text=True, check=True).stdout.strip())
-            except (subprocess.CalledProcessError, ValueError, FileNotFoundError):
-                pass
+        has_audio = False
+        for narration, _ in trees:
+            manifest = narration / f"Chapter {label}.manifest.json"
+            if manifest.is_file():
+                try:
+                    m = json.loads(manifest.read_text(encoding="utf-8"))
+                    clips += sum(1 for c in m.get("chunks", []) if c.get("status") == "done")
+                except (json.JSONDecodeError, OSError):
+                    pass
+            wav = narration / f"Chapter {label}.wav"
+            if wav.is_file():
+                has_audio = True
+                try:
+                    seconds += float(subprocess.run(
+                        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)],
+                        capture_output=True, text=True, check=True).stdout.strip())
+                except (subprocess.CalledProcessError, ValueError, FileNotFoundError):
+                    pass
+        chapters_with_audio += has_audio
         script = book_dir / "script" / f"Chapter {label}.json"
         if script.is_file():
             scripted += 1
@@ -156,10 +176,11 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
             book_dir / f"Chapter {label}",
             book_dir / "script" / f"Chapter {label}.json",
             book_dir / "script" / f"Chapter {label}.json.hash",
-            book_dir / "narration" / f"Chapter {label}.manifest.json",
-            book_dir / "narration" / f"Chapter {label}.wav",
-            NARRATION_OUTPUT_ROOT / book_name / label,
         ]
+        for narration, clips in _audio_trees(book_dir, book_name):
+            targets += [narration / f"Chapter {label}.manifest.json",
+                        narration / f"Chapter {label}.wav",
+                        clips / label]
         for t in targets:
             if t.is_dir():
                 shutil.rmtree(t, ignore_errors=True)

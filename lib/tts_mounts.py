@@ -1,10 +1,14 @@
 """Point the TTS containers at the active project's folders.
 
-`ai-tts/docker-compose.yaml` bind-mounts `./voices` and `./output`. Both are
-SYMLINKS into the loaded project:
+`ai-tts/docker-compose.yaml` bind-mounts `./voices` and `./output` (Qwen3-TTS,
+seed-vc) and `./breeze-voices` and `./breeze-output` (Breeze TTS 2). All four
+are SYMLINKS into the loaded project, one pair per audio backend (see
+lib/audio_backend.py):
 
-    ai-tts/voices  ->  <project>/voices
-    ai-tts/output  ->  <project>/audio
+    ai-tts/voices         ->  <project>/qwen/voices
+    ai-tts/output         ->  <project>/qwen/audio
+    ai-tts/breeze-voices  ->  <project>/breeze/voices
+    ai-tts/breeze-output  ->  <project>/breeze/audio
 
 Verified against this podman (2026-08-23): the mount source recorded on the
 container is the symlink path, and podman resolves it host-side at container
@@ -32,6 +36,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import audio_backend
 import projects
 import vault
 
@@ -51,11 +56,14 @@ ALL_SERVICES = COMPOSE_SERVICES + LLM_SERVICES
 # _compose's COMPOSE_PROFILES so a project switch's `down` REMOVES them --
 # left merely stopped, a later start would revive the previous project's
 # mounts -- and recreate_containers brings back the ones that were running.
-EXTRA_TTS_SERVICES = ["qwen3-tts-amd", "seed-vc-amd"]
+# Breeze TTS 2 (profiles "breeze" / "breeze-amd") is on demand the same way:
+# up only for a project switched to it.
+BREEZE_SERVICES = ["breeze-tts", "breeze-tts-amd"]
+EXTRA_TTS_SERVICES = ["qwen3-tts-amd", "seed-vc-amd"] + BREEZE_SERVICES
 KNOWN_SERVICES = ALL_SERVICES + EXTRA_TTS_SERVICES
 
-# link name under TTS_ROOT -> the project subfolder it points at
-LINKS = {"voices": projects.VOICES_DIR, "output": projects.AUDIO_DIR}
+# link name under TTS_ROOT -> (backend, subfolder of that backend's tree)
+LINKS = {name: (backend, sub) for name, (backend, sub, _) in audio_backend.LINKS.items()}
 
 
 def link_path(name: str) -> Path:
@@ -79,7 +87,7 @@ def current_targets() -> dict:
 
 
 def repoint(project_dir) -> dict:
-    """Point both links at `project_dir`, without touching the containers.
+    """Point every link at `project_dir`, without touching the containers.
 
     Refuses to replace a real directory: that is un-migrated data, and
     turning it into a symlink would orphan every voice under it with nothing
@@ -88,8 +96,8 @@ def repoint(project_dir) -> dict:
     project_dir = Path(project_dir)
     if not projects.is_project(project_dir):
         raise ValueError(f"{project_dir} is not a project (no {projects.MANIFEST_SUFFIX} manifest).")
-    for name, subdir in LINKS.items():
-        target = project_dir / subdir
+    for name, (backend, subdir) in LINKS.items():
+        target = projects.backend_dir(project_dir, backend) / subdir
         target.mkdir(parents=True, exist_ok=True)
         path = link_path(name)
         if path.exists() and not path.is_symlink():
@@ -132,7 +140,8 @@ def _scope_prefix() -> list:
 
 
 def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
-    env = {**os.environ, "COMPOSE_PROFILES": "vc,amd"}
+    # Every profile, so `down` sees -- and removes -- every on-demand service.
+    env = {**os.environ, "COMPOSE_PROFILES": "vc,amd,breeze,breeze-amd"}
     return subprocess.run([*_scope_prefix(), "podman-compose", *args], cwd=str(TTS_ROOT), env=env,
                           capture_output=True, timeout=timeout)
 
@@ -297,7 +306,8 @@ def verify_bound(project_dir, expected: int = None) -> dict:
     operation that just failed.
     """
     import tts
-    voices_root = Path(project_dir) / projects.VOICES_DIR
+    # The Qwen tree: tts.list_voices() asks the Qwen server.
+    voices_root = projects.voices_dir(project_dir, "qwen")
     on_disk = expected if expected is not None else sum(1 for _ in voices_root.rglob("*.wav"))
     try:
         serving = len(tts.list_voices())
@@ -333,10 +343,24 @@ def verify_bound(project_dir, expected: int = None) -> dict:
 def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list = ()) -> dict:
     """Repoint the mounts at `project_dir` and rebind the containers.
 
+    A project still on the pre-split layout (audio at the project root) is
+    moved into its Qwen tree first -- with the containers DOWN, because one of
+    them may have exactly those folders mounted (it is the loaded project when
+    it is loaded again), and renaming a live bind-mount source wedged podman.
+
     `restart=False` is for migration, which stops the containers itself
     before it starts moving files, and for tests. `extra`/`stop`: see
     recreate_containers.
     """
+    project_dir = Path(project_dir)
+    if projects.legacy_audio_layout(project_dir):
+        if restart:
+            if extra is None:
+                running = {service_of(c) for c in (project_containers(running_only=True) or [])}
+                extra = [s for s in EXTRA_TTS_SERVICES if s in running]
+            stop_containers()
+        projects.move_to_backend_layout(project_dir)
+    projects.ensure_backend_dirs(project_dir)
     targets = repoint(project_dir)
     if restart:
         recreate_containers(extra=extra, stop=stop)

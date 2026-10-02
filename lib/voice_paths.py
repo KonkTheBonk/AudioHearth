@@ -24,6 +24,7 @@ exchange for every book's voices being self-contained in one folder.
 """
 from pathlib import Path
 
+import audio_backend
 import vault
 
 # Same override as lib/seed_registry.py and lib/generic_cast.py, which point
@@ -35,6 +36,18 @@ import vault
 # Under the per-project layout this is a symlink into the loaded project, so
 # it resolves differently per project without the constant changing.
 VOICES_ROOT = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices")
+
+
+def root(backend: str = None) -> Path:
+    """The voices tree of `backend` (default: the loaded project's). Qwen's is
+    VOICES_ROOT -- the module constant it always was, which callers and tests
+    patch -- Breeze's is its own ai-tts link. Both trees use the SAME registry
+    names for different clips, so anything reading a clip by name must say
+    which tree it means; this is that question, answered at call time."""
+    backend = audio_backend.resolve(backend)
+    if backend == audio_backend.DEFAULT:
+        return VOICES_ROOT
+    return audio_backend.mount_root(backend, "voices")
 
 MAIN_CHARACTERS = "main_characters"
 GENERIC_VOICES = "generic_voices"
@@ -53,7 +66,7 @@ def folder(book_name: str, category: str, name: str) -> Path:
     """The directory holding one character/archetype/identity's clips --
     everything for `name` lives here together (neutral anchor, full
     emotion pack, metadata sidecars)."""
-    return VOICES_ROOT / book_name / category / name
+    return root() / book_name / category / name
 
 
 def clip_path(book_name: str, category: str, name: str, slug: str) -> Path:
@@ -68,8 +81,8 @@ def resolve_clip_path(book_name: str, category: str, name: str, slug: str) -> Pa
     """Path-traversal-guarded resolver for audio-serving endpoints -- all
     four of book_name/category/name/slug are potentially user-controlled
     query params on a serving endpoint."""
-    root = VOICES_ROOT.resolve()
+    tree = root().resolve()
     candidate = clip_path(book_name, category, name, slug).resolve()
-    if not candidate.is_relative_to(root) or not candidate.is_file():
+    if not candidate.is_relative_to(tree) or not candidate.is_file():
         return None
     return candidate

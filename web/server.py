@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 import access
 import archive
+import audio_backend
 import audio_setup
 import audio_qc
 import chapters
@@ -469,7 +470,15 @@ def _start_job(fn, book_name: str, kind: str) -> str:
     resumability already in place. `kind` ("extract" | "enrich" | "chunk")
     lets a client that reconnects after a reload (GET /api/jobs/active)
     know which panel's progress bar/console to re-attach to.
+
+    Also where a project switched to Breeze refuses the steps only the Qwen
+    backend can run yet (audio_backend.QWEN_ONLY_JOBS) -- one gate rather
+    than one per endpoint, so a new endpoint cannot forget it.
     """
+    try:
+        audio_backend.require_job(kind)
+    except audio_backend.BackendError as e:
+        raise HTTPException(409, str(e))
     try:
         job_id = jobs.start(fn, book_name=book_name, kind=kind)
     except jobs.BookBusyError as e:
@@ -574,7 +583,8 @@ def list_projects(root: str | None = None):
             # notes at the project root, where nothing looks for them now.
             # Not an error -- the data is intact and one move fixes it -- but
             # every stage reads as "not started" until it happens.
-            "legacy_notes": bool(active is not None and projects.notes_at_project_root(active))}
+            "legacy_notes": bool(active is not None and projects.notes_at_project_root(active)),
+            "audio_backend": audio_backend.active(active)}
 
 
 @contextmanager
@@ -744,6 +754,45 @@ def project_migrate(root: str | None = None):
     return {"job_id": job_id}
 
 
+class AudioBackendChoice(BaseModel):
+    backend: str
+
+
+def _audio_backend_state() -> dict:
+    project = projects.active_project()
+    return {"backend": audio_backend.active(project), "project": str(project) if project else None,
+            "backends": [{"id": b, "label": audio_backend.LABELS[b]} for b in audio_backend.BACKENDS]}
+
+
+@app.get("/api/audio-backend")
+def get_audio_backend():
+    """Which audio backend the loaded project renders with (Import step)."""
+    return _audio_backend_state()
+
+
+@app.post("/api/audio-backend")
+def set_audio_backend(req: AudioBackendChoice):
+    """Switch the loaded project between Qwen3-TTS + seed-vc and Breeze TTS 2.
+
+    Moves nothing and deletes nothing: each backend has its own audio tree in
+    the project (projects.BACKENDS), so switching only changes which tree the
+    voice, narration and export steps work in. Refused while anything runs --
+    a render that changed trees halfway through would write half a chapter
+    into each.
+    """
+    try:
+        audio_backend.validate(req.backend)
+    except audio_backend.BackendError as e:
+        raise HTTPException(400, str(e))
+    with _exclusive("switch the audio backend"):
+        project = projects.active_project()
+        if project is None:
+            raise HTTPException(400, "No project loaded -- the audio backend is a project setting.")
+        audio_backend.set_active(project, req.backend)
+        narration.reset_voice_fingerprints()
+    return _audio_backend_state()
+
+
 @app.post("/api/projects/relocate-notes")
 def relocate_notes_endpoint(book_name: str | None = None):
     """Move a pre-existing project's notes into the book's own subfolder.
@@ -771,6 +820,14 @@ def relocate_notes_endpoint(book_name: str | None = None):
             raise HTTPException(400, str(e))
         if not result["moved"]:
             raise HTTPException(400, "Nothing to move -- this project's notes are already in place.")
+        # The notes brought narration/ and export/ along into the book's
+        # folder; their place is the Qwen audio tree. Not mounted by any
+        # container (only the root voices/ and audio/ are, and loading moved
+        # those), so this needs no container restart -- skipped if a mounted
+        # folder is somehow still at the root.
+        legacy = projects.legacy_audio_layout(project, name)
+        if legacy and not any(src.parent == project for src, _ in legacy):
+            result["moved"] += projects.move_to_backend_layout(project, name)["moved"]
         config.set_book(name)
         return result
 
@@ -1116,8 +1173,9 @@ def _load_characters_or_none(name: str) -> list | None:
 
 
 def _export_dir(name: str) -> Path:
-    """Default destination: beside the narration it was made from."""
-    return config.vault_path() / name / "export"
+    """Default destination: beside the narration it was made from -- in the
+    active backend's audio tree, so a Breeze export never lands among Qwen's."""
+    return audio_backend.book_audio_dir(config.vault_path(), name) / "export"
 
 
 def _resolve_destination(name: str, custom: str = None) -> Path:
@@ -1432,7 +1490,8 @@ def _book_has_downstream_work(name: str) -> bool:
         return False
     if (book_dir / "characters.json").is_file() or (book_dir / "Characters").is_dir():
         return True
-    if (book_dir / "script").is_dir() or (book_dir / "narration").is_dir():
+    if (book_dir / "script").is_dir() or any(
+            (d / "narration").is_dir() for _, d in audio_backend.book_audio_dirs(config.vault_path(), name)):
         return True
     return any(book_dir.glob("Chapter *"))
 
@@ -3160,8 +3219,8 @@ def _resolve_pack_root(raw: str = None) -> Path:
     access.check_path, the same gate as the settings paths.
     """
     if not raw:
-        return voice_paths.VOICES_ROOT
-    root = voice_paths.VOICES_ROOT.resolve()
+        return voice_paths.root()
+    root = voice_paths.root().resolve()
     try:
         resolved = Path(raw).expanduser().resolve()
     except OSError:
@@ -3200,7 +3259,7 @@ def available_voice_packs(path: str = None):
 
     characters_path = _characters_path(name)
     characters = json.loads(characters_path.read_text(encoding="utf-8")) if characters_path.is_file() else []
-    return {"scope": "book", "root": str(voice_paths.VOICES_ROOT),
+    return {"scope": "book", "root": str(voice_paths.root()),
             "packs": voice_packs.unused_in(name, characters)}
 
 
@@ -3262,14 +3321,16 @@ def pool_source(path: str):
     guessed one level too high, and the import then reported success having
     copied nothing.
 
-    Accepts either a project (whose clips are in `<project>/voices`) or a
-    voices root directly, so neither choice is wrong.
+    Accepts either a project (whose clips are in `<project>/<backend>/voices`,
+    or `<project>/voices` before the backend split) or a voices root directly,
+    so neither choice is wrong. The active backend's tree is tried first: a
+    Qwen pack is not a Breeze voice, and the reverse.
     """
     try:
         base = Path(_resolve_pack_root(path))
     except HTTPException:
         raise
-    candidates = [base / projects.VOICES_DIR, base]
+    candidates = [projects.voices_dir(base, audio_backend.active()), base / projects.VOICES_DIR, base]
     for root in candidates:
         if not root.is_dir():
             continue
@@ -3311,7 +3372,7 @@ def import_archetype_pool_endpoint(req: ImportPoolRequest):
     """
     name = config.book_name()
     root = _resolve_pack_root(req.root)
-    if req.book == name and str(root) == str(voice_paths.VOICES_ROOT):
+    if req.book == name and str(root) == str(voice_paths.root()):
         raise HTTPException(400, "That is this book's own pool -- pick another project to import from.")
 
     categories = req.categories

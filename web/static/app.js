@@ -187,14 +187,63 @@ async function refreshProjects() {
   // restart, or a switch that half-failed. The symptom is that everything
   // renders into the wrong project's folder, which is silent, so say it.
   const warn = document.getElementById("mount-warning");
-  const expected = info.current ? `${info.current}/voices` : null;
+  // The Qwen link: <project>/qwen/voices since the backend split.
+  const expected = info.current ? `${info.current}/qwen/voices` : null;
   warn.textContent = (expected && info.mounts.voices !== expected)
     ? `The TTS voices mount points at ${info.mounts.voices}, not this project. Load the project again to rebind it.`
     : "";
 
+  renderAudioBackend(info.current ? info.audio_backend : null);
   await refreshMigrationBanner(info);
   return info;
 }
+
+// -- audio backend -----------------------------------------------------------
+// Qwen3-TTS + seed-vc or Breeze TTS 2, per project. The server keeps one audio
+// tree per backend, so a switch is a reload into the other tree, never a move.
+
+const BACKEND_NOTES = {
+  qwen: "Qwen3-TTS designs each voice and seed-vc gives it 16 emotion clips; narration picks the clip per line.",
+  breeze: "Breeze TTS 2 designs voices (accents included) and directs every line in free text -- no emotion " +
+          "packs, so the seed_vc step is hidden. Everything Breeze renders is non-commercial: its weights " +
+          "licence covers the audio. Breeze voice design and narration are still being built -- until then " +
+          "those steps refuse to run in this mode.",
+};
+
+function renderAudioBackend(backend) {
+  document.getElementById("backend-row").hidden = !backend;
+  state.audioBackend = backend || "qwen";
+  document.querySelectorAll("[data-backend-choice]").forEach(btn => {
+    const on = btn.dataset.backendChoice === state.audioBackend;
+    btn.classList.toggle("btn-primary", on);
+    btn.classList.toggle("btn-secondary", !on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  document.getElementById("backend-note").textContent = backend ? BACKEND_NOTES[backend] : "";
+  // Inline display, not `hidden`: .ab-step-btn's own display:flex outranks it.
+  document.querySelectorAll("[data-backend-only]").forEach(el => {
+    el.style.display = el.dataset.backendOnly === state.audioBackend ? "" : "none";
+  });
+}
+
+document.querySelectorAll("[data-backend-choice]").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    const backend = btn.dataset.backendChoice;
+    if (backend === state.audioBackend) return;
+    const status = document.getElementById("backend-status");
+    status.textContent = "Switching...";
+    try {
+      await api("/api/audio-backend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backend }),
+      });
+      location.reload();                  // every audio panel belongs to the other tree
+    } catch (e) {
+      status.textContent = e.message;
+    }
+  });
+});
 
 async function refreshMigrationBanner(info) {
   const banner = document.getElementById("migrate-banner");

@@ -195,6 +195,11 @@ def migrate(book_name: str, projects_root=None, vault_path=None, data_dir=None,
     _move_into(src["notes"], book_dst, progress_callback)
     src["notes"].rmdir()
 
+    # The vault kept narration/ and export/ inside the notes tree; in a project
+    # they belong to the Qwen audio tree (projects.BACKENDS) -- everything
+    # rendered before Breeze existed was rendered by Qwen.
+    projects.move_to_backend_layout(project_dir, book_name, progress_callback)
+
     _report(progress_callback, "moving the book text and upload...", step="book")
     for path in sorted(src["book"].glob(_BOOK_FILE_GLOB.format(name=book_name))):
         shutil.move(str(path), str(book_dst / path.name))

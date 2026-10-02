@@ -51,7 +51,7 @@
       <span class="ab-step-num" id="step-num-2">3</span>
       <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">Voice</span><span style="font-size:12px;color:var(--color-neutral-700)">Neutral &amp; emotion pool design</span></span>
     </button>
-    <button class="ab-step-btn" data-step="3">
+    <button class="ab-step-btn" data-step="3" data-backend-only="qwen">
       <span class="ab-step-num" id="step-num-3">4</span>
       <span style="display:flex;flex-direction:column"><span style="font-weight:700;font-size:15px">seed_vc</span><span style="font-size:12px;color:var(--color-neutral-700)">Per-character emotion packs</span></span>
     </button>
@@ -98,6 +98,20 @@
         <span id="project-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
       </div>
       <div id="mount-warning" style="margin-top:6px;font-size:13px;color:var(--color-warn, #c76a00)"></div>
+
+      <!-- Which engine the audio steps use. Each backend keeps its own audio
+           tree inside the project (qwen/, breeze/), so switching moves and
+           deletes nothing -- it only changes which tree Steps 3-6 work in.
+           Elements marked data-backend-only are hidden for the other one. -->
+      <div id="backend-row" style="margin-top:var(--space-4)" hidden>
+        <div class="card-kicker">Audio backend</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px">
+          <button class="btn btn-secondary" data-backend-choice="qwen">Qwen3-TTS + seed-vc</button>
+          <button class="btn btn-secondary" data-backend-choice="breeze">Breeze TTS 2</button>
+          <span id="backend-status" style="font-size:13px;color:var(--color-neutral-700)"></span>
+        </div>
+        <div id="backend-note" style="margin-top:6px;font-size:13px;color:var(--color-neutral-700)"></div>
+      </div>
 
       <hr style="margin:var(--space-6) 0;border:none;border-top:1px solid var(--color-neutral-200)">
 
@@ -472,7 +486,7 @@
         <div id="neutral-voice-list" class="ab-collapse-body collapsed" style="gap:var(--space-3);margin-top:var(--space-3)"></div>
       </div>
 
-      <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)">
+      <div style="margin-top:var(--space-6);border-top:1px solid var(--color-divider);padding-top:var(--space-5)" data-backend-only="qwen">
         <div class="card-kicker">Generic emotion pool</div>
         <div class="card-body">Two synthetic reference identities (Generic Male/Female), 15 emotions each -- shared, project-wide performances that seed_vc (Step 4) converts onto each character's own neutral identity. Not book-specific: generated once and reused across every book.</div>
         <div style="display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-4)">

@@ -25,6 +25,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import audio_backend
 import audio_mastering
 import character_modeling
 import endpoints
@@ -64,6 +65,17 @@ _OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/outp
 # the dry-run's "_dry_run/..." prefix, a sibling of "narration/...", not a
 # child of it.
 _OUTPUT_MOUNT_ROOT = _OUTPUT_ROOT.parent
+
+
+def _mount_root(backend: str = None) -> Path:
+    """Where the TTS servers of `backend` (default: the project's) write their
+    /output, on this side of the mount. Qwen's is _OUTPUT_MOUNT_ROOT -- kept as
+    the module constant it always was, which tests patch -- Breeze's is its own
+    ai-tts link (audio_backend.LINKS)."""
+    backend = audio_backend.resolve(backend)
+    if backend == audio_backend.DEFAULT:
+        return _OUTPUT_MOUNT_ROOT
+    return audio_backend.mount_root(backend, "output")
 
 # Hard cap on items per batch. This is a ceiling, not the real budget --
 # BATCH_CHAR_BUDGET below is what actually decides batch composition,
@@ -168,7 +180,9 @@ def _script_path(vault_path: Path, book_name: str, label: str) -> Path:
 
 
 def _narration_dir(vault_path: Path, book_name: str) -> Path:
-    return vault_path / book_name / "narration"
+    """Manifests, chapter wavs and the accepted flags -- in the active backend's
+    audio tree (audio_backend.book_audio_dir), not among the book's notes."""
+    return audio_backend.book_audio_dir(vault_path, book_name) / "narration"
 
 
 def _manifest_path(vault_path: Path, book_name: str, label: str) -> Path:
@@ -180,7 +194,7 @@ def _chapter_wav_path(vault_path: Path, book_name: str, label: str) -> Path:
 
 
 def _local_output_dir(book_name: str, label: str) -> Path:
-    return _OUTPUT_ROOT / book_name / label
+    return _mount_root() / "narration" / book_name / label
 
 
 def resolve_chapter_audio_path(vault_path: Path, book_name: str, label: str) -> Path | None:
@@ -225,21 +239,25 @@ def voice_fingerprint(voice_name: str) -> str:
     regenerated, which cannot happen mid-render (the TTS model is unloaded
     and reloaded around those stages).
     """
-    if voice_name in _VOICE_FP_CACHE:
-        return _VOICE_FP_CACHE[voice_name]
+    # Keyed by the tree as well as the name: both backends use the same
+    # registry names for different clips.
+    root = voice_paths.root()
+    key = (str(root), voice_name)
+    if key in _VOICE_FP_CACHE:
+        return _VOICE_FP_CACHE[key]
     fingerprint = ""
-    meta = voice_paths.VOICES_ROOT / f"{voice_name}.meta.json"
+    meta = root / f"{voice_name}.meta.json"
     try:
         if meta.is_file():
             fingerprint = hashlib.sha256(meta.read_bytes()).hexdigest()[:16]
         else:
-            wav = voice_paths.VOICES_ROOT / f"{voice_name}.wav"
+            wav = root / f"{voice_name}.wav"
             if wav.is_file():
                 stat = wav.stat()
                 fingerprint = hashlib.sha256(f"{stat.st_size}:{int(stat.st_mtime)}".encode()).hexdigest()[:16]
     except OSError:
         fingerprint = ""
-    _VOICE_FP_CACHE[voice_name] = fingerprint
+    _VOICE_FP_CACHE[key] = fingerprint
     return fingerprint
 
 
@@ -1071,7 +1089,7 @@ def _generate_units_batched(
     generate_chapter_narration's own per-chunk loop already produces, so a
     caller can merge these directly into its chunks_manifest list.
     """
-    local_dir = _OUTPUT_MOUNT_ROOT / output_dir_prefix
+    local_dir = _mount_root() / output_dir_prefix
     groups = {}
     for unit in units:
         key = (unit["voice_name"], unit["seed"], unit["temperature"])
@@ -2028,7 +2046,7 @@ def _pooled_batch_narration(vault_path: Path, book_name: str, works: list, *,
                                       f"and {voices} voice(s) so batches fill to {BATCH_SIZE}."})
 
     staging_prefix = f"narration/{book_name}/_pooled/raw"
-    staging_dir = _OUTPUT_MOUNT_ROOT / staging_prefix
+    staging_dir = _mount_root() / staging_prefix
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     def _distribute(batch_results):
