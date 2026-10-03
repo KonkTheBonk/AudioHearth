@@ -234,35 +234,45 @@ def voice_fingerprint(voice_name: str) -> str:
     missing -- an unknown fingerprint must not invalidate anything, since the
     voice being absent is already reported separately as a blocked chunk.
 
-    Cached per process: a chapter asks for the same handful of voices
-    hundreds of times, and the answer only changes when a voice is
-    regenerated, which cannot happen mid-render (the TTS model is unloaded
-    and reloaded around those stages).
+    Cached, because a chapter asks for the same handful of voices hundreds
+    of times -- but only for as long as the files it was computed from are
+    unchanged. The cache used to be trusted until the process ended, so a
+    voice regenerated between two renders in one server process kept its old
+    fingerprint and every clip made with the replaced voice was reused
+    (issue #29). A stat per call is what that costs; the hash is redone only
+    when the sidecar or the wav changed.
     """
     # Keyed by the tree as well as the name: both backends use the same
     # registry names for different clips.
     root = voice_paths.root()
     key = (str(root), voice_name)
-    if key in _VOICE_FP_CACHE:
-        return _VOICE_FP_CACHE[key]
-    fingerprint = ""
     meta = root / f"{voice_name}.meta.json"
+    wav = root / f"{voice_name}.wav"
     try:
-        if meta.is_file():
+        source = meta if meta.is_file() else wav if wav.is_file() else None
+        stat = source.stat() if source else None
+    except OSError:
+        source = stat = None
+    signature = (str(source), stat.st_size, stat.st_mtime_ns) if stat else None
+    cached = _VOICE_FP_CACHE.get(key)
+    if cached and cached[0] == signature:
+        return cached[1]
+    fingerprint = ""
+    try:
+        if source is meta:
             fingerprint = hashlib.sha256(meta.read_bytes()).hexdigest()[:16]
-        else:
-            wav = root / f"{voice_name}.wav"
-            if wav.is_file():
-                stat = wav.stat()
-                fingerprint = hashlib.sha256(f"{stat.st_size}:{int(stat.st_mtime)}".encode()).hexdigest()[:16]
+        elif source is wav:
+            fingerprint = hashlib.sha256(f"{stat.st_size}:{int(stat.st_mtime)}".encode()).hexdigest()[:16]
     except OSError:
         fingerprint = ""
-    _VOICE_FP_CACHE[key] = fingerprint
+    _VOICE_FP_CACHE[key] = (signature, fingerprint)
     return fingerprint
 
 
 def reset_voice_fingerprints() -> None:
-    """Drop the cache -- call after regenerating voices in-process."""
+    """Drop the cache. Not needed for correctness any more (an entry is only
+    used while its files are unchanged); a project or backend switch still
+    calls it so the cache doesn't keep entries for a tree no longer in use."""
     _VOICE_FP_CACHE.clear()
 
 

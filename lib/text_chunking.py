@@ -182,7 +182,14 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
         # where the cost is a 650 ms pause inserted twice mid-sentence.
         pending_chapter, pending_break = opens_chapter, opens_paragraph
         for piece in _split_long_sentence(sentence, max_chars):
-            boundary_changed = speaker != current_speaker or emotion != current_emotion
+            # A chapter's opening line always starts a chunk. Merged into the
+            # chunk before it (same speaker and emotion -- the narrator,
+            # nearly always), the chunk adopted the mark and the chapter
+            # began up to ~300 characters early: in the m4b, and in the
+            # per-chapter export, which cut the previous chapter's last words
+            # into the next file (issue #59).
+            boundary_changed = (speaker != current_speaker or emotion != current_emotion
+                                or pending_chapter is not None)
             if boundary_changed:
                 flush()
                 current_text = piece
@@ -242,11 +249,16 @@ def _absorb_stubs(chunks: list, min_chars: int, max_chars: int) -> list:
         for i, (text, speaker, emotion, opens_paragraph, opens_chapter) in enumerate(chunks):
             if len(text) >= min_chars:
                 continue
+            # Never across a chapter start: the later of the two may not open a
+            # chapter, or the merged chunk would carry its mark onto the
+            # previous chapter's text. A heading stub still joins the chunk
+            # AFTER it, which is its own chapter.
             candidates = [
                 j for j in (i - 1, i + 1)
                 if 0 <= j < len(chunks)
                 and chunks[j][1] == speaker
                 and len(text) + 1 + len(chunks[j][0]) <= max_chars
+                and not chunks[max(i, j)][4]
             ]
             if not candidates:
                 continue

@@ -186,7 +186,7 @@ def _marks_from_control_lines(vault_path: Path, book_name: str, unit: dict,
     recorded in the script.
 
     No text matching here: the control lines already say which chunk opens
-    which chapter, and pacing.chunk_offsets says where that chunk begins in
+    which chapter, and pacing.timeline says where that chunk begins in
     the assembled audio -- walking the same trim and gap rules as assemble(),
     so a marker cannot drift from what a player hears.
     """
@@ -203,7 +203,7 @@ def _marks_from_control_lines(vault_path: Path, book_name: str, unit: dict,
         normalized_dir = narration._local_output_dir(book_name, unit["label"]) / "normalized"
         paths = [normalized_dir / clips[c["index"]].name for c in ordered]
         paths = [p if p.is_file() else clips[c["index"]] for p, c in zip(paths, ordered)]
-        times = pacing.chunk_offsets(paths, ordered, pacing.load_settings(vault_path, book_name))
+        times, end = pacing.timeline(paths, ordered, pacing.load_settings(vault_path, book_name))
     except Exception:
         return []
 
@@ -230,21 +230,16 @@ def _marks_from_control_lines(vault_path: Path, book_name: str, unit: dict,
     # is a promise about where something is; one that is minutes out is worse
     # than a chapter missing from the contents, so an untrustworthy timeline
     # is dropped rather than published.
+    # Compared on where the reconstructed timeline ENDS, walked with the same
+    # rules as the offsets. It used to be the last clip's start plus a guess
+    # at that clip's length (the gap between the two clips before it), so a
+    # short clip followed by a long last one predicted a file far too short
+    # and correct marks were thrown away (issue #74).
     if file_seconds and rendered_indexes:
-        last = rendered_indexes[-1]
-        predicted = offset_by_index[last] + _clip_seconds(offset_by_index, times, ordered, last)
         allowed = max(MARKER_DRIFT_FLOOR, file_seconds * MARKER_DRIFT_TOLERANCE)
-        if abs(predicted - file_seconds) > allowed:
+        if abs(end - file_seconds) > allowed:
             return []
     return marks
-
-
-def _clip_seconds(offset_by_index: dict, times: list, ordered: list, index: int) -> float:
-    """Length of the last clip, inferred from the offsets already computed."""
-    positions = [t for t in times if t is not None]
-    if len(positions) < 2:
-        return 0.0
-    return max(0.0, positions[-1] - positions[-2])
 
 
 # Playback speed applied at export (2026-10-03): Breeze reads this book

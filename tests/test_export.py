@@ -364,6 +364,53 @@ def test_a_real_m4b_at_speed_is_shorter_and_its_markers_follow():
         check("reported length", round(result["seconds"], 2), 3.2)
 
 
+def test_correct_marks_survive_a_long_last_clip():
+    """Issue #74: the drift check guessed the last clip's length from the gap
+    between the two clips before it, so a 2 s clip followed by a 20 s one
+    "predicted" a ~4 s file and threw away marks that were exactly right.
+    Real wavs and the real pacing walk; only the unit lookups are stubbed."""
+    import tempfile
+    import wave
+    import numpy as np
+    import narration
+    import pacing
+
+    tmp = Path(tempfile.mkdtemp())
+
+    def tone(path, seconds):
+        t = np.arange(int(24000 * seconds)) / 24000
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes((0.3 * np.sin(2 * np.pi * 220 * t) * 32767).astype(np.int16).tobytes())
+
+    tone(tmp / "0000.wav", 2.0)
+    tone(tmp / "0001.wav", 20.0)
+    units = [{"index": 0, "text": "The end of one.", "character": "NARRATOR", "chapter_start": None},
+             {"index": 1, "text": "Chapter Two opens.", "character": "NARRATOR",
+              "chapter_start": {"index": 2, "title": "Chapter Two"}}]
+    clips = {0: tmp / "0000.wav", 1: tmp / "0001.wav"}
+    file_seconds = pacing.assemble([clips[0], clips[1]], units, tmp / "chapter.wav")["seconds"]
+
+    saved = {name: getattr(narration, name) for name in (
+        "_read_script", "_registered_voices", "resolve_chapter_units", "rendered_clip_paths", "_local_output_dir")}
+    narration._read_script = lambda *a, **k: []
+    narration._registered_voices = lambda *a, **k: set()
+    narration.resolve_chapter_units = lambda *a, **k: {"units": units}
+    narration.rendered_clip_paths = lambda *a, **k: clips
+    narration._local_output_dir = lambda *a, **k: tmp / "no-normalized-copies"
+    try:
+        marks = export._marks_from_control_lines(tmp, "Book", {"label": "1-2"}, [], "Chapter One",
+                                                 file_seconds=file_seconds)
+    finally:
+        for name, fn in saved.items():
+            setattr(narration, name, fn)
+    check("the correct mark survives the drift check", [title for _, title in marks], ["Chapter Two"])
+    check("it sits where the second clip starts",
+          marks and round(marks[0][0], 2) == round(pacing.chunk_offsets([clips[0], clips[1]], units)[1], 2), True)
+
+
 def test_a_volume_with_no_rendered_audio_refuses():
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:

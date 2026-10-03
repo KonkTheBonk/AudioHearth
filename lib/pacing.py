@@ -155,13 +155,22 @@ def chunk_offsets(clips: list, units: list, settings: dict = None) -> list:
     assemble() without writing audio, so a caller can ask "how far into this
     chapter does chunk N start" -- which is what places a chapter marker on
     a boundary that falls in the middle of an extraction unit.
+    """
+    return timeline(clips, units, settings)[0]
+
+
+def timeline(clips: list, units: list, settings: dict = None) -> tuple:
+    """(chunk_offsets, end): the offsets above, plus where the assembled
+    chapter ends -- what a caller checks the real file's duration against.
 
     Must stay in lockstep with assemble(); both walk the clips through
     trim_clip() and gap_for() in the same order, so a change to one that is
-    not made to the other would silently move every marker.
+    not made to the other would silently move every marker. That includes
+    the first gap: assemble() inserts one only after a clip it kept, so a
+    leading clip that trims to nothing adds no gap here either.
     """
     settings = {**DEFAULTS, **(settings or {})}
-    offsets, position, previous = [], 0.0, None
+    offsets, position, previous, started = [], 0.0, None, False
     for path, unit in zip(clips, units):
         audio, rate, _ = _read_wav(Path(path))
         clip = trim_clip(audio, rate, settings)
@@ -169,12 +178,12 @@ def chunk_offsets(clips: list, units: list, settings: dict = None) -> list:
             offsets.append(None)
             continue
         gap_ms, _ = gap_for(previous, unit, settings)
-        if gap_ms > 0 and offsets:
+        if gap_ms > 0 and started:
             position += gap_ms / 1000
         offsets.append(position)
         position += clip.size / rate
-        previous = unit
-    return offsets
+        previous, started = unit, True
+    return offsets, position
 
 
 def assemble(clips: list, units: list, destination: Path, settings: dict = None) -> dict:
