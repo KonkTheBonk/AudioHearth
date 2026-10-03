@@ -30,13 +30,14 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import seed_vc  # noqa: E402
+import vault  # noqa: E402
 from score_expressiveness import f0_stats, EMOTIONS, BASELINE  # noqa: E402
 
 BOOK = "Brightblade-Jez Cajiao"
 # Server-side paths: inputs resolve under /voices, outputs under /output.
 SOURCE_DIR = f"{BOOK}/emotion_references/Generic Male"
 TARGET = f"{BOOK}/main_characters/Jack Sanguis/neutral.wav"
-OUT_HOST = Path("/mnt/SteamSSD/ai-tts/output/vc_sweep")
+OUT_HOST = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "vc_sweep"
 OUT_SERVER = "vc_sweep"
 
 
@@ -64,7 +65,7 @@ def main():
                     help="also swept, at the best-scoring step count")
     args = ap.parse_args()
 
-    target_f0 = f0_stats(Path("/mnt/SteamSSD/ai-tts/voices") / TARGET)
+    target_f0 = f0_stats(vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices") / TARGET)
     OUT_HOST.mkdir(parents=True, exist_ok=True)
     sources = [f"{SOURCE_DIR}/{e}.wav" for e in EMOTIONS]
     results = []

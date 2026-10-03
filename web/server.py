@@ -13,6 +13,7 @@ import difflib
 import hashlib
 import json
 import logging
+import logging.handlers
 import re
 import shutil
 import subprocess
@@ -98,7 +99,8 @@ _visitor_log = logging.getLogger("audiobook.visitors")
 _visitor_log.setLevel(logging.INFO)
 _visitor_log.propagate = False  # the file is its own stream, not console noise
 if access.ACCESS_LOG_PATH:
-    _visitor_handler = logging.FileHandler(access.ACCESS_LOG_PATH, encoding="utf-8")
+    _visitor_handler = logging.handlers.RotatingFileHandler(
+        access.ACCESS_LOG_PATH, maxBytes=10_000_000, backupCount=5, encoding="utf-8")
     _visitor_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     _visitor_log.addHandler(_visitor_handler)
 

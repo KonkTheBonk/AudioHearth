@@ -51,6 +51,9 @@ def path_lock(path: Path) -> threading.Lock:
     seed write vs. a concurrent PATCH/merge on the same characters.json).
     Only needs to be held for the read+mutate+write itself, never across a
     slow network/LLM/TTS call.
+    The lock is per process only: a second app instance on the same project
+    is safe only because it stays read-only; anything that lets that instance
+    write would need a cross-process lock.
     """
     resolved = Path(path).resolve()
     with _locks_guard:

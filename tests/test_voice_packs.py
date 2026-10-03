@@ -151,6 +151,28 @@ def test_case_and_punctuation_still_count_as_owned():
 
 # -- import -----------------------------------------------------------------
 
+def test_importing_a_pack_onto_itself_preserves_its_audio():
+    root, folder = sandbox()
+    neutral = folder / "neutral.wav"
+    original_bytes = neutral.read_bytes()
+    recorder, original_tts = stub_tts()
+    try:
+        try:
+            voice_packs.import_pack(
+                root, BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+                BOOK, voice_paths.MAIN_CHARACTERS, "Jack Sanguis",
+            )
+        except ValueError as e:
+            assert str(e) == "That is the same voice -- nothing to import."
+        else:
+            raise AssertionError("importing a voice pack onto itself was accepted")
+        assert neutral.is_file(), "self-import deleted the neutral clip"
+        assert neutral.read_bytes() == original_bytes, "self-import changed the neutral clip"
+        assert not recorder.calls, "self-import registered voices before refusing"
+    finally:
+        restore_tts(original_tts)
+
+
 def test_import_registers_every_clip_under_the_DESTINATION_name():
     """A registry name embeds <book>/<category>/<character>, so a copied clip
     is inert until the server is told about it under the name narration will

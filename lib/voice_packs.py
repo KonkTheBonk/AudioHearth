@@ -309,6 +309,8 @@ def import_pack(src_root: Path, src_book: str, src_category: str, src_name: str,
             progress_callback({"message": message, **extra})
 
     dst = voice_paths.folder(dst_book, dst_category, dst_name)
+    if src.resolve() == dst.resolve():
+        raise ValueError("That is the same voice -- nothing to import.")
     # Clear whatever is there first, registrations included, so an import over
     # a half-finished pack cannot leave one emotion from the previous identity
     # behind -- a single stale clip is one line in the wrong voice, which is

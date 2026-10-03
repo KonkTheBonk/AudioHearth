@@ -42,7 +42,10 @@ from pathlib import Path
 import numpy as np
 import parselmouth
 
-PACK = Path("/mnt/SteamSSD/ai-tts/output/expressiveness_pack")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import vault  # noqa: E402
+
+PACK = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "expressiveness_pack"
 EMOTIONS = ("furious", "tense", "despairing")
 
 # Baselines measured on the shipped pipeline, for comparison.

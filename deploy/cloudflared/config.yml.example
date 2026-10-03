@@ -14,6 +14,9 @@ credentials-file: /home/<YOUR-USER>/.cloudflared/<TUNNEL-UUID>.json
 
 ingress:
   # The read-only instance, bound to loopback so it is not on the LAN at all.
+  # Keep it read-only: path locks are per process, so a second instance on the
+  # same project is safe only while it cannot write. Allowing writes here
+  # would need a cross-process lock.
   - hostname: audiobook.example.com
     service: http://127.0.0.1:8001
     originRequest:

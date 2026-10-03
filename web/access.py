@@ -165,15 +165,15 @@ def _password_matches(authorization: str | None) -> bool:
     user, sep, supplied = decoded.partition(":")
     if not sep:
         return False
-    user_ok = hmac.compare_digest(user, USERNAME)
-    pass_ok = hmac.compare_digest(supplied, PASSWORD)
+    user_ok = hmac.compare_digest(user.encode("utf-8"), USERNAME.encode("utf-8"))
+    pass_ok = hmac.compare_digest(supplied.encode("utf-8"), PASSWORD.encode("utf-8"))
     return user_ok and pass_ok
 
 
 def _token_matches(candidate: str | None) -> bool:
     if LINK_TOKEN is None or not candidate:
         return False
-    return hmac.compare_digest(candidate, LINK_TOKEN)
+    return hmac.compare_digest(candidate.encode("utf-8"), LINK_TOKEN.encode("utf-8"))
 
 
 # What authenticate() reports back, so the caller doesn't re-derive it.

@@ -29,11 +29,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 from vault import default_vault
+import vault
 
 VAULT = default_vault()
 BOOK = "Brightblade-Jez Cajiao"
-OUT_ROOT = Path("/mnt/SteamSSD/ai-tts/output/narration") / BOOK
-DEST = Path("/mnt/SteamSSD/ai-tts/output/chunk_window_test")
+OUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "narration" / BOOK
+DEST = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "chunk_window_test"
 
 
 def clear(label):

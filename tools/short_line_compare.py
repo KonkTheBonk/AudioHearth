@@ -22,12 +22,16 @@ import argparse
 import json
 import random
 import subprocess
+import sys
 import wave
 import contextlib
 from pathlib import Path
 
-SRC = Path("/mnt/SteamSSD/ai-tts/output/short_line_ab2")
-OUT = Path("/mnt/SteamSSD/ai-tts/output/short_line_compare")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+import vault  # noqa: E402
+
+SRC = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "short_line_ab2"
+OUT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "short_line_compare"
 GAP_SECONDS = 0.7
 
 

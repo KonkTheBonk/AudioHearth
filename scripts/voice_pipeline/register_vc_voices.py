@@ -27,11 +27,12 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import resource_monitor  # noqa: E402
 import tts  # noqa: E402
+import vault  # noqa: E402
 
 CHARACTER_NAME = "Sir Roger de Toumeville"
-VOICES_DIR = Path("/mnt/SteamSSD/ai-tts/voices")
-V1_DIR = Path("/mnt/SteamSSD/ai-tts/output/vc-test")
-V2_DIR = Path("/mnt/SteamSSD/ai-tts/output/v1-vs-v2")
+VOICES_DIR = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices")
+V1_DIR = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "vc-test"
+V2_DIR = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "v1-vs-v2"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
