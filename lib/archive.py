@@ -179,32 +179,67 @@ def restore(archive_path, projects_root, progress_callback=None,
     archive_path = Path(archive_path).expanduser().resolve()
     projects_root = Path(projects_root).expanduser().resolve()
     manifest = inspect(archive_path)
-    folder = name or manifest.get("folder") or manifest.get("project")
+    original_folder = manifest.get("folder") or manifest.get("project")
+    folder = name or original_folder
+    for value in (original_folder, folder):
+        if not isinstance(value, str) or not value or value in (".", "..") or Path(value).name != value:
+            raise ValueError("The archive and restored project names must be single folder names.")
     project_dir = projects_root / folder
     if project_dir.exists():
         raise FileExistsError(f"{project_dir} already exists.")
 
+    relatives = manifest.get("flac_from_wav", [])
+    # Check the entire manifest before extracting or decoding anything.
+    _restore_audio_paths(project_dir, relatives)
     projects_root.mkdir(parents=True, exist_ok=True)
     _report(progress_callback, f"extracting into {project_dir}...", step="extract")
-    with tarfile.open(archive_path, "r") as tar:
-        members = [m for m in tar.getmembers() if _safe_member(m, folder)]
-        # `filter="data"` is the 3.12+ default-in-waiting: it strips absolute
-        # paths, "..", device nodes and setuid bits. Passed explicitly so the
-        # behaviour does not depend on the interpreter's version.
-        tar.extractall(projects_root, members=members, filter="data")
+    with tempfile.TemporaryDirectory(prefix=".restore-", dir=projects_root) as staging:
+        restored = Path(staging) / original_folder
+        with tarfile.open(archive_path, "r") as tar:
+            members = [m for m in tar.getmembers() if _safe_member(m, original_folder)]
+            if not members:
+                raise ValueError("The archive contains no files under its declared project folder.")
+            # Keep the original names during extraction so hard links still
+            # find their targets. The completed tree is renamed below.
+            tar.extractall(staging, members=members, filter="data")
 
-    flac_paths = [(project_dir / Path(rel).with_suffix(".flac"), project_dir / rel)
-                  for rel in manifest.get("flac_from_wav", [])]
-    jobs = [(src, dst) for src, dst in flac_paths if src.is_file()]
-    if jobs:
-        _map_parallel(_to_wav, jobs, workers, progress_callback, "decoded")
-        for src, _ in jobs:
-            src.unlink(missing_ok=True)
+        if not restored.is_dir() or restored.is_symlink():
+            raise ValueError("The archive's project root must be a real directory.")
+        # Recheck after extraction: a symlink can change where a safe-looking
+        # relative path resolves. Validate every source AND destination before
+        # the first conversion or deletion.
+        flac_paths = _restore_audio_paths(restored, relatives)
+        jobs = [(src, dst) for src, dst in flac_paths if src.is_file()]
+        if jobs:
+            _map_parallel(_to_wav, jobs, workers, progress_callback, "decoded")
+            for src, _ in jobs:
+                src.unlink(missing_ok=True)
 
-    (project_dir / MANIFEST_NAME).unlink(missing_ok=True)
-    missing = [str(dst) for _, dst in flac_paths if not dst.is_file()]
+        (restored / MANIFEST_NAME).unlink(missing_ok=True)
+        missing = [str(project_dir / dst.relative_to(restored))
+                   for _, dst in flac_paths if not dst.is_file()]
+        if project_dir.exists():
+            raise FileExistsError(f"{project_dir} already exists.")
+        restored.rename(project_dir)
     _report(progress_callback, f"restored {len(jobs)} clip(s)", step="done")
     return {"project_dir": str(project_dir), "clips": len(jobs), "missing": missing}
+
+
+def _restore_audio_paths(project_dir: Path, relatives: list) -> list:
+    """Resolve manifest audio paths only inside this restored project."""
+    root = project_dir.resolve()
+    paths = []
+    if not isinstance(relatives, list):
+        raise ValueError("The archive's flac_from_wav must be a list of relative paths.")
+    for rel in relatives:
+        if not isinstance(rel, str) or not rel or Path(rel).is_absolute():
+            raise ValueError(f"Unsafe archive audio path: {rel!r}")
+        dst = project_dir / rel
+        src = dst.with_suffix(".flac")
+        if any(p.resolve() == root or not p.resolve().is_relative_to(root) for p in (src, dst)):
+            raise ValueError(f"Archive audio path escapes the restored project: {rel!r}")
+        paths.append((src, dst))
+    return paths
 
 
 def _safe_member(member: tarfile.TarInfo, folder: str) -> bool:

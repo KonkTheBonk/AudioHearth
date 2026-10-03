@@ -3172,13 +3172,14 @@ def get_characters():
     path = _characters_path(name)
     if not path.is_file():
         return {"characters": [], "stats": _character_stats([], name)}
-    characters = json.loads(path.read_text(encoding="utf-8"))
-    # Self-healing, not a one-time migration: catches both a book cooked
-    # before the narrator was seeded by default and, harmlessly, every
-    # book cooked after (already-present check makes this a no-op then).
-    characters, inserted = character_modeling.ensure_narrator(characters)
-    if inserted:
-        fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
+    with fileio.path_lock(path):
+        characters = json.loads(path.read_text(encoding="utf-8"))
+        # Self-healing, not a one-time migration: catches both a book cooked
+        # before the narrator was seeded by default and, harmlessly, every
+        # book cooked after (already-present check makes this a no-op then).
+        characters, inserted = character_modeling.ensure_narrator(characters)
+        if inserted:
+            fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
     return {"characters": characters, "stats": _character_stats(characters, name)}
 
 
@@ -4277,6 +4278,16 @@ class MergeRequest(BaseModel):
     merged: dict  # the final character, built client-side by the merge-diff modal (see app.js)
 
 
+def _backup_characters(path: Path) -> None:
+    """Keep the previous cast beside it before a destructive edit.
+
+    Called under path_lock, like the migration's shared-file snapshots;
+    timestamps keep successive edits from replacing the previous backup.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    shutil.copyfile(path, path.with_name(f"{path.name}.{stamp}.backup"))
+
+
 @app.post("/api/characters/merge")
 def merge_characters(req: MergeRequest):
     """Replace the characters at `req.indices` with the single character
@@ -4315,6 +4326,7 @@ def merge_characters(req: MergeRequest):
 
         indices = set(req.indices)
         result = [req.merged] + [c for i, c in enumerate(all_characters) if i not in indices]
+        _backup_characters(path)
         fileio.atomic_write_text(path, json.dumps(result, indent=2, ensure_ascii=False))
     return {"characters": result}
 
@@ -4907,6 +4919,8 @@ def classify_cast(req: ClassifyCastRequest):
 
     cursor = {}
     applied = []
+    with fileio.path_lock(path):
+        _backup_characters(path)
     for index, character in enumerate(characters):
         if character["name"] == character_modeling.NARRATOR_NAME:
             continue

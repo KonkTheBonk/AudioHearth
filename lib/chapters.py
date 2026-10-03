@@ -160,8 +160,11 @@ def extract_epub(input_path: str) -> tuple:
     text_parts = []
     headings = []
     offset = 0
-    for item in book.get_items_of_type(ebooklib.ITEM_DOCUMENT):
-        href = item.get_name().split("/")[-1]
+    for item_id, _linear in book.spine:
+        item = book.get_item_with_id(item_id)
+        if item is None or item.get_type() != ebooklib.ITEM_DOCUMENT:
+            continue
+        href = item.get_name().split("#")[0]
         soup = BeautifulSoup(item.get_content(), "html.parser")
         chunk_text = re.sub(r"\n{2,}", "\n\n", soup.get_text(separator="\n").strip())
         if not chunk_text:
