@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 import httpx
-from openai import APIError, OpenAI
+from openai import APIConnectionError, APIError, OpenAI
 
 import endpoints
 import vault
@@ -618,7 +618,11 @@ def chat(
 def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperature, label,
              progress_callback) -> str:
     """chat()'s request and its reporting, against one chosen backend."""
-    client = OpenAI(base_url=url, api_key="not-needed")
+    # max_retries=0: chat_with_retry owns retries. The SDK's own two retried a
+    # timed-out call twice more and a context-exceeded 500 twice before the
+    # caller could classify it as permanent (issue #31).
+    client = OpenAI(base_url=url, api_key="not-needed", max_retries=0,
+                    timeout=httpx.Timeout(call_timeout(prompt, system, max_tokens), connect=CONNECT_TIMEOUT))
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
@@ -749,6 +753,34 @@ def parse_json_object(response: str):
 # 100,096-token slot, prompt under 1,000 tokens, and every failure landing on
 # exactly 10,000 -- ~96k of the slot unused while calls died at the ceiling.
 DEFAULT_RUNAWAY_CEILING = 32000
+
+# How long one call may take before the client gives up on it (issue #31).
+# max_tokens is the runaway bound; the timeout must never be the tighter one.
+# The SDK's default was 600 s for every call, which a legitimate answer
+# outruns: the slowest calls in the llama.cpp logs (2026-10-03, every call of
+# 500+ tokens since the last restart) decoded at 36 tok/s on the R9700 and
+# 49 on the 4070 under a full pool, so CHUNK_MAX_TOKENS' 32,000 alone needs
+# ~15 minutes and B1/B2's 124,000 (clamped to the slot) far more. Sized from
+# a floor well under the slowest measured speed, because a request also
+# waits in the server's queue when every slot of its backend is busy.
+FLOOR_DECODE_TOK_S = 20
+FLOOR_PREFILL_TOK_S = 200     # measured 1,500+ tok/s; a cold slot is slower
+TIMEOUT_SLACK_SECONDS = 120   # connection, a model still loading
+CONNECT_TIMEOUT = 10
+
+
+def call_timeout(prompt: str, system: str, max_tokens: int) -> float:
+    """Seconds one chat call may run: time to read the prompt and generate
+    max_tokens at the slowest plausible speed, plus slack."""
+    prompt_tokens = (len(prompt or "") + len(system or "")) / CHARS_PER_TOKEN
+    return TIMEOUT_SLACK_SECONDS + prompt_tokens / FLOOR_PREFILL_TOK_S + max_tokens / FLOOR_DECODE_TOK_S
+
+
+# A call that could not reach its server (a container restarting after an OOM
+# or a force-stop) waits this much more on each retry. The SDK used to back
+# off for it; without that, every retry failed against the same restart.
+CONNECTION_BACKOFF_SECONDS = 5
+
 
 # Held back from the slot for the prompt's own growth (a rolling tail, a
 # character list that grows with a series) and for tokenizer estimate error.
@@ -909,7 +941,13 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
             if is_context_exceeded_error(e):
                 print(f"  {label}: prompt too large for the model's context window ({len(prompt)} chars) -- {e}")
                 return None
-            print(f"  {label}: API error on attempt {attempt + 1}/{max_retries}: {e!r}")
+            note = f"  {label}: API error on attempt {attempt + 1}/{max_retries}: {e!r}"
+            if chat_kwargs.get("progress_callback"):
+                chat_kwargs["progress_callback"]({"message": note, "api_error": True})
+            else:
+                print(note)
+            if isinstance(e, APIConnectionError) and attempt + 1 < max_retries:
+                time.sleep(CONNECTION_BACKOFF_SECONDS * (attempt + 1))
             continue
         parsed = parse_fn(response)
         if parsed is not None:
