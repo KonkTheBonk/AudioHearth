@@ -25,6 +25,8 @@ doubling rule in particular is validated against a small number of
 confirmed positives, so acting on it automatically would pay for false
 positives invisibly.
 """
+import difflib
+
 import audio_qc
 import validation
 import character_modeling
@@ -133,17 +135,43 @@ def _check_script_coverage(status: dict) -> dict | None:
     re-chunk the named chapter, which the chapter list already offers per
     chapter. Re-rendering will not help -- the words are not in the script
     to render.
+
+    Measured on the PRISTINE script, the chunker's own output (issue #48).
+    Measured on the narrated text, a rewrite that dropped words read as the
+    chunker's gap and offered Re-chunk -- on Brightblade, all 6 findings --
+    which discards the accepted rewrites and every speaker fix while the
+    rewrite pass would put the damage straight back. That case is
+    _check_rewrite_coverage's.
     """
     gaps = status.get("missing_text") or []
     if not gaps:
         return None
-    longest = gaps[0]
-    n = len(longest.split())
-    return {"detail": f"{n} consecutive words of the book are missing from this chapter's script "
-                      f"(\u201c{longest[:80]}\u2026\u201d)"
-                      + (f", plus {len(gaps) - 1} shorter gap(s)" if len(gaps) > 1 else "")
-                      + " -- re-chunk this chapter to recover them",
+    return {"detail": _gap_detail(gaps, "of the book are missing from this chapter's script")
+                      + " -- the chunker left them out; re-chunk this chapter to recover them",
             "action": "rechunk", "labels": [status.get("label")]}
+
+
+def _check_rewrite_coverage(status: dict) -> dict | None:
+    """Words the chunker's script has and the narrated text does not: an
+    accepted rewrite removed them (issue #48).
+
+    validation.rewrite_problems now keeps such an edit out at generation and
+    in flatten() (#46), so this is the net under that one. No Re-chunk here:
+    the script is complete, and re-chunking would throw away the rewrites
+    and speaker fixes without touching the pass that caused it.
+    """
+    gaps = status.get("rewrite_lost") or []
+    if not gaps:
+        return None
+    return {"detail": _gap_detail(gaps, "are in this chapter's script but not in what gets narrated")
+                      + " -- an accepted rewrite removed them. Review or re-run the rewrite pass "
+                        "for this chapter; re-chunking would not help."}
+
+
+def _gap_detail(gaps: list, what: str) -> str:
+    longest = gaps[0]
+    return (f"{len(longest.split())} consecutive words {what} (\u201c{longest[:80]}\u2026\u201d)"
+            + (f", plus {len(gaps) - 1} shorter gap(s)" if len(gaps) > 1 else ""))
 
 
 GATE_CHECKS = [
@@ -161,6 +189,8 @@ GATE_CHECKS = [
     # and no amount of re-rendering adds words the script never had.
     {"id": "script_coverage", "label": "Text missing from the script", "severity": "warn",
      "blocks_audio_checks": False, "run": _check_script_coverage},
+    {"id": "rewrite_coverage", "label": "Text removed by a rewrite", "severity": "warn",
+     "blocks_audio_checks": False, "run": _check_rewrite_coverage},
 ]
 
 
@@ -214,6 +244,45 @@ def describe() -> list:
             for c in checks]
 
 
+def measure_coverage(vault_path, book_name: str, label: str, source: str) -> dict:
+    """{missing_text, rewrite_lost} for one unit; {} when it has no usable script.
+
+    Two comparisons, so each gap is blamed on what caused it: the source
+    against the chunker's own script, then that script against the narrated
+    (flattened) text.
+    """
+    try:
+        pristine = narration._read_script(vault_path, book_name, label, pristine=True)
+        narrated = narration._read_script(vault_path, book_name, label)
+    except Exception:
+        return {}         # not chunked yet, or an older schema
+    chunked = _joined(pristine)
+    return {"missing_text": _long_gaps(source, chunked), "rewrite_lost": _dropped_runs(chunked, _joined(narrated))}
+
+
+def _joined(lines: list) -> str:
+    return " ".join(str(l.get("text") or "") for l in lines)
+
+
+def _long_gaps(source: str, produced: str) -> list:
+    return [g for g in validation.missing_runs(source, produced) if len(g.split()) > validation.MAX_MISSING_RUN]
+
+
+def _dropped_runs(chunked: str, narrated: str) -> list:
+    """Runs a rewrite removed with nothing in their place, longest first.
+
+    Not missing_runs: a rewrite REPLACES words all the time (a dialect line
+    spelled out in plain English), and only the words it removed beyond what
+    it put back are lost -- validation.rewrite_problems' rule, per chapter.
+    """
+    src, out = validation.prose_words(chunked), validation.prose_words(narrated)
+    runs = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, src, out, autojunk=False).get_opcodes():
+        if tag in ("delete", "replace") and (i2 - i1) - (j2 - j1) > validation.MAX_MISSING_RUN:
+            runs.append(" ".join(src[i1:i2]))
+    return sorted(runs, key=lambda g: -len(g.split()))
+
+
 def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: list, *,
              progress_callback=None, cancel_event=None) -> dict:
     """Run every check over every chapter. Returns one report.
@@ -238,17 +307,7 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
         span = spans.get(status.get("label"))
         if not span:
             continue
-        try:
-            # The flattened script -- accepted rewrites included -- because
-            # that is the text that gets narrated. Comparing against the
-            # pristine file would report edits as missing text.
-            lines = narration._read_script(vault_path, book_name, status["label"])
-        except Exception:
-            continue          # not chunked yet, or an older schema
-        produced = " ".join(str(l.get("text") or "") for l in lines)
-        gaps = validation.missing_runs(text[span[0]:span[1]], produced)
-        status["missing_text"] = [g for g in gaps
-                                  if len(g.split()) > validation.MAX_MISSING_RUN]
+        status.update(measure_coverage(vault_path, book_name, status["label"], text[span[0]:span[1]]))
 
     report(f"Checking {len(statuses)} chapter(s)...", current=0, total=len(statuses))
 

@@ -1388,7 +1388,8 @@ def stale_patch_entries(vault_path: Path, book_name: str, label: str) -> list:
     return _STALE_PATCHES.get((str(vault_path), book_name, label), [])
 
 
-def _read_script(vault_path: Path, book_name: str, label: str, backend: str = None) -> list:
+def _read_script(vault_path: Path, book_name: str, label: str, backend: str = None,
+                 pristine: bool = False) -> list:
     """Reads and validates one chapter's script JSON. Raises
     ChapterNotReadyError (not FileNotFoundError/KeyError) for either "not
     chunked yet" or "on the pre-emotion schema" -- most non-active-book
@@ -1396,6 +1397,10 @@ def _read_script(vault_path: Path, book_name: str, label: str, backend: str = No
     key at all), and this must be detected defensively rather than assumed
     away, or generalizing to "every chapter in the book" would crash the
     first time it hits one.
+
+    `pristine` returns the chunker's own lines, no rewrite layer applied --
+    for telling what the chunker produced from what a rewrite changed (the
+    QC coverage checks). Everything that narrates reads the flattened lines.
     """
     path = _script_path(vault_path, book_name, label)
     if not path.is_file():
@@ -1416,6 +1421,8 @@ def _read_script(vault_path: Path, book_name: str, label: str, backend: str = No
         raise ChapterNotReadyError(
             f"Chapter {label}'s script is on an older schema (no per-line emotion) -- re-run scene chunking for it."
         )
+    if pristine:
+        return lines
     # Accepted rewrite passes (script_enhancement.py) are stored as sparse
     # patches and flattened HERE, deliberately, rather than at the call sites:
     # every consumer -- status, generation, the chunk-hash gate, the doubling

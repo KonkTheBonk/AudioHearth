@@ -2319,6 +2319,18 @@ async function showScriptModal(label) {
   });
 }
 
+// Every Re-chunk button asks through here (issue #48): what a fresh script
+// throws away lives nowhere else, so the warning has to say so before the
+// click, not after.
+function confirmRechunk(label, what) {
+  const layers = state.audioBackend === "breeze" ? "accepted rewrite edits and vocal events" : "accepted rewrite edits";
+  return confirm(`Re-chunk Chapter ${label}?\n\n${what} Other chapters are untouched.\n\n`
+    + "For this chapter the new script loses:\n"
+    + "  - every speaker fixed by hand or by speaker resolution (they are stored only in the script)\n"
+    + `  - its ${layers} (they are tied to the current lines and stop applying)\n\n`
+    + "Lines whose text changes will need re-rendering.");
+}
+
 function renderChunkStatus(status) {
   const el = document.getElementById("chunk-status");
   const resetBtn = document.getElementById("chunk-reset-btn");
@@ -2391,7 +2403,7 @@ function renderChunkStatus(status) {
       reset.title = "Delete this chapter's chunking so it re-runs on the next scene-chunking pass";
       reset.addEventListener("click", async (ev) => {
         ev.stopPropagation();
-        if (!confirm(`Re-chunk Chapter ${u.unit}?\n\nIts current script (${u.line_count ?? "?"} lines) is deleted and regenerated on the next scene-chunking run. Other chapters are untouched.`)) return;
+        if (!confirmRechunk(u.unit, `Its current script (${u.line_count ?? "?"} lines) is deleted and regenerated on the next scene-chunking run.`)) return;
         reset.disabled = true;
         try {
           const res = await fetch("/api/chunking/reset-chapter", {
@@ -6645,9 +6657,8 @@ function renderQcReport(result) {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       const label = btn.dataset.label;
-      if (!confirm(`Re-chunk Chapter ${label}?\n\nIts current script is deleted and regenerated on `
-                 + `the next scene-chunking run. That is what recovers the missing text -- `
-                 + `re-rendering cannot, because the words are not in the script.`)) return;
+      if (!confirmRechunk(label, "Its current script is deleted and regenerated on the next scene-chunking run. "
+                 + "That is what recovers the missing text -- re-rendering cannot, because the words are not in the script.")) return;
       btn.disabled = true;
       try {
         const res = await fetch("/api/chunking/reset-chapter", {
