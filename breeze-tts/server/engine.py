@@ -33,6 +33,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -100,6 +101,41 @@ _FAST_FLAGS = ("fast_all", "fast_text_encoder", "fast_backbone_prefill",
 
 def _flag(name: str) -> bool:
     return os.environ.get(f"BREEZE_{name.upper()}", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+@contextmanager
+def _heads_in_model_dtype(model):
+    """Run the HF generate() path with the output heads in the model's dtype.
+
+    The streaming runtime upcasts two heads it SHARES with the model, in place,
+    the first time it runs (vendor models/cudagraph/backbone_graph.py:
+    `self.lm_head = self.lm_head.float()`; depth_decoder_graph.py: the codebooks
+    head's weight `.float()`) -- for its own numerics, and it feeds them fp32.
+    generate() feeds them the bf16 backbone output, so every batch after the
+    first single-item request (a voice design, a lone line) failed with
+    "expected scalar type BFloat16 but found Float" -- the plain-clone batch bug
+    first seen on the R9700 (2026-10-02). A fresh process batched fine, which is
+    why it looked card- and template-specific.
+
+    Set back for the batch and restored after, under the engine lock. Lossless
+    both ways: the fp32 values were bf16 to begin with. The target is the
+    BACKBONE's dtype, not `model.dtype`: once a head is upcast, transformers
+    reports the whole model as fp32, and the first version of this guard
+    compared fp32 with fp32 and changed nothing.
+    """
+    dtype = next(model.backbone_model.parameters()).dtype
+    heads = [model.lm_head, getattr(getattr(model, "depth_decoder", None), "codebooks_head", None)]
+    changed = []
+    for head in heads:
+        weight = getattr(head, "weight", None)
+        if weight is not None and weight.dtype != dtype:
+            changed.append((head, weight.dtype))
+            head.weight.data = weight.data.to(dtype)
+    try:
+        yield
+    finally:
+        for head, original in changed:
+            head.weight.data = head.weight.data.to(original)
 
 
 class Engine:
@@ -320,7 +356,7 @@ class Engine:
                 guidance_scale=cfg, guidance_scale_ref=None, guidance_scale_ins=None,
             )
             started = time.monotonic()
-            with torch.inference_mode():
+            with torch.inference_mode(), _heads_in_model_dtype(self._model):
                 audio = self._model.generate(
                     **inputs, output_audio=True, audio_tokenizer=self._audio_tokenizer,
                     max_new_tokens=max_new,
