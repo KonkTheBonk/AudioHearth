@@ -190,6 +190,11 @@ def find_doubled(units: list, clip_path_for) -> list:
     """
     flagged = []
     for unit in units:
+        # A Breeze line (it carries `instruction`) with an inline vocal event --
+        # "(laughs) Yes!" -- is a burst and seconds more than its words, which
+        # is exactly what this check reads as doubling. Not judged.
+        if "instruction" in unit and "(" in unit["text"]:
+            continue
         path = clip_path_for(unit["index"])
         if path is None or not path.is_file():
             continue

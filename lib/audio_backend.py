@@ -46,19 +46,13 @@ LINKS = {
     "breeze-output": ("breeze", projects.AUDIO_DIR, "AUDIOBOOK_BREEZE_OUTPUT"),
 }
 
-# Jobs a Breeze project refuses, and why. The emotion pool and packs are
-# seed-vc's, which Breeze replaces outright: delivery is directed per line, so
-# there is nothing to convert. Narration comes in phase 4 of the Breeze work;
-# until then a Breeze project refuses it rather than rendering Qwen audio into
-# the Breeze tree, where it would be mistaken for Breeze output. Voice design
-# (Step 3) runs on either backend.
+# Jobs a Breeze project refuses, and why: the emotion pool and packs are
+# seed-vc's, which Breeze replaces outright -- delivery is directed per line,
+# so there is nothing to convert. Voice design (Step 3) and narration (Step 5)
+# run on either backend (lib/breeze_narration.py).
 _NO_PACKS = "Breeze has no emotion packs -- it directs each line's delivery instead, so this step is not needed"
-_LATER = "Breeze narration is still being built"
-QWEN_ONLY_JOBS = {
-    **{kind: _NO_PACKS for kind in ("pool_clip", "pool_clip_batch",
-                                    "emotion_pack", "emotion_pack_clip", "emotion_pack_batch")},
-    **{kind: _LATER for kind in ("narration", "narration_batch", "reassemble")},
-}
+QWEN_ONLY_JOBS = {kind: _NO_PACKS for kind in ("pool_clip", "pool_clip_batch",
+                                               "emotion_pack", "emotion_pack_clip", "emotion_pack_batch")}
 
 
 class BackendError(ValueError):

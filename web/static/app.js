@@ -207,8 +207,7 @@ const BACKEND_NOTES = {
   qwen: "Qwen3-TTS designs each voice and seed-vc gives it 16 emotion clips; narration picks the clip per line.",
   breeze: "Breeze TTS 2 designs voices (accents included) and directs every line in free text -- no emotion " +
           "packs, so the seed_vc step is hidden. Everything Breeze renders is non-commercial: its weights " +
-          "licence covers the audio. Voice design works; Breeze narration is still being built -- until then " +
-          "the Recording booth refuses to run in this mode.",
+          "licence covers the audio, and every Breeze export says so in its metadata.",
 };
 
 function renderAudioBackend(backend) {
@@ -1357,6 +1356,19 @@ async function showAudioSetupModal(kind) {
       Switching a card off stops its container. Saved with this project.</div>
     ${vramLegend()}
     <div style="display:flex;flex-direction:column;gap:var(--space-3)">${d.cards.map(cardRow).join("")}</div>
+    ${kind === "breeze" ? `
+    <div class="ab-char-card" style="display:block;background:var(--color-neutral-100);cursor:default;margin-top:var(--space-3)">
+      <label style="display:flex;align-items:center;gap:8px;font-weight:700">
+        Direction cfg
+        <input class="input" type="number" id="audio-direction-cfg" step="0.5"
+               min="${d.direction_cfg_range[0]}" max="${d.direction_cfg_range[1]}" value="${d.direction_cfg}"
+               style="width:80px;padding:6px 8px">
+      </label>
+      <div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">How hard a directed line follows its
+        direction (default ${d.direction_cfg_default}). Lower is gentler but may ignore the direction and vocal events;
+        higher is more emphatic and can turn harsh. Changing it re-renders every directed line on the next run --
+        plain narration is unaffected.</div>
+    </div>` : ""}
     <div id="audio-result"></div>
     <div class="ab-modal-actions">
       ${d.custom ? `<button class="btn btn-secondary" id="audio-reset" style="margin-right:auto">Reset to default</button>` : ""}
@@ -1453,7 +1465,17 @@ async function showAudioSetupModal(kind) {
     if (!confirm(isTTS
       ? `Apply this TTS setup?\n\nCards switched on or off have their containers started or stopped, and each card renders one worst-case batch so its real peak can be measured -- under a minute. Nothing else may be running.`
       : `Apply this ${title}?\n\nCards switched on or off have their containers started or stopped. Nothing else may be running.`)) return;
-    run(`/api/audio/setup/${kind}`, { cards: st },
+    const body = { cards: st };
+    if (kind === "breeze") {
+      const cfg = parseFloat(modal.querySelector("#audio-direction-cfg").value);
+      const [lo, hi] = d.direction_cfg_range;
+      if (!(cfg >= lo && cfg <= hi)) {
+        result.innerHTML = `<div class="ab-summary" style="color:#fb4934">The direction cfg must be between ${lo} and ${hi}.</div>`;
+        return;
+      }
+      body.direction_cfg = cfg;
+    }
+    run(`/api/audio/setup/${kind}`, body,
         isTTS ? "Applying -- starting/stopping containers and measuring each card..." : "Applying -- starting/stopping containers...");
   });
   modal.querySelector("#audio-reset")?.addEventListener("click", () => {

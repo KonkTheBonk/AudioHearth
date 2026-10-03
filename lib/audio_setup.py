@@ -79,17 +79,26 @@ CARDS = {
          "vram": {"fixed": 5261}, "greedy": True},
     ),
     # ~7.7 GB per engine, eager (Phase 0, 03-validation.md); a narration batch
-    # adds to it (engine.MAX_BATCH's measurements) -- measured in Phase 4.
+    # adds to it. `batch` = (lines, characters) of one request, matching the
+    # server's own BREEZE_MAX_BATCH / BREEZE_BATCH_CHARS in ai-tts's compose, so
+    # one request is one generate() call there: 4070 32 lines / 8,500 chars
+    # (11.2 GiB peak measured at 9,100), R9700 48 / 11,000.
     "breeze": (
         {"service": "breeze-tts", "label": "RTX 4070 Ti SUPER", "vendor": "nvidia",
          "url": "http://127.0.0.1:7860", "primary": False,
-         "vram": {"fixed": 7700}, "greedy": False},
+         "vram": {"fixed": 7700}, "greedy": False, "batch": (32, 8500)},
         {"service": "breeze-tts-amd", "label": "Radeon AI PRO R9700", "vendor": "amd",
          "url": "http://127.0.0.1:7861", "primary": False,
-         "vram": {"fixed": 7700}, "greedy": True},
+         "vram": {"fixed": 7700}, "greedy": True, "batch": (48, 11000)},
     ),
 }
 KINDS = tuple(CARDS)
+# Breeze's direction cfg: how hard a directed line follows its direction. The
+# project's one value (part of every directed chunk's hash, so changing it
+# re-renders those lines and nothing else). 4 = upstream's and the Phase 0
+# listening test's; above ~5 deliveries get harsh, at 1 there is no guidance.
+DIRECTION_CFG_DEFAULT = 4.0
+DIRECTION_CFG_RANGE = (1.5, 6.0)
 LABELS = {"tts": "TTS", "seed_vc": "seed-vc", "breeze": "Breeze TTS"}
 # The kinds each audio backend runs; the rest are stopped while it is active.
 BACKEND_KINDS = {"qwen": ("tts", "seed_vc"), "breeze": ("breeze",)}
@@ -168,7 +177,17 @@ def validate(kind: str, setup: dict) -> dict:
         out[c["service"]] = normalised
     if not any(e["enabled"] for e in out.values()):
         raise SetupError(f"At least one card has to run {LABELS[kind]}.")
-    return {"cards": out}
+    result = {"cards": out}
+    if kind == "breeze":
+        try:
+            cfg = float((setup or {}).get("direction_cfg", DIRECTION_CFG_DEFAULT))
+        except (TypeError, ValueError):
+            raise SetupError("The direction cfg must be a number.")
+        lo, hi = DIRECTION_CFG_RANGE
+        if not lo <= cfg <= hi:
+            raise SetupError(f"The direction cfg must be between {lo} and {hi}.")
+        result["direction_cfg"] = round(cfg, 2)
+    return result
 
 
 def estimate_mib(kind: str, c: dict, entry: dict) -> int:
@@ -191,7 +210,16 @@ def batch_limits(project_dir=None) -> dict:
     for c in CARDS["tts"]:
         lines = (setup["cards"].get(c["service"]) or {}).get("lines", DEFAULT_LINES)
         out[c["url"]] = (lines, lines * CHARS_PER_LINE)
+    for c in CARDS["breeze"]:
+        out[c["url"]] = c["batch"]
     return out
+
+
+def direction_cfg(project_dir=None) -> float:
+    """The loaded project's Breeze direction cfg (TTS Setup in Breeze mode)."""
+    if project_dir is None:
+        project_dir = projects.active_project()
+    return float(current(project_dir, "breeze").get("direction_cfg", DIRECTION_CFG_DEFAULT))
 
 
 # -- applying ------------------------------------------------------------------
@@ -411,8 +439,13 @@ def describe(project_dir, kind: str) -> dict:
             "used_mib": round(gpu["used"] / 2**20) if gpu else None,
             "measured": measured.get(c["service"]),
         })
-    return {"kind": kind, "label": LABELS[kind], "custom": own is not None, "cards": cards,
-            "limits": {"min_lines": MIN_LINES, "max_lines": MAX_LINES, "chars_per_line": CHARS_PER_LINE}}
+    out = {"kind": kind, "label": LABELS[kind], "custom": own is not None, "cards": cards,
+           "limits": {"min_lines": MIN_LINES, "max_lines": MAX_LINES, "chars_per_line": CHARS_PER_LINE}}
+    if kind == "breeze":
+        out["direction_cfg"] = setup.get("direction_cfg", DIRECTION_CFG_DEFAULT)
+        out["direction_cfg_default"] = DIRECTION_CFG_DEFAULT
+        out["direction_cfg_range"] = DIRECTION_CFG_RANGE
+    return out
 
 
 def summary(project_dir, kind: str) -> str:
@@ -422,4 +455,7 @@ def summary(project_dir, kind: str) -> str:
         entry = setup["cards"].get(c["service"]) or {}
         if entry.get("enabled"):
             parts.append(f"{c['label']} ({entry['lines']} lines/batch)" if kind == "tts" else c["label"])
-    return " + ".join(parts) if parts else "no card"
+    text = " + ".join(parts) if parts else "no card"
+    if kind == "breeze":
+        text += f", direction cfg {setup.get('direction_cfg', DIRECTION_CFG_DEFAULT):g}"
+    return text

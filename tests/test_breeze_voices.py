@@ -85,7 +85,7 @@ def _breeze_project(characters=()):
              tts.register_voice, tts.list_voices)
     breeze_tts.design = design
     breeze_tts.available_servers = lambda: list(SERVERS)
-    voice_acoustics.is_plausible_for_sex = lambda path, sex: True
+    voice_acoustics.is_plausible_for_sex = lambda path, sex, age=None: True
 
     def no_qwen(*a, **k):
         raise AssertionError("a Breeze project called the Qwen TTS server")
@@ -167,7 +167,7 @@ def test_a_wrong_sex_voice_is_retried_and_its_seed_is_bad_for_breeze_only():
     anna = _character("Anna")
     with _breeze_project([anna]) as (project, path, calls):
         verdicts = iter([False, True])
-        voice_acoustics.is_plausible_for_sex = lambda p, sex: next(verdicts)
+        voice_acoustics.is_plausible_for_sex = lambda p, sex, age=None: next(verdicts)
         meta = voice_generation.generate_with_retries(anna, [anna], book_name=BOOK)
         first, second = calls[0]["seed"], calls[1]["seed"]
         assert meta["seed"] == second != first and meta["acoustic_check"] == "passed"
@@ -272,7 +272,8 @@ def test_only_the_active_backends_servers_run():
 
 def test_a_breeze_project_refuses_pack_stages_and_runs_design():
     with _breeze_project():
-        for kind in ("voice_gen", "voice_gen_batch", "archetype_single", "archetype_pool_batch", "voice_import"):
+        for kind in ("voice_gen", "voice_gen_batch", "archetype_single", "archetype_pool_batch", "voice_import",
+                     "narration", "narration_batch", "reassemble"):
             audio_backend.require_job(kind)
         for kind in ("emotion_pack_batch", "pool_clip_batch"):
             try:
@@ -281,6 +282,18 @@ def test_a_breeze_project_refuses_pack_stages_and_runs_design():
                 assert "no emotion packs" in str(e)
             else:
                 raise AssertionError(kind)
+
+
+def test_the_pitch_gate_judges_the_wrong_sex_not_a_high_or_low_voice():
+    """Zenith's first Breeze cast: five correct voices failed three times each
+    (teen girls at 359-371 Hz, a teen boy at 282, a commanding man at 191)."""
+    r = voice_acoustics.plausible_range
+    inside = lambda hz, *who: r(*who)[0] <= hz <= r(*who)[1]
+    assert inside(371, "female", "teenager") and inside(369, "female", "young_adult")
+    assert inside(282, "male", "teenager") and inside(191, "male", "middle_aged")
+    assert not inside(116, "female", "middle_aged"), "the stuck-seed case the gate exists for"
+    assert not inside(250, "male", "young_adult") and not inside(140, "female", "senior")
+    assert r("female", "child") is None and r("unknown", "senior") is None
 
 
 def test_two_parallel_seed_claims_both_survive():

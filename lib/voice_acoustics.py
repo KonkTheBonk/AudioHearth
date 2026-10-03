@@ -40,6 +40,33 @@ F0_RANGE_HZ = {
     "female": (150, 280),
 }
 
+# What the gate actually applies (2026-10-03), after the first Breeze cast
+# failed five correct voices three times each. A wrong-SEX render shows on ONE
+# side -- a female voice too low, a male voice too high -- while a voice that is
+# simply high or low for its sex is what the design asked for. Measured on
+# Zenith's Breeze cast (34 voices): adult men 102-191 Hz (Lucius, "commanding",
+# at 191), adult women 168-255, teenagers 282-371 whatever their sex, a
+# "high-pitched" young woman 369. The Qwen calibration above is still inside
+# these bounds (men 88-134, women 175-246), and still catches what it was built
+# for: generic_middleage_female_2 at 116 Hz.
+#   female        150 Hz and up     (450 = no voice; a measurement error)
+#   male, adult   up to 200 Hz
+#   male, teen    up to 320 Hz      (an unbroken or breaking voice is high)
+#   child         not judged        (children's voices overlap whatever their sex)
+_FEMALE_MIN, _FEMALE_MAX = 150, 450
+_MALE_MIN, _MALE_MAX, _MALE_TEEN_MAX = 75, 200, 320
+
+
+def plausible_range(sex: str, age_bucket: str = None) -> tuple | None:
+    """(low, high) Hz a clip's mean F0 must fall in, or None = not judged."""
+    if age_bucket == "child":
+        return None
+    if sex == "female":
+        return _FEMALE_MIN, _FEMALE_MAX
+    if sex == "male":
+        return _MALE_MIN, _MALE_TEEN_MAX if age_bucket == "teenager" else _MALE_MAX
+    return None
+
 
 def mean_f0(wav_path) -> float | None:
     """Mean fundamental frequency (Hz) of a wav file, or None if pitch
@@ -51,17 +78,17 @@ def mean_f0(wav_path) -> float | None:
     return None if mean != mean else mean  # Praat returns NaN (mean != mean), not None, for "no voiced frames"
 
 
-def is_plausible_for_sex(wav_path: Path, sex: str) -> bool | None:
-    """Whether the clip's mean F0 falls within the expected range for
-    `sex`. Returns None (not True/False) when `sex` isn't "male"/"female"
-    (nothing to check against, e.g. a non-binary/unknown-sex character) or
-    F0 extraction failed -- callers should treat None as "can't judge,"
-    never as a failure to react to.
+def is_plausible_for_sex(wav_path: Path, sex: str, age_bucket: str = None) -> bool | None:
+    """Whether the clip's mean F0 falls within plausible_range(sex, age).
+    Returns None (not True/False) when there is nothing to judge -- a sex
+    other than "male"/"female", a child, or F0 extraction failed -- callers
+    should treat None as "can't judge," never as a failure to react to.
     """
-    if sex not in F0_RANGE_HZ:
+    bounds = plausible_range(sex, age_bucket)
+    if bounds is None:
         return None
     f0 = mean_f0(wav_path)
     if f0 is None:
         return None
-    low, high = F0_RANGE_HZ[sex]
+    low, high = bounds
     return low <= f0 <= high

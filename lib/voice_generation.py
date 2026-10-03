@@ -293,7 +293,7 @@ def recheck_acoustic_plausibility(book_name: str, category: str, character: dict
     metadata = _read_metadata(book_name, category, name) or {}
     sex = character.get("sex")
     f0 = voice_acoustics.mean_f0(clip_path)
-    plausible = voice_acoustics.is_plausible_for_sex(clip_path, sex)
+    plausible = voice_acoustics.is_plausible_for_sex(clip_path, sex, character.get("age_bucket"))
     seed = metadata.get("seed")
     registry_name = voice_paths.registry_name(book_name, category, name, "neutral")
 
@@ -426,7 +426,7 @@ def _acoustic_gate(metadata: dict, clip_path: Path, character: dict, seed: int, 
     """The F0 sex check on a fresh clip, recorded in `metadata` and the seed
     registry (of the loaded project's backend)."""
     name = character["name"]
-    plausible = voice_acoustics.is_plausible_for_sex(clip_path, character.get("sex"))
+    plausible = voice_acoustics.is_plausible_for_sex(clip_path, character.get("sex"), character.get("age_bucket"))
     if plausible is None:
         metadata["acoustic_check"] = "skipped"
         seed_registry.mark_used(seed, owner=registry_name)

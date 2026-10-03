@@ -300,6 +300,22 @@ def _hash_chunk(text: str, voice_name: str, seed, temperature: float) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _unit_hash(unit: dict) -> str:
+    """The content hash of what a unit asks the TTS server for.
+
+    A Qwen unit hashes exactly as it always has (_hash_chunk), so no rendered
+    Qwen chunk changes identity. A Breeze unit (it carries `instruction`, None
+    for a plain clone) hashes its direction and cfg as well: the same words in
+    the same voice, directed differently, are different audio -- and changing
+    the project's direction cfg must re-render the directed lines, and only
+    those."""
+    if "instruction" not in unit:
+        return _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+    payload = (f"breeze|{unit['text']}|{unit['voice_name']}|{unit['seed']}|"
+               f"{unit.get('instruction') or ''}|{unit.get('cfg') or ''}")
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _qwen_tts_vram_mib() -> float | None:
     """Live VRAM (MiB) attributed specifically to the qwen3-tts container's
     own process, isolated from seed-vc/host apps sharing the same GPU --
@@ -424,6 +440,11 @@ def _prepare_narration(progress_callback=None) -> list:
     "partial but sounds complete" failure.
     """
     resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
+    if audio_backend.active() == "breeze":
+        # No seed-vc in a Breeze project (its servers are stopped), and no
+        # per-voice prompt cache to budget unloads against.
+        import breeze_narration
+        return breeze_narration.pool(progress_callback)
     # seed-vc too, not just the LLM. It idle-unloads on its own after
     # SEEDVC_IDLE_UNLOAD_SECONDS, but a narration run started right after a
     # seed_vc step lands inside that window with both models resident --
@@ -1090,9 +1111,15 @@ def _generate_units_batched(
     caller can merge these directly into its chunks_manifest list.
     """
     local_dir = _mount_root() / output_dir_prefix
+    # Breeze units (they carry `instruction`) are not one-voice batches: a
+    # Breeze batch mixes voices and directions freely, and only has to share
+    # its template and cfg -- plain clone (no negative prompt, cfg 1) or
+    # directed clone at the project's direction cfg. Grouped on exactly that.
+    breeze = bool(units) and "instruction" in units[0]
     groups = {}
     for unit in units:
-        key = (unit["voice_name"], unit["seed"], unit["temperature"])
+        key = (("breeze", bool(unit.get("instruction")), unit.get("cfg")) if breeze
+               else (unit["voice_name"], unit["seed"], unit["temperature"]))
         groups.setdefault(key, []).append(unit)
 
     # Each voice group sorted short to long, as _plan_batches does; a server
@@ -1139,17 +1166,25 @@ def _generate_units_batched(
                     state["cancelled"] = True
                     return
                 batch_num, key, batch = next_batch(base_url)
-            voice_name, seed, temperature = key
             # VRAM check lives inside _synthesize_batch_with_backoff now
             # (runs on every attempt/recursive call, not just once here) --
             # see that function's comment for why checking only at this
             # outer level missed growth happening mid-batch.
             started = time.monotonic()
             try:
-                batch_entries = _synthesize_batch_with_backoff(
-                    batch, voice_name, seed, temperature, local_dir, f"{output_dir_prefix}/_batch_{batch_num:04d}",
-                    progress_callback=progress_callback, base_url=base_url,
-                )
+                if breeze:
+                    import breeze_narration
+                    voice_name = "directed" if key[1] else "plain clone"
+                    batch_entries = breeze_narration.synthesize_batch(
+                        batch, local_dir, f"{output_dir_prefix}/_batch_{batch_num:04d}",
+                        progress_callback=progress_callback, base_url=base_url,
+                    )
+                else:
+                    voice_name, seed, temperature = key
+                    batch_entries = _synthesize_batch_with_backoff(
+                        batch, voice_name, seed, temperature, local_dir, f"{output_dir_prefix}/_batch_{batch_num:04d}",
+                        progress_callback=progress_callback, base_url=base_url,
+                    )
             except Exception as e:
                 with lock:
                     # A server that went away hands its batch back to the others
@@ -1375,6 +1410,39 @@ def _read_script(vault_path: Path, book_name: str, label: str, backend: str = No
     return lines
 
 
+def speaker_map_for(book_name: str, label: str, lines: list, characters: list, presence: dict = None) -> tuple:
+    """({raw script speaker: character name}, {unmatched raw speaker: line
+    count}) for one chapter -- the resolution both backends' unit builders
+    share (resolve_chapter_units' docstring has the rules)."""
+    index = build_alias_index(characters)
+    # Phase A's chapters_present alone is not good enough here -- see
+    # _presence(). A whole-book loop should build it once and pass it in.
+    presence = _presence(book_name, characters) if presence is None else presence
+    raw_speakers = {line["speaker"] for line in lines}
+    speaker_map = {}
+    unmatched = {}
+    for raw in raw_speakers:
+        if raw == "NARRATOR":
+            speaker_map[raw] = character_modeling.NARRATOR_NAME
+            continue
+        if raw.strip().lower() in FIRST_PERSON_ALIASES:
+            # Ambiguous first-person narrator tag (see speaker_matching.
+            # FIRST_PERSON_ALIASES -- no single named character can
+            # correctly stand in for a shifting first-person POV that
+            # changes scene to scene) -- routed to the Narrator as a
+            # pragmatic default, by explicit user decision, rather than
+            # silently dropped like every other genuinely-ambiguous alias.
+            speaker_map[raw] = character_modeling.NARRATOR_NAME
+            continue
+        canonical = match_speaker(raw, index, label, presence)
+        if canonical is None:
+            unmatched[raw] = sum(1 for line in lines if line["speaker"] == raw)
+        else:
+            speaker_map[raw] = canonical
+
+    return speaker_map, unmatched
+
+
 def resolve_chapter_units(book_name: str, label: str, lines: list, characters: list,
                           registered_voices: set, presence: dict = None) -> dict:
     """Turn one chapter's raw script lines into TTS-ready synthesis units.
@@ -1415,32 +1483,12 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
     "temperature","emotion_mapped","note"}, ...],
     "unmatched": {raw_speaker: line_count}, "blocked": {character: reason}}.
     """
+    if audio_backend.active() == "breeze":
+        import breeze_narration
+        return breeze_narration.resolve_units(book_name, label, lines, characters, registered_voices, presence)
+
     char_by_name = {c["name"]: c for c in characters}
-    index = build_alias_index(characters)
-    # Phase A's chapters_present alone is not good enough here -- see
-    # _presence(). A whole-book loop should build it once and pass it in.
-    presence = _presence(book_name, characters) if presence is None else presence
-    raw_speakers = {line["speaker"] for line in lines}
-    speaker_map = {}
-    unmatched = {}
-    for raw in raw_speakers:
-        if raw == "NARRATOR":
-            speaker_map[raw] = character_modeling.NARRATOR_NAME
-            continue
-        if raw.strip().lower() in FIRST_PERSON_ALIASES:
-            # Ambiguous first-person narrator tag (see speaker_matching.
-            # FIRST_PERSON_ALIASES -- no single named character can
-            # correctly stand in for a shifting first-person POV that
-            # changes scene to scene) -- routed to the Narrator as a
-            # pragmatic default, by explicit user decision, rather than
-            # silently dropped like every other genuinely-ambiguous alias.
-            speaker_map[raw] = character_modeling.NARRATOR_NAME
-            continue
-        canonical = match_speaker(raw, index, label, presence)
-        if canonical is None:
-            unmatched[raw] = sum(1 for line in lines if line["speaker"] == raw)
-        else:
-            speaker_map[raw] = canonical
+    speaker_map, unmatched = speaker_map_for(book_name, label, lines, characters, presence)
 
     merged = text_chunking.chunk_script_lines(lines, min_chars=min_chunk_chars())
 
@@ -1529,6 +1577,9 @@ def _registered_voices() -> set:
     what is actually `podman-compose up -d qwen3-tts` -- the worst kind of
     wrong, because it's actionable and confident.
     """
+    if audio_backend.active() == "breeze":
+        import breeze_narration
+        return breeze_narration.registered_voices()
     return {v["name"] for v in tts.list_voices()}
 
 
@@ -1675,7 +1726,7 @@ def rendered_clip_paths(vault_path: Path, book_name: str, label: str, units: lis
     root = raw_dir.resolve()
     paths = {}
     for unit in units:
-        source = by_hash.get(_hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"]))
+        source = by_hash.get(_unit_hash(unit))
         if source is None:
             continue
         candidate = (raw_dir / f"{source:04d}.wav").resolve()
@@ -1811,7 +1862,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
             # the generator is not going to perform.
             by_hash = reusable_prior(prior.values(), resolved["units"])
             for unit in resolved["units"]:
-                chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+                chunk_hash = _unit_hash(unit)
                 source = by_hash.get(chunk_hash)
                 if source is not None and (raw_dir / f"{source:04d}.wav").is_file():
                     done_chunks += 1
@@ -1881,7 +1932,8 @@ def generate_chapter_narration(
     resolved = resolve_chapter_units(book_name, label, lines, characters, registered_voices)
     units = resolved["units"]
     for unit in units:
-        unit["temperature"] = temperature
+        if "instruction" not in unit:      # Breeze fixes temperature per server
+            unit["temperature"] = temperature
 
     if progress_callback:
         summary_bits = [f"{len(units)} chunk(s) resolved"]
@@ -1949,7 +2001,7 @@ def generate_chapter_narration(
     todo_units = []
     relocate = []  # (source_index, destination_index) for clips that moved
     for unit in units:
-        chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+        chunk_hash = _unit_hash(unit)
         raw_path = raw_dir / f"{unit['index']:04d}.wav"
         prior = prior_chunks.get(unit["index"])
         if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" and raw_path.is_file():
@@ -2132,7 +2184,7 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
 
     chunks_manifest, todo_units, relocate = [], [], []
     for unit in units:
-        chunk_hash = _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"])
+        chunk_hash = _unit_hash(unit)
         prior = prior_chunks.get(unit["index"])
         if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" \
                 and (raw_dir / f"{unit['index']:04d}.wav").is_file():

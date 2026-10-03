@@ -1424,7 +1424,7 @@ def export_volume_endpoint(req: ExportRequest):
     out_dir = _resolve_destination(name, req.destination)
     destination = out_dir / export_filename(values, entry, name, req.volume)
     cover = _cover_file(name, values)
-    tags = export.tags_for(values, entry.get("title") or name)
+    tags = export.tags_for(values, entry.get("title") or name, audio_backend.active())
     vault = config.vault_path()
 
     def run(progress_callback, cancel_event):
@@ -1460,7 +1460,7 @@ def export_chapters_endpoint(req: ExportRequest):
     out_dir = _resolve_destination(name, req.destination) / chapter_export_dirname(
         values, entry, name, req.volume)
     cover = _cover_file(name, values)
-    tags = export.tags_for(values, entry.get("title") or name)
+    tags = export.tags_for(values, entry.get("title") or name, audio_backend.active())
     vault = config.vault_path()
 
     def run(progress_callback, cancel_event):
@@ -1925,6 +1925,7 @@ def reset_llm_setup():
 
 class AudioSetup(BaseModel):
     cards: dict
+    direction_cfg: float | None = None    # Breeze only
 
 
 def _audio_kind(kind: str) -> str:
@@ -1965,7 +1966,7 @@ def apply_audio_setup(kind: str, req: AudioSetup):
         raise HTTPException(400, "Load a project first -- the setup is saved per project.")
     with _exclusive(f"change the {audio_setup.LABELS[_audio_kind(kind)]} setup"):
         try:
-            setup = audio_setup.validate(kind, req.model_dump())
+            setup = audio_setup.validate(kind, req.model_dump(exclude_none=True))
             result = audio_setup.apply(project, kind, setup)
         except audio_setup.SetupError as e:
             raise HTTPException(400, str(e))
