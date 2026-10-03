@@ -43,9 +43,8 @@ MANIFEST_SUFFIX = ".absp"
 
 # Where "New Project" starts from when the user has never chosen anywhere.
 # A default, not a hardcoded location -- the create flow asks, and the answer
-# is stored in web/config.json. This is deliberately the one machine-specific
-# constant left in this module; see issue #11.
-DEFAULT_PROJECTS_ROOT = Path("/mnt/SteamSSD")
+# is stored in web/config.json.
+DEFAULT_PROJECTS_ROOT = Path.home() / "AudioBookProjects"
 
 VOICES_DIR = "voices"
 AUDIO_DIR = "audio"

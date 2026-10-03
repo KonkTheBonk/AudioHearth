@@ -169,8 +169,14 @@ a:hover{color:var(--color-accent-900)}
 .ab-collapse-body.collapsed{display:none}
 
 /* -- help card -- */
-.ab-help{background:var(--color-neutral-100);border-radius:var(--radius-md);padding:var(--space-3) var(--space-4);font-size:13px;color:var(--color-neutral-700);margin-top:var(--space-4);cursor:pointer}
-.ab-help-title{font-weight:700;color:var(--color-text);display:flex;justify-content:space-between}
+/* -- section help: a ? beside a section opens a bubble (HELP in app.js) -- */
+.ab-help-btn{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:6px;padding:0;flex:none;vertical-align:middle;border-radius:50%;border:1px solid var(--color-neutral-300);background:transparent;color:var(--color-neutral-700);font:700 11px/1 var(--font-body);letter-spacing:0;text-transform:none;cursor:pointer}
+.ab-help-btn:hover,.ab-help-btn[aria-expanded="true"]{border-color:var(--color-accent);color:var(--color-accent)}
+.ab-help-pop{position:absolute;z-index:1000;width:max-content;max-width:min(420px,calc(100vw - 32px));padding:var(--space-3) var(--space-4);background:var(--color-surface-2);border:1px solid var(--color-neutral-300);border-radius:var(--radius-md);box-shadow:var(--shadow-lg);font-size:13px;line-height:1.5;color:var(--color-neutral-800)}
+.ab-help-pop-title{font-weight:700;font-size:14px;color:var(--color-text);margin-bottom:6px}
+.ab-help-pop p,.ab-help-pop ul{margin:0 0 6px}
+.ab-help-pop ul{padding-left:18px}
+.ab-help-pop > :last-child{margin-bottom:0}
 
 /* -- resume banner -- */
 .ab-resume-banner{background:var(--color-accent-100);border:1px solid var(--color-accent-300);border-radius:var(--radius-md);padding:var(--space-4);margin-top:var(--space-4)}

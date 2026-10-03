@@ -47,14 +47,231 @@ document.querySelectorAll(".ab-step-btn").forEach(btn => {
   btn.addEventListener("click", () => showStep(Number(btn.dataset.step)));
 });
 
-// -- help cards ------------------------------------------------------------
+// -- section help ------------------------------------------------------------
+// A ? beside a section (button.ab-help-btn, data-help=<key>) opens a bubble
+// with HELP[key]: `body` always, then the `qwen` or `breeze` part for the
+// project's backend. Keep these in step with PIPELINE.md when a step changes.
 
-document.querySelectorAll(".ab-help").forEach(card => {
-  card.addEventListener("click", () => {
-    const body = card.querySelector("[id$='-body']");
-    body.style.display = body.style.display === "none" ? "block" : "none";
-  });
-});
+const HELP = {
+  project: { title: "Projects", body: `
+    <p>One project is one folder holding a book or a series: its text, character notes, voices, audio and exports.</p>
+    <p>Load one from the list, open one kept anywhere else, or start a new one. <b>Archive</b> packs a project into one
+    .tar file (audio stored as lossless FLAC, about half the size) and <b>Restore</b> puts it back.</p>
+    <p>Switching projects restarts the audio servers so they point at the new project, so it waits for any running job.</p>` },
+  backend: { title: "Audio backend", body: `
+    <p>Which engine designs the voices and narrates this project:</p>
+    <ul><li><b>Qwen3-TTS + seed-vc</b>: voices designed from structured fields; emotion comes from per-character
+    emotion packs (Step 4).</li>
+    <li><b>Breeze TTS 2</b>: voices designed from a written description, accents included; every line is performed
+    from a short delivery direction. No emotion packs.</li></ul>
+    <p>Each backend keeps its audio in its own folder, so switching deletes nothing, and only the chosen backend's
+    servers run. Anything Breeze renders is for research and non-commercial use only.</p>` },
+  import: { title: "Import your book", body: `
+    <p>Drop an epub, mobi, pdf, rtf or txt file, or paste the address of a web serial (needs lightnovel-crawler).
+    A serial's chapters arrive already split, so it needs no chapter detection.</p>
+    <p>Once a serial is imported, the link button becomes <b>Check for updates</b>: it finds new chapters and chapters the
+    author has edited, and adds them without disturbing finished work.</p>
+    <p>If the book already has data, <b>Resume</b> carries on from it and <b>Start Fresh</b> discards it.</p>` },
+  volumes: { title: "Books in a series", body: `
+    <p>A series is one project with an entry per book, so characters and voices carry over from book to book.</p>
+    <p>Each book can have its chapters re-detected or its file replaced on its own; the other books keep their work.
+    Chapters never group across two books.</p>` },
+  paths: { title: "Paths", body: `
+    <p>Where everything for the loaded project lives. The editable fields only matter for an install that hasn't
+    moved into projects yet.</p>` },
+  "model-servers": { title: "Model servers", body: `
+    <p>The addresses of the LLM, TTS, seed-vc and Breeze servers, and which of them are on. Every enabled server of a
+    kind is used at the same time, one per GPU.</p>` },
+  verify: { title: "Verify chapters with LLM", body: `
+    <p>Optional. One LLM pass over the detected chapter list that flags suspicious boundaries, such as skipped numbers
+    or chapters far longer or shorter than the rest. It only reports.</p>` },
+  detect: { title: "Detect chapters", body: `
+    <p>Splits the text into chapters: an epub's own table of contents when it has one, otherwise a heading detector,
+    falling back to even sections for a book with no headings.</p>
+    <p>Re-detecting keeps the chapters you chose to skip.</p>` },
+  hygiene: { title: "Text check", body: `
+    <p>Finds what a narrator shouldn't read aloud: web addresses, leftover markup, page numbers, repeated PDF headers
+    or watermarks, a table of contents.</p>
+    <p>Nothing changes until you tick an item and press <b>Clean up selected</b>. Cleanup is only offered before a later
+    step has used the text, because editing it afterwards would shift everything built on it.</p>` },
+  chapters: { title: "Chapters", body: `
+    <p>Untick chapters you've already read or heard: every later step leaves them out. Shift-click ticks or unticks a range.</p>
+    <p>Work already done on a chapter you skip stays on disk and comes back if you tick it again.</p>
+    <p>Later steps work on <i>units</i> rather than chapters: short chapters are merged up to about 2,000 words and very
+    long ones are split. A unit's name comes from its chapters, e.g. <code>1-3</code> or <code>13.02</code>.</p>` },
+  "extend-breeze": { title: "Extend to Breeze", body: `
+    <p>This book's text work was done before the Breeze fields existed.</p>
+    <ul><li><b>Extend cast</b> writes a Breeze voice description for each character.</li>
+    <li><b>Extend scripts</b> adds a delivery direction to each script line.</li></ul>
+    <p>Neither changes any text, speaker or Qwen field.</p>` },
+  "llm-setup": { title: "LLM Setup", body: `
+    <p>Which GPUs run the language model, how many workers each runs in parallel, and one context size for all of them.
+    <b>Apply</b> restarts the model servers and measures the memory they use.</p>
+    <p>Every text step on this page uses this setup. The model is unloaded automatically before any audio step.</p>` },
+  cook: { title: "Cook the book", body: `
+    <p>Finds the cast in three passes:</p>
+    <ul><li><b>Phase A</b> reads each unit and writes a note per character in it.</li>
+    <li><b>Phase B1</b> groups aliases (&ldquo;the captain&rdquo;, &ldquo;Torin&rdquo;) into one person.</li>
+    <li><b>Phase B2</b> writes one profile per character: sex, age, accent, voice description.</li></ul>
+    <p>Re-running skips whatever is done and still valid, so a crash or a stop costs nothing. <b>Thinking</b> lets the
+    model reason first; off is faster and was more reliable here. <b>Reset &amp; clean up</b> deletes the character
+    data and keeps the text and chapters.</p>` },
+  enrich: { title: "Enrich voice profiles", body: `
+    <p>Turns each main character's profile into what a voice is designed from. A description must name one fixed sound:
+    &ldquo;when angry, he&hellip;&rdquo; is rejected, because no TTS engine can act on a condition. Needed before Step 3.</p>`,
+    qwen: `<p>Qwen: an age bucket, pitch, timbre and any speech quirk.</p>`,
+    breeze: `<p>Breeze: a written description with accent and texture. Characters too alike in sex, age and pitch get an
+    invented accent or texture so the ear can tell them apart; the most prominent one keeps their own.</p>` },
+  "cast-list": { title: "The cast", body: `
+    <p>Every character found, main cast first. Click a character to read or edit their profile. Tick two or more to
+    <b>merge</b> characters who are really one person.</p>
+    <p>A warning above the list flags a cast that looks wrong, or characters whose age or sex disagree across chapters.</p>` },
+  chunking: { title: "Scene chunking", body: `
+    <p>Turns each unit's prose into a script: one line per speech or stretch of narration, with the speaker, the text
+    exactly as written, emotion tags and a short delivery direction.</p>
+    <p>Units are read in order with the end of the previous chunk as context, so a conversation keeps its speakers.
+    A unit is redone only when its source text changed.</p>` },
+  identity: { title: "Characters without a clear identity", body: `
+    <p>Script speakers that couldn't be matched to the cast, and fallback entries that were given a generic voice.
+    Read a sample, then attach the label to a real character or pick a better archetype voice.</p>` },
+  resolve: { title: "Speaker resolution", body: `
+    <p>Asks the model again about each line whose speaker couldn't be placed: once per line, with the whole cast and
+    about 2,400 characters of script on each side, since a speaker is often named after they speak.</p>
+    <p>It's a dry run: nothing changes until you apply the proposals. It declines when unsure, because a line in a
+    fallback voice is easy to notice and a line in the wrong character's voice isn't.</p>` },
+  tiering: { title: "Cast tiering", body: `
+    <p>Main-cast characters get their own voice; the supporting cast share 13 archetype voices.</p>
+    <p>A character stays main cast only if they speak at least the set amount of dialogue <b>and</b> appear in at least the
+    set number of chapters, so a two-page walk-on doesn't take a voice slot.</p>
+    <p><b>Compute cast</b> tallies the scripts (run it after chunking) and <b>Apply split</b> saves the result.
+    <b>Discard</b> deletes the individual voices of characters now in the supporting cast.</p>` },
+  "vocal-events": { title: "Vocal events (Breeze)", body: `
+    <p>Adds sounds Breeze can perform, like (laugh), (sigh) or (gasps), to the speakers' own lines: always where the
+    narration says so (&ldquo;he said, laughing&rdquo;), and sparingly elsewhere. Only the event is inserted; no
+    words change.</p>
+    <p>Run it after chunking and rewrites. A chapter whose text changes later is redone on the next run.</p>` },
+  rewrites: { title: "Rewrite passes", body: `
+    <p>Plain-English instructions applied to the script, e.g. &ldquo;replace m'lord with my lord&rdquo;.
+    <b>Check prompts</b> asks the model whether it will follow each one; <b>Apply prompts</b> runs every enabled prompt
+    in one pass and shows the changes as a diff to accept or reject.</p>
+    <p>The original script is never changed: accepted edits are stored as patches, and only the lines they touch are
+    re-narrated. Run them before narrating.</p>`,
+    breeze: `<p>In Breeze mode a prompt can apply to all narration or to Breeze only, e.g. for sounds Qwen would read aloud.</p>` },
+  "tts-setup": { title: "TTS Setup", body: `
+    <p>Which GPUs run the TTS server. Switching a card off stops its container; <b>Apply</b> starts or stops containers
+    and measures the memory each card uses.</p>`,
+    qwen: `<p>Also how many lines each card renders per batch: bigger batches are faster and need more memory. The
+    4070's server designs every voice, so it can't be switched off.</p>`,
+    breeze: `<p>Also the <b>direction strength</b> (cfg, default 4): higher is more expressive, lower is gentler but may
+    ignore directions and vocal events. Changing it re-renders every directed line on the next run.</p>` },
+  neutral: { title: "Neutral voices", body: `
+    <p>One reference clip per main character, designed from their profile and a seed. Each clip is checked: its pitch
+    must suit the character's sex and age, and a new seed is drawn if it doesn't.</p>
+    <p><b>Check for Voice Similarity</b> compares every pair and flags those at or above the threshold (default 0.7) as
+    sounding alike. Expand a character to listen, or regenerate with a new seed.</p>`,
+    qwen: `<p>Qwen designs every voice on the 4070's server.</p>`,
+    breeze: `<p>Breeze designs on every card that's on. The same seed gives a different voice on each card, so a voice is
+    regenerated on the card that made it.</p>` },
+  "emotion-pool": { title: "Generic emotion pool (Qwen)", body: `
+    <p>Two shared performers, Generic Male and Generic Female, each recorded in 15 emotions. Step 4 converts these
+    onto every character's own voice, so one performance becomes everyone's.</p>
+    <p>Not tied to a book: import it from another project instead of generating it again.</p>` },
+  archetypes: { title: "Archetype voices", body: `
+    <p>13 shared voices (young, middle-aged and elderly, male and female, plus a child) for the supporting cast. Each
+    supporting character is matched to one by sex and age.</p>`,
+    qwen: `<p>Each archetype needs a neutral voice and an emotion pack.</p>`,
+    breeze: `<p>Each is designed from a fixed description with no accent; no emotion pack is needed.</p>` },
+  packs: { title: "Emotion packs (Qwen)", body: `
+    <p>seed-vc converts the generic emotion pool onto each main character's neutral voice, giving them their own 15
+    emotional registers. Narration then clones the one each line is tagged with.</p>
+    <p>Expand a character to listen to each clip, and tune or regenerate one. Pitch conditioning must be on in the
+    seed-vc container, or the emotional range of pitch collapses.</p>` },
+  "seedvc-setup": { title: "seed-vc Setup", body: `
+    <p>Which GPUs run seed-vc. Packs are spread over every card that is on, one character at a time.</p>` },
+  narrate: { title: "Generate all chapters", body: `
+    <p>Renders every script line in its speaker's voice on every TTS card that's on, then assembles each chapter.</p>
+    <p>A clip is reused while its text and voice haven't changed, so re-running only fills gaps and redoes what changed.
+    Clips that loop or run on are re-rendered automatically and noted in the project's error log.</p>
+    <p>Expand a chapter below to listen, regenerate it, or mark it finished.</p>`,
+    qwen: `<p>Each line clones the speaker's clip for its emotion.</p>`,
+    breeze: `<p>Each line with a direction is performed from it, at the direction strength set in TTS Setup.</p>` },
+  qc: { title: "QC pass", body: `
+    <p>Checks every chapter for problems that are easy to miss by ear: chapters not rendered or incomplete, failed or
+    skipped lines, audio older than its script, rewrites that no longer line up, chapters marked finished that have
+    changed since, and the same clip twice. It reports and changes nothing.</p>` },
+  orphans: { title: "Unmatched speakers", body: `
+    <p>Lines whose speaker matches no character aren't narrated. This works out each unmatched speaker's sex and age
+    from the text and gives them the nearest archetype voice.</p>` },
+  pacing: { title: "Pacing and re-assembly", body: `
+    <p>The pause after each clip depends on what follows: the same speaker, a reply, narration, a paragraph or scene
+    break, an interruption. <b>Advanced</b> edits those values for this book.</p>
+    <p><b>Re-assemble chapters</b> rebuilds chapters from their existing clips with the current pacing. Nothing is
+    re-rendered, so it takes seconds per chapter.</p>` },
+  noise: { title: "Background noise", body: `
+    <p>Some clips carry a faint hiss in their pauses while others are silent, and the switch between them is audible.</p>
+    <ul><li><b>Check noise levels</b> measures every clip's pauses and changes nothing.</li>
+    <li><b>Denoise</b> silences the pauses of the noisy clips only, leaving speech alone, keeps the originals, and
+    re-assembles the chapters that changed.</li>
+    <li><b>Restore originals</b> undoes it.</li></ul>` },
+  "export-settings": { title: "Export settings", body: `
+    <ul><li><b>Export folder</b>: where files are written; empty means the project's export folder.</li>
+    <li><b>Bitrate</b>: 64 kbps is plenty for speech.</li>
+    <li><b>Narration speed</b>: applied while exporting, pitch kept; the rendered chapters don't change. Remembered per
+    project and backend.</li></ul>
+    <p>Pick a chapter under <b>preview speed on</b> to hear the speed before exporting.</p>` },
+  export: { title: "Mastering & export", body: `
+    <p>Each book is packaged as one .m4b, or as one file per chapter, with chapter marks, cover art and the metadata you
+    enter below. Marks follow the book's own chapters, not the processing units.</p>
+    <p>Export only packages finished chapters; it never re-renders anything.</p>`,
+    breeze: `<p>A Breeze export always notes Breeze's non-commercial licence in its metadata.</p>` },
+};
+
+let helpPop = null;
+
+function closeHelp() {
+  if (!helpPop) return;
+  helpPop.btn.setAttribute("aria-expanded", "false");
+  helpPop.el.remove();
+  helpPop = null;
+}
+
+function openHelp(btn) {
+  const entry = HELP[btn.dataset.help];
+  if (!entry) return;
+  const el = document.createElement("div");
+  el.className = "ab-help-pop";
+  el.setAttribute("role", "dialog");
+  el.innerHTML = `<div class="ab-help-pop-title">${entry.title}</div>${entry.body}${entry[state.audioBackend] || ""}`;
+  document.body.appendChild(el);
+  // Below the ?, or above it when the viewport has no room underneath; never
+  // past either edge of the page.
+  const r = btn.getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  const left = Math.max(16, Math.min(r.left - 12, width - el.offsetWidth - 16));
+  const fitsBelow = r.bottom + 8 + el.offsetHeight <= window.innerHeight || r.top < el.offsetHeight + 8;
+  const top = fitsBelow ? r.bottom + 8 : r.top - el.offsetHeight - 8;
+  el.style.left = `${left + window.scrollX}px`;
+  el.style.top = `${top + window.scrollY}px`;
+  btn.setAttribute("aria-expanded", "true");
+  helpPop = { el, btn };
+}
+
+// Capture phase, so a ? inside a clickable header (a collapsible list, the
+// text check) opens its bubble without also toggling the header.
+document.addEventListener("click", ev => {
+  const btn = ev.target.closest(".ab-help-btn");
+  if (btn) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const same = helpPop && helpPop.btn === btn;
+    closeHelp();
+    if (!same) openHelp(btn);
+  } else if (helpPop && !helpPop.el.contains(ev.target)) {
+    closeHelp();
+  }
+}, true);
+document.addEventListener("keydown", ev => { if (ev.key === "Escape") closeHelp(); });
+window.addEventListener("resize", closeHelp);
 
 // -- back to top ------------------------------------------------------------
 
@@ -2950,9 +3167,10 @@ function renderChapters(chapterList) {
   tags.appendChild(countTag);
   const hint = document.createElement("span");
   hint.style.cssText = "font-size:13px;color:var(--color-neutral-700)";
-  hint.textContent = "Untick chapters you have already read or heard -- they are left out of every later step. "
-    + "Shift-click ticks or unticks a range.";
+  hint.textContent = "Untick chapters you have already read or heard -- they are left out of every later step.";
   tags.appendChild(hint);
+  tags.insertAdjacentHTML("beforeend", '<button type="button" class="ab-help-btn" data-help="chapters" '
+    + 'data-read-only-ok aria-label="What is this?">?</button>');
   el.appendChild(tags);
 
   const table = document.createElement("table");

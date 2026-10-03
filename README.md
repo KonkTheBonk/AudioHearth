@@ -1,114 +1,100 @@
 # Audiobook Studio
 
-Turns an ebook into a fully-voiced, multi-character audiobook using local models only. No cloud services, no per-character voice acting, no API keys.
+Turns an ebook or a web serial into a fully voiced, multi-character audiobook using local models only. No cloud services, no per-character voice acting, no API keys.
 
-The problem it solves is casting: a novel has dozens of speaking characters, and giving each one a distinct, consistent voice across a whole book is the part that doesn't scale. This pipeline reads the book, works out who is in it, designs a voice per character, and then narrates every line in the right voice.
+The problem it solves is casting. A novel has dozens of speaking characters, and giving each one a distinct, consistent voice across a whole book is the part that doesn't scale. This pipeline reads the book, works out who is in it, designs a voice per character, and then narrates every line in the right voice, with the right delivery.
 
-It has been run end to end on a two-book series — 61 chapters, ~33 hours of audio, 136 characters, finishing as tagged .m4b files with working chapter navigation.
+It has been run end to end on:
+
+- a two-book series: 61 chapters, ~33 hours of audio and 136 characters, rendered with Qwen3-TTS;
+- a web serial: 42 chapters and ~12,900 rendered lines, with Breeze TTS 2.
+
+Both finished as tagged .m4b files with working chapter navigation.
 
 ## How it works
 
-Six stages, each resumable and each inspectable in a web UI:
+Everything happens in a web UI, in six steps. Each step is resumable and can be inspected:
 
-| stage | what it does |
+| step | what it does |
 |---|---|
-| **1. Import** | Convert epub/mobi/pdf/rtf/txt to text, detect chapters, and scan for material that shouldn't be read aloud (URLs, stray markup, page numbers, PDF watermarks). |
-| **2. Text processing** | Read every chapter with an LLM to extract characters, cluster their aliases across the whole book, and consolidate one profile each. Then split the prose into a *script*: a sequence of lines tagged with speaker and emotion. |
-| **3. Voice** | Turn each character profile into TTS voice-design parameters, generate a neutral identity clip per character, and check no two characters sound alike. |
-| **4. Emotion packs** | Give every character a full set of emotional registers by converting a shared performance pool onto their own voice with seed-vc, so one actor's delivery becomes every character's delivery in their own timbre. |
-| **5. Recording booth** | Synthesize every script line in its speaker's voice at its tagged emotion, normalize, and assemble per-chapter audio. |
-| **6. Mastering & export** | Loudness-normalize, trim clip edges and insert pauses sized by context, then package one **.m4b per book** with chapter markers, cover art and metadata. |
+| **1. Import** | Load a file (epub, mobi, pdf, rtf, txt) or a web serial's address. Detect chapters and flag material that shouldn't be read aloud: URLs, stray markup, page numbers, PDF watermarks. Untick chapters you have already read and later steps leave them out. Choose the audio backend here. |
+| **2. Text processing** | An LLM reads every chapter to extract characters, merges each character's aliases across the book, and writes one profile each. The prose then becomes a *script*: lines tagged with speaker, emotion and a short delivery direction. |
+| **3. Voice** | Turn each profile into a voice design and generate a neutral clip per character. Each clip is checked for the right pitch for the character's sex and age, and checked that no two main characters sound alike. Minor characters share a pool of archetype voices. |
+| **4. Emotion packs** | *Qwen only.* Give each main character a set of emotional registers by converting a shared performance pool onto their own voice with seed-vc. |
+| **5. Recording booth** | Synthesize every script line in its speaker's voice, recover from failed or runaway clips, and assemble one audio file per chapter. |
+| **6. Export** | Normalize loudness, trim clip edges and insert pauses sized by context. Package one **.m4b per book**, or one file per chapter, with chapter markers, cover art and metadata. Set the playback speed and preview it before exporting. |
 
-Two cross-stage systems sit alongside the six:
+### Two audio backends
 
-- **Rewrite passes** — plain-English instructions ("normalize the dialect spellings for narration") applied to the script as a reviewable diff, so the text can be fixed for the ear without touching the source.
-- **QC pass** — one button that re-checks every chapter for the failure modes that are easy to miss by ear: chapters never rendered, chapters rendered from a script that has since changed, failed chunks, skipped lines, edits invalidated by re-chunking. It reports; it never changes anything.
+The backend is chosen per project, on the Import step. A project can hold work from both: the text work is shared, and each backend keeps its audio in its own folder.
+
+- **Qwen3-TTS + seed-vc.** Voices are designed with Qwen VoiceDesign. Emotion comes from seed-vc emotion packs, and each line is cloned from the right emotion clip.
+- **Breeze TTS 2.** Voices are designed from a free-text description, accents included. Each line is cloned with its delivery direction ("clipped and tense, softening at the end"). Short vocal events such as "(laughing)" or "(sigh)" can be written into the text and are performed rather than read aloud. No emotion packs are needed.
+
+**Breeze's licence covers its outputs:** anything it renders is for research and non-commercial use only (BreezeBlue Research and Non-Commercial License). Every Breeze export says so in its metadata.
+
+### Alongside the steps
+
+- **Projects.** One folder holds one book or series: text, notes, voices, audio and exports. Projects can be archived and restored.
+- **Series and serials.**
+  - Add the next book of a series to the same project. Its characters, voices and finished audio are reused.
+  - For a web serial, "Check for updates" appends new chapters and refreshes chapters the author has edited. Only the changed parts are redone.
+- **Speaker resolution.** A second LLM pass proposes a speaker for lines the script could not attribute. Its proposals are a dry run, and you apply them as a separate step.
+- **Rewrite passes.** Plain-English instructions ("normalize the dialect spellings for narration") are applied to the script as a diff you review, so the text can be fixed for the ear without touching the source.
+- **QC.**
+  - The QC pass re-checks every chapter for failures that are easy to miss by ear: chapters never rendered, rendered from a script that has since changed, failed chunks, skipped lines. It reports and never changes anything.
+  - A separate noise check finds clips with faint background noise in their pauses. Optionally it silences those pauses, keeping the originals.
+- **Hardware setup.** The LLM, TTS and seed-vc servers can each run on several GPUs at once. The LLM Setup and TTS Setup panels set per card what runs and how much (workers, context size, batch size), and measure what it costs in VRAM.
 
 ## Requirements
 
-- Linux, Python 3.11+
-- An NVIDIA GPU. The pipeline was developed on 16GB; it runs on less, but the model-server settings that matter are the ones you size against your own VRAM, and the defaults here are **measurements from one machine, not universal recommendations.**
-- Three local services, each replaceable and each configurable from the UI:
-  - an **OpenAI-compatible LLM server** (llama.cpp, ollama, vLLM, …)
-  - a **Qwen3-TTS server** for speech synthesis
-  - a **seed-vc server** for voice conversion
-- `ffmpeg` on PATH
-- An Obsidian vault directory (or any directory — Obsidian is only for browsing the character notes it writes)
+- Linux, Python 3.11+, and `ffmpeg` on PATH.
+- An NVIDIA GPU. It was developed on a 16 GB RTX 4070 Ti SUPER, with an optional second card: an AMD Radeon AI PRO R9700 under ROCm. Batch sizes, worker counts and context sizes are **measurements from that machine, not recommendations**; size them against your own VRAM in the Setup panels.
+- Local model servers, each one addressed by URL in `endpoints.json`:
+  - an **OpenAI-compatible LLM server** (llama.cpp, ollama, vLLM, …). It was developed against Gemma 4 12B QAT, one copy per card.
+  - for the Qwen backend, a **Qwen3-TTS server** and a **seed-vc server**;
+  - for the Breeze backend, a **Breeze TTS 2 server**.
+- Optional: lightnovel-crawler (`pipx install lightnovel-crawler`, giving `lncrawl` on PATH) for importing by link.
+
+The TTS, seed-vc and Breeze servers are thin HTTP wrappers written for this project and **not published**. The routes this app expects are the ones called in [`lib/tts.py`](lib/tts.py), [`lib/seed_vc.py`](lib/seed_vc.py) and [`lib/breeze_tts.py`](lib/breeze_tts.py).
 
 ## Quickstart
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e .
-export AUDIOBOOK_VAULT=~/AudioBookVault      # where character notes and audio go
 ./run.sh
 ```
 
-`run.sh` works from any directory and passes extra uvicorn flags through —
-`./run.sh --reload` while developing, `./run.sh --host 0.0.0.0` to reach it
-from another machine on the LAN (the app has no authentication of its own —
-read the exposure settings at the top of [`web/access.py`](web/access.py) first). Keep the port at 8000 — the browser origin
-guard accepts that port only.
+Open <http://localhost:8000> and click **New project**. Projects go under `~/AudioBookProjects` unless you choose another folder there (or set `AUDIOBOOK_PROJECTS_ROOT`). Then drop a book on Step 1, or paste a serial's address, and work down the steps. Every step reports progress live and can be resumed after a restart; a long run is expected to be interrupted.
 
-Open <http://localhost:8000>, drop a book on Step 1, and work down the panels. Every stage reports progress live and can be resumed after a restart — a long run is expected to be interrupted.
+`run.sh` works from any directory and passes extra flags to uvicorn: `./run.sh --reload` while developing, `./run.sh --host 0.0.0.0` to reach it from another machine on the LAN. Keep the port at 8000, because the browser origin guard accepts that port only.
 
-There is also a CLI (`main.py`) covering stages 1–2, and thin per-stage wrappers in `scripts/voice_pipeline/`.
+There is also a CLI (`main.py`) covering steps 1–2, and thin per-step wrappers in `scripts/voice_pipeline/`.
 
 ## Tests
 
-No test dependency — each file runs directly:
+There is no test framework or test dependency. Each file is self-contained and runs directly; its docstring says what it covers.
 
 ```bash
-# model output -- what came back, and whether it can be trusted
-.venv/bin/python tests/test_validation.py              # semantic gates for every LLM stage
-.venv/bin/python tests/test_response_parsing.py        # preambles, truncation, malformed JSON
-.venv/bin/python tests/test_output_budget.py           # token budgets derived from the served slot
-.venv/bin/python tests/test_model_names.py             # a named preset is actually served
-.venv/bin/python tests/test_checkpoint_provenance.py   # never reuse a fallback-produced checkpoint
-
-# identity -- who is speaking, and are they one person or two
-.venv/bin/python tests/test_speaker_matching.py        # speaker-label resolution
-.venv/bin/python tests/test_alias_clustering.py        # grouping aliases into one character
-.venv/bin/python tests/test_alias_classification.py    # names vs. descriptors
-.venv/bin/python tests/test_speaker_resolution.py      # second pass over unresolved labels
-.venv/bin/python tests/test_speaker_resolution_apply.py # its write path: a dry run writes nothing
-.venv/bin/python tests/test_cast_reconciliation.py     # cast vs. the notes it was built from
-.venv/bin/python tests/test_cluster_profile_link.py    # a cluster still finds its page after a rename
-.venv/bin/python tests/test_narration_presence.py      # narration gates speakers like every other stage
-
-# stale state -- leftovers that look live
-.venv/bin/python tests/test_stale_notes.py             # notes from a dead labelling scheme
-.venv/bin/python tests/test_stale_scripts.py           # scripts from a dead labelling scheme
-.venv/bin/python tests/test_stale_patches.py           # edits invalidated by re-chunking
-.venv/bin/python tests/test_code_version.py            # process older than the source on disk
-.venv/bin/python tests/test_accepted_flag.py           # per-chapter finished state
-.venv/bin/python tests/test_series_migration.py        # chapter-label renaming
-
-# the rest
-.venv/bin/python tests/test_unit_boundaries.py         # extraction-unit splitting
-.venv/bin/python tests/test_text_hygiene.py            # import-time text checks
-.venv/bin/python tests/test_voice_fingerprint.py       # narration reuse vs. voice changes
-.venv/bin/python tests/test_voice_packs.py             # importing a finished voice pack
-.venv/bin/python tests/test_cancel_partial_unit.py     # a cancelled unit is discarded, not written
-.venv/bin/python tests/test_atomic_write_dirs.py       # a write creates the directory it writes into
-.venv/bin/python tests/test_export.py                  # m4b packaging and chapter markers
-.venv/bin/python tests/test_origin_gate.py             # cross-origin gating
-.venv/bin/python tests/test_entrypoints.py             # every script runs from a fresh clone
+.venv/bin/python tests/test_speaker_matching.py                               # one file
+for t in tests/test_*.py; do .venv/bin/python "$t" || echo "FAILED $t"; done  # all of them
 ```
 
-Or all of them:
-
-```bash
-for t in tests/test_*.py; do .venv/bin/python "$t" || echo "FAILED $t"; done
-```
-
-Every case is a real label, route or reproduced failure from this project rather than a synthetic one, so a regression reads as a concrete story instead of an assertion number.
+Trust the exit code, not the output. Every test is built from a real label, route or reproduced failure from this project rather than a synthetic one, so a regression reads as a concrete story instead of an assertion number.
 
 ## Documentation
 
-- **[PROJECT_PLAN.md](PROJECT_PLAN.md)** — the working engineering log: every decision, the measurements behind it, and what's still open
+- **[PIPELINE.md](PIPELINE.md)**: how the pipeline works, step by step, and the rules everything else depends on.
+- Every step in the UI has a "What happens in this step?" panel.
 
 ## A note on scope
 
-This is a personal project built around one person's hardware and reading taste, published because the approach may be useful. It is **not** packaged for general use yet: paths assume a Linux layout, the model servers are expected to already exist, and there is no installer. `AI Prompts/` holds the nine prompts the pipeline sends — they are the most portable part of it.
+This is a personal project, built around one person's hardware and reading taste. It is published because the approach may be useful, and it is **not** packaged for general use:
 
-**It has no authentication of its own.** Do not expose it to the internet without a credential and read-only mode: `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, plus `AUDIOBOOK_READ_ONLY=1` — each is documented at the top of [`web/access.py`](web/access.py).
+- paths assume a Linux layout;
+- the model servers are expected to already exist;
+- there is no installer.
+
+`AI Prompts/` holds the 14 prompts the pipeline sends; they are the most portable part of it.
+
+**It has no authentication of its own.** Do not expose it to the internet without a credential and read-only mode: `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, plus `AUDIOBOOK_READ_ONLY=1`. Each one is documented at the top of [`web/access.py`](web/access.py).
