@@ -1954,6 +1954,32 @@ def book_narration_status(text: str, chapters: list, characters: list, vault_pat
     ]
 
 
+def _manifest_json(script_hash: str, units: list, chunks: list, assembled_from: list = None) -> str:
+    """A chapter manifest. `assembled_from` is the ordered list of clip
+    hashes the chapter wav was last built from -- what decides whether it
+    must be rebuilt, since "something was synthesized" does not cover a clip
+    that only moved or a line that dropped out (issue #55)."""
+    payload = {"script_hash": script_hash, "total_units": len(units), "chunks": chunks}
+    if assembled_from is not None:
+        payload["assembled_from"] = assembled_from
+    return json.dumps(payload, indent=2)
+
+
+def _done_hashes(chunks) -> list:
+    return [c["hash"] for c in sorted(chunks, key=lambda c: c["index"]) if c.get("status") == "done"]
+
+
+def _assembled_from(manifest: dict):
+    """What the chapter wav was built from. A manifest written before this
+    was recorded falls back to its own done clips, which is what the wav was
+    assembled from at the time; None when there is no manifest."""
+    if not manifest:
+        return None
+    if "assembled_from" in manifest:
+        return manifest["assembled_from"]
+    return _done_hashes(manifest.get("chunks", []))
+
+
 def generate_chapter_narration(
     vault_path: Path, book_name: str, label: str, characters: list, *,
     temperature: float = None, progress_callback=None, cancel_event=None,
@@ -2010,11 +2036,12 @@ def generate_chapter_narration(
     # already covers changes a rewrite-pass flag would miss entirely -- a
     # character demoted to an archetype changes voice_name, and a re-tiered
     # cast changes seed.
-    prior_chunks = {}
+    prior_chunks, assembled_before = {}, None
     if manifest_path.is_file():
         try:
             prior = json.loads(manifest_path.read_text(encoding="utf-8"))
             prior_chunks = {c["index"]: c for c in prior.get("chunks", [])}
+            assembled_before = _assembled_from(prior)
         except (json.JSONDecodeError, OSError):
             pass
 
@@ -2076,6 +2103,10 @@ def generate_chapter_narration(
         if progress_callback:
             progress_callback({"message": f"Chapter {label}: reused {len(relocate)} clip(s) whose chunk moved "
                                           f"(same text, new position) instead of regenerating them."})
+    # Written now, not only after a synthesized batch: with nothing left to
+    # synthesize the manifest used to keep every index's OLD hash while the
+    # files had moved, and each later render shifted the clips again (#55).
+    fileio.atomic_write_text(manifest_path, _manifest_json(script_hash, units, chunks_manifest, assembled_before))
     any_new = bool(todo_units)
 
     def _persist_batch(batch_results):
@@ -2085,10 +2116,8 @@ def generate_chapter_narration(
         # the whole chapter, same durability guarantee at a different
         # granularity.
         chunks_manifest.extend(batch_results)
-        fileio.atomic_write_text(
-            manifest_path,
-            json.dumps({"script_hash": script_hash, "total_units": len(units), "chunks": chunks_manifest}, indent=2),
-        )
+        fileio.atomic_write_text(manifest_path,
+                                 _manifest_json(script_hash, units, chunks_manifest, assembled_before))
 
     if todo_units:
         _generate_units_batched(
@@ -2101,25 +2130,13 @@ def generate_chapter_narration(
     failed_entries = [c for c in chunks_manifest if c["status"] == "failed"]
     chapter_wav = _chapter_wav_path(vault_path, book_name, label)
 
-    if any_new or not chapter_wav.is_file():
-        if done_entries:
-            if progress_callback:
-                progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
-            raw_paths = [raw_dir / f"{c['index']:04d}.wav" for c in sorted(done_entries, key=lambda c: c["index"])]
-            normalized_dir = local_dir / "normalized"
-            normalized = audio_mastering.normalize_batch(raw_paths, normalized_dir)
-
-            concat_list = normalized_dir / "_concat_list.txt"
-            concat_list.write_text("".join(f"file '{p.name}'\n" for p in normalized), encoding="utf-8")
-            local_chapter_wav = local_dir / "_full_chapter.wav"
-            subprocess.run(
-                ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(local_chapter_wav)],
-                cwd=normalized_dir, check=True, capture_output=True,
-            )
-            chapter_wav.parent.mkdir(parents=True, exist_ok=True)
-            chapter_wav.write_bytes(local_chapter_wav.read_bytes())
-            if progress_callback:
-                progress_callback({"message": f"Chapter {label}: assembled ({len(done_entries)}/{len(chunks_manifest)} chunk(s))."})
+    if (any_new or not chapter_wav.is_file() or _done_hashes(chunks_manifest) != assembled_before) and done_entries:
+        _build_chapter_wav(vault_path, book_name, label, units, done_entries, raw_dir, local_dir, chapter_wav,
+                           progress_callback)
+        fileio.atomic_write_text(manifest_path, _manifest_json(script_hash, units, chunks_manifest,
+                                                               _done_hashes(chunks_manifest)))
+        if progress_callback:
+            progress_callback({"message": f"Chapter {label}: assembled ({len(done_entries)}/{len(chunks_manifest)} chunk(s))."})
 
     status = "done" if chunks_manifest and not failed_entries and len(done_entries) == len(units) else "partial"
     return {
@@ -2185,9 +2202,8 @@ def _pooled_batch_narration(vault_path: Path, book_name: str, works: list, *,
             work["chunks_manifest"].append({**entry, "index": real_index})
             touched[work["label"]] = work
         for work in touched.values():
-            fileio.atomic_write_text(work["manifest_path"], json.dumps(
-                {"script_hash": work["script_hash"], "total_units": len(work["units"]),
-                 "chunks": work["chunks_manifest"]}, indent=2))
+            fileio.atomic_write_text(work["manifest_path"], _manifest_json(
+                work["script_hash"], work["units"], work["chunks_manifest"], work.get("assembled_from")))
 
     _generate_units_batched(
         pooled, output_dir_prefix=staging_prefix, batch_size=BATCH_SIZE,
@@ -2216,10 +2232,12 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
     # already created the directory for.
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
 
-    prior_chunks = {}
+    prior_chunks, assembled_before = {}, None
     if manifest_path.is_file():
         try:
-            prior_chunks = {c["index"]: c for c in json.loads(manifest_path.read_text(encoding="utf-8")).get("chunks", [])}
+            prior = json.loads(manifest_path.read_text(encoding="utf-8"))
+            prior_chunks = {c["index"]: c for c in prior.get("chunks", [])}
+            assembled_before = _assembled_from(prior)
         except (json.JSONDecodeError, OSError):
             pass
     prior_by_hash = reusable_prior(prior_chunks.values(), units)
@@ -2254,10 +2272,48 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
             tmp.replace(final)
         if progress_callback:
             progress_callback({"message": f"Chapter {label}: reused {len(relocate)} clip(s) whose chunk moved."})
+    # Same as generate_chapter_narration: the manifest must follow the moved
+    # clips before anything else reads it (#55).
+    fileio.atomic_write_text(manifest_path, _manifest_json(script_hash, units, chunks_manifest, assembled_before))
 
     return {"label": label, "units": units, "script_hash": script_hash, "manifest_path": manifest_path,
             "local_dir": local_dir, "raw_dir": raw_dir, "chunks_manifest": chunks_manifest,
-            "todo_units": todo_units, "resolved": resolved, "any_new": bool(todo_units)}
+            "todo_units": todo_units, "resolved": resolved, "any_new": bool(todo_units),
+            "assembled_from": assembled_before}
+
+
+def _build_chapter_wav(vault_path: Path, book_name: str, label: str, units: list, done_entries: list,
+                       raw_dir: Path, local_dir: Path, chapter_wav: Path, progress_callback=None) -> dict:
+    """Normalize a chapter's rendered clips and assemble them with the book's
+    pacing into `chapter_wav`. The one assembly both render paths use: a
+    chapter rendered from its own Generate button used to be a plain concat,
+    with none of the trim and gaps a pooled render or a re-assembly applies
+    (issue #58)."""
+    if progress_callback:
+        progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
+    ordered = sorted(done_entries, key=lambda c: c["index"])
+    normalized = audio_mastering.normalize_batch([raw_dir / f"{c['index']:04d}.wav" for c in ordered],
+                                                 local_dir / "normalized")
+    settings = pacing.load_settings(vault_path, book_name)
+    by_index = {u["index"]: u for u in units}
+    local_chapter_wav = local_dir / "_full_chapter.wav"
+    paced_units = [by_index.get(c["index"], {}) for c in ordered]
+    try:
+        summary = pacing.assemble(normalized, paced_units, local_chapter_wav, settings)
+    except ValueError as e:
+        # Pacing trims silence, so a chapter whose every clip is silent has
+        # nothing left to pace. That is a broken render, not a reason to fail
+        # the job: splice the clips as they are and say so.
+        _warn(f"Chapter {label}: {e} Assembled without pacing.", chapter=label)
+        settings = {**settings, "enabled": False}
+        summary = pacing.assemble(normalized, paced_units, local_chapter_wav, settings)
+    if progress_callback and settings.get("enabled"):
+        reasons = ", ".join(f"{n} {why}" for why, n in sorted(summary["gap_reasons"].items(), key=lambda kv: -kv[1]))
+        progress_callback({"message": f"Chapter {label}: paced -- trimmed {summary['trimmed_seconds']:.0f}s, "
+                                      f"inserted {summary['inserted_seconds']:.0f}s ({reasons})."})
+    chapter_wav.parent.mkdir(parents=True, exist_ok=True)
+    chapter_wav.write_bytes(local_chapter_wav.read_bytes())
+    return summary
 
 
 def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_callback=None) -> dict:
@@ -2266,40 +2322,18 @@ def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_cal
     reused by the pooled path."""
     label, units = work["label"], work["units"]
     chunks_manifest = work["chunks_manifest"]
-    fileio.atomic_write_text(work["manifest_path"], json.dumps(
-        {"script_hash": work["script_hash"], "total_units": len(units), "chunks": chunks_manifest}, indent=2))
+    fileio.atomic_write_text(work["manifest_path"], _manifest_json(
+        work["script_hash"], units, chunks_manifest, work.get("assembled_from")))
 
     done_entries = [c for c in chunks_manifest if c["status"] == "done"]
     failed_entries = [c for c in chunks_manifest if c["status"] == "failed"]
     chapter_wav = _chapter_wav_path(vault_path, book_name, label)
-    if (work["any_new"] or not chapter_wav.is_file()) and done_entries:
-        if progress_callback:
-            progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
-        ordered = sorted(done_entries, key=lambda c: c["index"])
-        raw_paths = [work["raw_dir"] / f"{c['index']:04d}.wav" for c in ordered]
-        normalized_dir = work["local_dir"] / "normalized"
-        normalized = audio_mastering.normalize_batch(raw_paths, normalized_dir)
-        local_chapter_wav = work["local_dir"] / "_full_chapter.wav"
-        settings = pacing.load_settings(vault_path, book_name)
-
-        if settings.get("enabled"):
-            by_index = {u["index"]: u for u in units}
-            paced_units = [by_index.get(c["index"], {}) for c in ordered]
-            summary = pacing.assemble(normalized, paced_units, local_chapter_wav, settings)
-            if progress_callback:
-                reasons = ", ".join(f"{n} {why}" for why, n in
-                                    sorted(summary["gap_reasons"].items(), key=lambda kv: -kv[1]))
-                progress_callback({"message": f"Chapter {label}: paced -- trimmed "
-                                              f"{summary['trimmed_seconds']:.0f}s, inserted "
-                                              f"{summary['inserted_seconds']:.0f}s ({reasons})."})
-        else:
-            concat_list = normalized_dir / "_concat_list.txt"
-            concat_list.write_text("".join(f"file '{p.name}'\n" for p in normalized), encoding="utf-8")
-            subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy",
-                            str(local_chapter_wav)], cwd=normalized_dir, check=True, capture_output=True)
-
-        chapter_wav.parent.mkdir(parents=True, exist_ok=True)
-        chapter_wav.write_bytes(local_chapter_wav.read_bytes())
+    built_from = _done_hashes(chunks_manifest)
+    if (work["any_new"] or not chapter_wav.is_file() or built_from != work.get("assembled_from")) and done_entries:
+        _build_chapter_wav(vault_path, book_name, label, units, done_entries, work["raw_dir"], work["local_dir"],
+                           chapter_wav, progress_callback)
+        fileio.atomic_write_text(work["manifest_path"], _manifest_json(
+            work["script_hash"], units, chunks_manifest, built_from))
         if progress_callback:
             progress_callback({"message": f"Chapter {label}: assembled ({len(done_entries)}/{len(chunks_manifest)} chunk(s))."})
 
@@ -2309,6 +2343,18 @@ def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_cal
             "unmatched": work["resolved"]["unmatched"], "blocked": work["resolved"]["blocked"]}
 
 
+def _record_assembled(vault_path: Path, book_name: str, label: str, hashes: list) -> None:
+    """Note in the manifest which clips the chapter wav now holds, leaving
+    everything else in it as it was."""
+    path = _manifest_path(vault_path, book_name, label)
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    manifest["assembled_from"] = hashes
+    fileio.atomic_write_text(path, json.dumps(manifest, indent=2))
+
+
 def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labels: list, *,
                         skip_finished: bool = True, progress_callback=None, cancel_event=None) -> dict:
     """Re-splice finished chapters from their existing clips.
@@ -2316,8 +2362,9 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
     Pacing changes how clips are joined, not what they contain, so adopting a
     new setting must not mean re-synthesizing anything. This resolves each
     chapter's units, finds their rendered clips by content hash, and rebuilds
-    the chapter wav -- no TTS, no LLM, no manifest rewrite. The manifest is
-    deliberately untouched: nothing about which chunks exist has changed.
+    the chapter wav -- no TTS, no LLM. The manifest's chunks are deliberately
+    untouched (nothing about which chunks exist has changed); only its record
+    of what the wav was built from is updated.
 
     Chapters marked finished are skipped by default. The flag means "I have
     listened to this and I am not going back", and silently restyling that
@@ -2362,12 +2409,10 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
                                                      local_dir / "normalized")
         target = local_dir / "_full_chapter.wav"
         try:
-            if settings.get("enabled"):
-                summary = pacing.assemble(normalized, ordered, target, settings)
-            else:
-                summary = pacing.assemble(normalized, ordered, target,
-                                          {**settings, "trim_lead_ms": 0, "trim_tail_ms": 0,
-                                           "fade_ms": 0, **{k: 0 for k in pacing.DEFAULTS if k.startswith("gap_")}})
+            # Off is a butt-splice inside assemble(); it used to be faked here
+            # with zero trim margins, which cut every clip to its first and
+            # last voiced sample instead (issue #58).
+            summary = pacing.assemble(normalized, ordered, target, settings)
         except (ValueError, OSError) as e:
             failed.append({"label": label, "error": str(e)})
             continue
@@ -2375,6 +2420,7 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
         chapter_wav = _chapter_wav_path(vault_path, book_name, label)
         chapter_wav.parent.mkdir(parents=True, exist_ok=True)
         chapter_wav.write_bytes(target.read_bytes())
+        _record_assembled(vault_path, book_name, label, [_unit_hash(u) for u in ordered])
         reassembled.append({"label": label, "seconds": summary["seconds"],
                             "trimmed_seconds": summary["trimmed_seconds"],
                             "inserted_seconds": summary["inserted_seconds"],

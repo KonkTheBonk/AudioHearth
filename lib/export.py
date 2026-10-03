@@ -26,7 +26,9 @@ Three things this deliberately does NOT do:
 """
 import contextlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -328,6 +330,12 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     destination.parent.mkdir(parents=True, exist_ok=True)
     work = destination.parent / f".{destination.stem}.tmp"
     work.mkdir(parents=True, exist_ok=True)
+    # ffmpeg writes HERE, and the file takes the real name only once ffmpeg
+    # has exited 0. Writing to the destination directly meant `-y` truncated
+    # the previous, complete export the moment a re-export started, and a
+    # cancel or failure left a partial .m4b that the Export step then listed
+    # (and served) as exported (issue #60).
+    partial = work / f"partial{destination.suffix or '.m4b'}"
     concat_list = work / "chapters.txt"
     metadata_file = work / "chapters.ffmeta"
 
@@ -358,7 +366,7 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
                 # players can navigate is not a finished audiobook.
                 "-movie_timescale", "1000",
                 "-movflags", "+faststart",
-                "-f", "ipod", "-progress", "pipe:1", "-loglevel", "error", str(destination)]
+                "-f", "ipod", "-progress", "pipe:1", "-loglevel", "error", str(partial)]
 
     # stderr goes to a FILE, not a pipe. Reading stdout in a loop while
     # leaving stderr on an undrained pipe deadlocks the moment ffmpeg writes
@@ -374,6 +382,8 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
             if cancel_event is not None and cancel_event.is_set():
                 process.kill()
                 process.stdout.close()
+                process.wait()
+                shutil.rmtree(work, ignore_errors=True)
                 raise ExportError("Export cancelled.")
             if line.startswith("out_time_ms="):
                 try:
@@ -390,11 +400,11 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
 
     if process.returncode != 0:
         detail = stderr_path.read_text(encoding="utf-8", errors="replace").strip()
+        shutil.rmtree(work, ignore_errors=True)
         raise ExportError(f"ffmpeg failed: {detail[-400:] or 'no output'}")
 
-    for leftover in (concat_list, metadata_file, stderr_path):
-        leftover.unlink(missing_ok=True)
-    work.rmdir()
+    os.replace(partial, destination)
+    shutil.rmtree(work, ignore_errors=True)
 
     size = destination.stat().st_size
     report(f"Wrote {destination.name} -- {size / 1e6:.0f} MB, {len(entries)} chapter(s), "
@@ -424,6 +434,27 @@ def _safe_name(title: str, fallback: str) -> str:
     # Trailing dots and spaces are legal here and invalid on other filesystems
     # the folder may later be copied to.
     return safe.rstrip(" .") or fallback
+
+
+# What chapter_filename produces: "07 - Title.m4a". Only files of this shape
+# are ever removed from an export folder.
+_CHAPTER_FILE = re.compile(r"^\d{2,} - .+\.m4a$")
+
+
+def _swap_in_chapter_files(staging: Path, destination: Path) -> int:
+    """Move a finished set of chapter files from `staging` into
+    `destination`, then remove the files there that an earlier export wrote
+    and this one did not. Returns how many were removed. Anything in the
+    folder that is not named like a chapter file is left alone."""
+    new = {f.name for f in staging.iterdir()}
+    for name in sorted(new):
+        os.replace(staging / name, destination / name)
+    staging.rmdir()
+    stale = [f for f in destination.iterdir()
+             if f.is_file() and f.name not in new and _CHAPTER_FILE.match(f.name)]
+    for f in stale:
+        f.unlink()
+    return len(stale)
 
 
 def chapter_filename(position: int, title: str, total: int) -> str:
@@ -487,7 +518,14 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
     tags = tags or {}
     speed = check_speed(speed)
     total_seconds = sum(s["duration"] for s in segments) / speed
+    # Every file is written into a hidden sibling folder first and moved in
+    # only when the whole set succeeded (see _swap_in_chapter_files). Writing
+    # straight into the destination left a partial file on a failed encode,
+    # and every earlier export's files beside the new ones (issue #61).
     destination.mkdir(parents=True, exist_ok=True)
+    staging = destination.parent / f".{destination.name}.tmp"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
     report(f"Writing {len(segments)} chapter file(s), {total_seconds / 3600:.2f}h, at {bitrate}"
            + (f", {speed:g}x speed" if speed != 1.0 else "") + "...", current=0, total=len(segments))
 
@@ -495,8 +533,9 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
     written, failures = [], []
     for position, segment in enumerate(segments, start=1):
         if cancel_event is not None and cancel_event.is_set():
+            shutil.rmtree(staging, ignore_errors=True)
             raise ExportError("Export cancelled.")
-        out = destination / chapter_filename(position, segment["title"], len(segments))
+        out = staging / chapter_filename(position, segment["title"], len(segments))
 
         # -ss BEFORE -i, with -t for the length: the source is PCM, so the
         # seek is sample-accurate and there is nothing to be gained by
@@ -533,17 +572,23 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
             report(f"FAILED {out.name}: {detail or 'no output'}", current=position, total=len(segments))
             continue
         seconds = segment["duration"] / speed
-        written.append({"path": str(out), "title": segment["title"],
+        written.append({"path": str(destination / out.name), "title": segment["title"],
                         "seconds": seconds, "bytes": out.stat().st_size})
         report(f"{out.name} ({seconds / 60:.1f} min)",
                current=position, total=len(segments))
 
-    if failures and not written:
-        raise ExportError(f"Every chapter failed to encode. First: {failures[0]['error']}")
+    if failures:
+        # All or nothing: a folder that is part this export and part the last
+        # one is not an audiobook. The previous export stays as it was.
+        shutil.rmtree(staging, ignore_errors=True)
+        raise ExportError(f"{len(failures)} of {len(segments)} chapter file(s) failed to encode, so the folder "
+                          f"was left as it was. First: {failures[0]['file']}: {failures[0]['error'] or 'no output'}")
+    removed = _swap_in_chapter_files(staging, destination)
 
     size = sum(f["bytes"] for f in written)
     report(f"Wrote {len(written)} file(s) to {destination.name} -- {size / 1e6:.0f} MB, "
-           f"{total_seconds / 3600:.2f}h." + (f" {len(failures)} failed." if failures else ""),
+           f"{total_seconds / 3600:.2f}h."
+           + (f" Removed {removed} file(s) left from an earlier export." if removed else ""),
            current=len(segments), total=len(segments))
     return {"volume": volume, "directory": str(destination), "files": written,
             "chapters": len(written), "failed": failures, "bytes": size,

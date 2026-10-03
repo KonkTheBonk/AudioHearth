@@ -173,11 +173,11 @@ def timeline(clips: list, units: list, settings: dict = None) -> tuple:
     offsets, position, previous, started = [], 0.0, None, False
     for path, unit in zip(clips, units):
         audio, rate, _ = _read_wav(Path(path))
-        clip = trim_clip(audio, rate, settings)
+        clip = _shaped(audio, rate, settings)
         if clip.size == 0:
             offsets.append(None)
             continue
-        gap_ms, _ = gap_for(previous, unit, settings)
+        gap_ms, _ = _gap(previous, unit, settings)
         if gap_ms > 0 and started:
             position += gap_ms / 1000
         offsets.append(position)
@@ -186,8 +186,23 @@ def timeline(clips: list, units: list, settings: dict = None) -> tuple:
     return offsets, position
 
 
+def _shaped(audio: np.ndarray, rate: int, settings: dict) -> np.ndarray:
+    """A clip as it goes into the chapter: trimmed and faded with pacing on,
+    untouched with it off (silent clips included -- off is a butt-splice)."""
+    return trim_clip(audio, rate, settings) if settings.get("enabled") else audio
+
+
+def _gap(previous, unit, settings: dict) -> tuple:
+    return gap_for(previous, unit, settings) if settings.get("enabled") else (0, "pacing off")
+
+
 def assemble(clips: list, units: list, destination: Path, settings: dict = None) -> dict:
     """Trim, gap and concatenate one chapter into `destination`.
+
+    Honours `enabled`: off is a plain butt-splice of the clips as they are --
+    no trim, no fade, no gap. Every assembly path goes through here (a single
+    chapter's render, a pooled render, re-assembly), so a chapter sounds the
+    same whichever one built it (issue #58).
 
     `clips` are paths in playback order; `units` the matching metadata
     (speaker, text, paragraph_break). Returns a summary including a count of
@@ -209,12 +224,12 @@ def assemble(clips: list, units: list, destination: Path, settings: dict = None)
         if clip_rate != rate:
             raise ValueError(f"{Path(path).name} is {clip_rate} Hz but the chapter is {rate} Hz.")
         original = audio.size
-        clip = trim_clip(audio, rate, settings)
+        clip = _shaped(audio, rate, settings)
         if clip.size == 0:
             continue
         trimmed_ms += (original - clip.size) / rate * 1000
 
-        gap_ms, why = gap_for(previous, unit, settings)
+        gap_ms, why = _gap(previous, unit, settings)
         reasons[why] = reasons.get(why, 0) + 1
         if gap_ms > 0 and pieces:
             pieces.append(np.zeros(int(rate * gap_ms / 1000), dtype=np.float32))

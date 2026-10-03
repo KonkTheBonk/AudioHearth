@@ -364,6 +364,86 @@ def test_a_real_m4b_at_speed_is_shorter_and_its_markers_follow():
         check("reported length", round(result["seconds"], 2), 3.2)
 
 
+def _tones(tmp, count=2, seconds=2):
+    import subprocess
+    entries = []
+    for n in range(1, count + 1):
+        wav = tmp / f"{n}.wav"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"sine=frequency={300 * n}:duration={seconds}", "-ar", "24000", "-ac", "1", str(wav)],
+                       check=True)
+        entries.append({"label": str(n), "title": f"Chapter {n}", "path": wav, "seconds": float(seconds)})
+    return entries
+
+
+def _with_entries(entries, fn):
+    saved = export.volume_chapters
+    export.volume_chapters = lambda *a, **k: entries
+    try:
+        return fn()
+    finally:
+        export.volume_chapters = saved
+
+
+def test_a_cancelled_or_failed_m4b_export_keeps_the_previous_file():
+    """Issue #60: ffmpeg wrote straight to the destination, so a cancelled or
+    failed re-export destroyed the last good .m4b and left a partial one."""
+    import tempfile
+    import threading
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        good = tmp / "out.m4b"
+        good.write_bytes(b"the previous, complete export")
+        cancel = threading.Event()
+        cancel.set()
+        for name, entries, kwargs in (
+                ("cancelled", _tones(tmp), {"cancel_event": cancel}),
+                ("failed", [{"label": "1", "title": "Chapter 1", "path": tmp / "missing.wav", "seconds": 2.0}], {})):
+            try:
+                _with_entries(entries, lambda: export.export_volume(Path("/vault"), "Book", "text", [], 1,
+                                                                     destination=good, **kwargs))
+            except export.ExportError:
+                pass
+            else:
+                failures.append(f"  {name} export did not raise")
+            check(f"{name}: previous export intact", good.read_bytes(), b"the previous, complete export")
+            check(f"{name}: no work folder left", sorted(p.name for p in tmp.iterdir() if p.name.startswith(".")), [])
+        _with_entries(_tones(tmp), lambda: export.export_volume(Path("/vault"), "Book", "text", [], 1,
+                                                                 destination=good))
+        check("a finished export replaces it", good.read_bytes()[:4] != b"the ", True)
+
+
+def test_a_chapter_export_replaces_the_earlier_files_and_nothing_else():
+    """Issue #61: re-exporting left the previous export's files beside the
+    new ones. Only files named like chapter files are removed."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        folder = tmp / "Book - Volume 1"
+        folder.mkdir()
+        (folder / "01 - An Old Title.m4a").write_bytes(b"stale")
+        (folder / "notes.txt").write_text("mine")
+        entries = _tones(tmp)
+        result = _with_entries(entries, lambda: export.export_chapters(Path("/vault"), "Book", "text", [], 1,
+                                                                        destination=folder))
+        check("only this export's files and the note remain", sorted(p.name for p in folder.iterdir()),
+              ["01 - Chapter 1.m4a", "02 - Chapter 2.m4a", "notes.txt"])
+        check("reported paths are in the folder", [Path(f["path"]).parent for f in result["files"]], [folder, folder])
+        check("no staging folder left", [p.name for p in tmp.iterdir() if p.name.startswith(".")], [])
+
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        broken = entries + [{"label": "3", "title": "Chapter 3", "path": tmp / "missing.wav", "seconds": 2.0}]
+        try:
+            _with_entries(broken, lambda: export.export_chapters(Path("/vault"), "Book", "text", [], 1,
+                                                                  destination=folder))
+        except export.ExportError:
+            pass
+        else:
+            failures.append("  a chapter export with a failed file did not raise")
+        check("a failed export leaves the folder as it was", {p.name: p.read_bytes() for p in folder.iterdir()}, before)
+        check("and no staging folder", [p.name for p in tmp.iterdir() if p.name.startswith(".")], [])
+
+
 def test_correct_marks_survive_a_long_last_clip():
     """Issue #74: the drift check guessed the last clip's length from the gap
     between the two clips before it, so a 2 s clip followed by a 20 s one

@@ -8,6 +8,7 @@ where the real server would. Temp directories only -- the active project, both
 audio trees and endpoints.json are pinned before anything is imported.
 """
 import json
+import math
 import os
 import sys
 import tempfile
@@ -63,7 +64,11 @@ def _wav(path: Path, seconds: float = 0.2):
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(24000)
-        w.writeframes(b"\x00\x00" * int(24000 * seconds))
+        # A quiet tone, not digital silence: assembly paces the clips, and
+        # pacing trims silence -- an all-silent chapter is a broken render.
+        n = int(24000 * seconds)
+        w.writeframes(b"".join(int(3000 * math.sin(2 * math.pi * 220 * i / 24000)).to_bytes(2, "little", signed=True)
+                               for i in range(n)))
 
 
 @contextmanager
