@@ -609,6 +609,75 @@ document.getElementById("reassemble-btn").addEventListener("click", async () => 
 
 // -- export (Step 6) ---------------------------------------------------------
 
+// The speed preview plays the assembled chapter -- the very file the export
+// packages -- through the browser's own pitch-preserving time-stretch. Not
+// ffmpeg's atempo, but the same pace, and it follows the field while playing,
+// so judging a speed takes seconds instead of an 8-minute export.
+function exportPreviewSpeed() {
+  const speed = Number(document.getElementById("export-speed").value);
+  return speed >= 0.5 && speed <= 2 ? speed : 1;
+}
+
+function applyExportPreviewSpeed() {
+  const player = document.getElementById("export-preview");
+  if (!player) return;
+  player.preservesPitch = player.mozPreservesPitch = player.webkitPreservesPitch = true;
+  // Both: a new source resets playbackRate to defaultPlaybackRate.
+  player.defaultPlaybackRate = player.playbackRate = exportPreviewSpeed();
+}
+
+function renderExportPreviewChapters(volumes) {
+  const select = document.getElementById("export-preview-chapter");
+  const player = document.getElementById("export-preview");
+  if (!select) return;
+  const previous = select.value;
+  const files = volumes.flatMap(v => (v.chapter_files || []).map(c => ({
+    ...c, text: volumes.length > 1 ? `Book ${v.volume}: ${c.title}` : c.title })));
+  select.innerHTML = files.length
+    ? files.map(c => `<option value="${escapeHtml(c.label)}">${escapeHtml(c.text)}</option>`).join("")
+    : `<option value="">no rendered chapters yet</option>`;
+  if (files.some(c => c.label === previous)) select.value = previous;
+  select.disabled = player.disabled = !files.length;
+  // The status reloads after every export and metadata edit; only a different
+  // chapter may replace what is playing.
+  if (select.value !== (player.dataset.label || "")) setExportPreviewSource();
+}
+
+function setExportPreviewSource() {
+  const select = document.getElementById("export-preview-chapter");
+  const player = document.getElementById("export-preview");
+  if (!select?.value) { player?.removeAttribute("src"); delete player.dataset.label; return; }
+  player.dataset.label = select.value;
+  player.src = `/api/narration/audio?label=${encodeURIComponent(select.value)}`;
+  applyExportPreviewSpeed();
+}
+
+document.getElementById("export-preview-chapter")?.addEventListener("change", () => {
+  const player = document.getElementById("export-preview");
+  const playing = !player.paused;
+  setExportPreviewSource();
+  if (playing) player.play();
+});
+// Re-applied on every load and play: some browsers reset the rate with the source.
+for (const ev of ["loadedmetadata", "play"]) {
+  document.getElementById("export-preview")?.addEventListener(ev, applyExportPreviewSpeed);
+}
+
+function updateExportSpeedHint() {
+  const hint = document.getElementById("export-speed-hint");
+  const speed = Number(document.getElementById("export-speed").value);
+  if (!hint) return;
+  if (!(speed >= 0.5 && speed <= 2)) { hint.textContent = "between 0.5 and 2"; return; }
+  hint.textContent = speed === 1 || !state.exportSeconds ? ""
+    : `${(state.exportSeconds / 3600).toFixed(2)}h → ${(state.exportSeconds / speed / 3600).toFixed(2)}h at ${speed}×`;
+}
+
+document.getElementById("export-speed")?.addEventListener("input", (ev) => {
+  ev.target.dataset.edited = "1";
+  updateExportSpeedHint();
+  applyExportPreviewSpeed();          // live, while it plays
+});
+
 async function loadExportStatus() {
   const list = document.getElementById("export-list");
   if (!list) return;
@@ -622,6 +691,14 @@ async function loadExportStatus() {
   state.exportLoaded = true;
   const dirEl = document.getElementById("export-dir");
   if (!dirEl.value) dirEl.placeholder = data.default_dir;
+  // The speed this project last exported at, for this backend -- unless the
+  // field has been edited since the page loaded.
+  const speedEl = document.getElementById("export-speed");
+  if (!speedEl.dataset.edited) speedEl.value = data.speed ?? 1;
+  [speedEl.min, speedEl.max] = data.speed_range || [0.5, 2];
+  state.exportSeconds = data.volumes.reduce((n, v) => n + (v.seconds || 0), 0);
+  updateExportSpeedHint();
+  renderExportPreviewChapters(data.volumes);
 
   if (!data.volumes.length) {
     list.innerHTML = `<div class="ab-summary">Nothing to export yet &mdash; no book loaded.</div>`;
@@ -732,6 +809,7 @@ async function loadExportStatus() {
           volume: Number(volume),
           destination: document.getElementById("export-dir").value || null,
           bitrate: document.getElementById("export-bitrate").value,
+          speed: Number(document.getElementById("export-speed").value) || 1,
         }),
       });
       consoleLog(`Exporting to ${destination}`);

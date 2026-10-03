@@ -236,7 +236,7 @@ class _FakeRun:
         return Result()
 
 
-def _run_export(tmp, entries, tags=None, cover=None):
+def _run_export(tmp, entries, tags=None, cover=None, speed=1.0):
     import subprocess as real_subprocess
     fake = _FakeRun()
     saved_run, saved_chapters = export.subprocess.run, export.volume_chapters
@@ -244,7 +244,7 @@ def _run_export(tmp, entries, tags=None, cover=None):
     export.volume_chapters = lambda *a, **k: entries
     try:
         result = export.export_chapters(Path("/vault"), "Book", "text", [], 1,
-                                        destination=Path(tmp), tags=tags or {}, cover=cover)
+                                        destination=Path(tmp), tags=tags or {}, cover=cover, speed=speed)
     finally:
         export.subprocess.run = saved_run
         export.volume_chapters = saved_chapters
@@ -292,6 +292,76 @@ def test_the_cover_is_attached_to_every_file():
         command = fake.commands[0]
         check("cover is an input", str(cover) in command, True)
         check("and marked as the picture", "attached_pic" in command, True)
+
+
+# -- playback speed ------------------------------------------------------------
+# Applied only at export, with atempo (pitch kept). Every time a player shows --
+# chapter starts, file lengths -- must shrink by the same factor as the audio.
+
+def test_speed_scales_the_chapter_markers():
+    entries = [{"title": "One", "seconds": 61.5}, {"title": "Two", "seconds": 30.25},
+               {"title": "Three", "seconds": 10.0}]
+    meta = export.build_ffmetadata(entries, {}, speed=1.25)
+    starts = [int(l.split("=")[1]) for l in meta.splitlines() if l.startswith("START=")]
+    ends = [int(l.split("=")[1]) for l in meta.splitlines() if l.startswith("END=")]
+    check("second starts at 61.5 s / 1.25", starts[1], 49200)
+    check("boundaries stay contiguous", starts[1:], ends[:-1])
+    check("final end is the total / 1.25", ends[-1], 81400)
+
+
+def test_speed_goes_into_every_chapter_file():
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        fake, result = _run_export(tmp, [_entry("1-2", 600.0, [(0.0, "One"), (240.0, "Two")])], speed=1.2)
+        for command in fake.commands:
+            check("tempo filter", command[command.index("-filter:a") + 1], "atempo=1.2")
+        first = fake.commands[0]
+        check("the cut is still measured on the source", first[first.index("-t") + 1], "240.000")
+        check("reported lengths are the written ones", [round(f["seconds"]) for f in result["files"]], [200, 300])
+        fake, _ = _run_export(tmp, [_entry("1", 60.0, [(0.0, "One")])])
+        check("1.0 adds no filter", "-filter:a" in fake.commands[0], False)
+
+
+def test_a_speed_out_of_range_is_refused():
+    for bad in (0.2, 3, "fast", None):
+        try:
+            export.check_speed(bad)
+        except export.ExportError:
+            continue
+        raise AssertionError(f"speed {bad!r} accepted")
+    check("in range passes", export.check_speed("1.15"), 1.15)
+
+
+def test_a_real_m4b_at_speed_is_shorter_and_its_markers_follow():
+    """ffmpeg for real, on two 2-second tones: 4 s of audio at 1.25x must come
+    out at 3.2 s with the second chapter starting at 1.6 s."""
+    import json as _json
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        entries = []
+        for n in (1, 2):
+            wav = tmp / f"{n}.wav"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                            f"sine=frequency={300 * n}:duration=2", "-ar", "24000", "-ac", "1", str(wav)],
+                           check=True)
+            entries.append({"label": str(n), "title": f"Chapter {n}", "path": wav, "seconds": 2.0})
+        saved = export.volume_chapters
+        export.volume_chapters = lambda *a, **k: entries
+        try:
+            result = export.export_volume(Path("/vault"), "Book", "text", [], 1,
+                                          destination=tmp / "out.m4b", speed=1.25)
+        finally:
+            export.volume_chapters = saved
+        probe = _json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_format", "-show_chapters", "-of", "json", str(tmp / "out.m4b")],
+            capture_output=True, text=True, check=True).stdout)
+        duration = float(probe["format"]["duration"])
+        assert abs(duration - 3.2) < 0.15, f"duration {duration}"
+        starts = [round(float(c["start_time"]), 2) for c in probe["chapters"]]
+        check("chapter starts follow the speed", starts, [0.0, 1.6])
+        check("reported length", round(result["seconds"], 2), 3.2)
 
 
 def test_a_volume_with_no_rendered_audio_refuses():

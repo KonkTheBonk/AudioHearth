@@ -27,6 +27,7 @@ os.environ["AUDIOBOOK_TTS_VOICES"] = str(_SCRATCH / "qwen-voices")
 os.environ["AUDIOBOOK_TTS_OUTPUT"] = str(_SCRATCH / "qwen-output")
 
 import audio_backend       # noqa: E402
+import errlog              # noqa: E402
 import audio_setup         # noqa: E402
 import breeze_narration    # noqa: E402
 import breeze_tts          # noqa: E402
@@ -223,6 +224,9 @@ def test_a_runaway_is_retried_alone_then_as_a_plain_clone():
         assert result["status"] == "done", result
         seeds = [(c[0]["seed"], bool(c[0].get("instruction"))) for c in calls]
         assert seeds == [(1001, True), (1001, True), (1002, True), (1003, True), (1001, False)], seeds
+        warnings = errlog.recent(kind="narration_warning", path=project / "logs" / "errors.jsonl")
+        assert len(warnings) == 1 and "plain clone" in warnings[0]["message"], warnings
+        assert warnings[0]["label"] == "1" and warnings[0]["chunk"] == 0 and warnings[0]["character"] == "Anna"
 
 
 def test_the_rocm_batch_bug_falls_back_to_one_line_at_a_time():
@@ -252,6 +256,8 @@ def test_an_out_of_memory_batch_is_split():
         breeze_tts.synthesize_items = small_card
         result = narration.generate_chapter_narration(project, BOOK, "1", CAST)
         assert result["status"] == "done" and result["done_chunks"] == 8, result
+        splits = errlog.recent(kind="narration_warning", path=project / "logs" / "errors.jsonl")
+        assert splits and all("split" in w["message"] and w["labels"] == ["1"] for w in splits), splits
 
 
 def test_a_breeze_export_says_it_is_non_commercial():
@@ -259,6 +265,22 @@ def test_a_breeze_export_says_it_is_non_commercial():
     assert tags["comment"].startswith("Mine.") and export.BREEZE_NOTICE in tags["comment"]
     assert "comment" not in export.tags_for({"title": "T"}, "T", "qwen")
     assert export.tags_for({"title": "T", "comment": export.BREEZE_NOTICE}, "T", "breeze")["comment"] == export.BREEZE_NOTICE
+
+
+def test_the_export_speed_is_remembered_per_backend():
+    import server
+    with _project() as (project, requests):
+        assert server._export_speed() == 1.0
+        assert server._resolve_export_speed(1.15) == 1.15
+        assert server._resolve_export_speed(None) == 1.15, "an export without a speed uses the remembered one"
+        audio_backend.set_active(project, "qwen")
+        assert server._export_speed() == 1.0, "Qwen keeps its own"
+        try:
+            server._resolve_export_speed(5)
+        except server.HTTPException as e:
+            assert e.status_code == 400
+        else:
+            raise AssertionError("speed 5 accepted")
 
 
 def test_the_direction_cfg_is_checked():

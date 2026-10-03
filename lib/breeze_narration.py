@@ -304,14 +304,17 @@ def _repair(unit: dict, local_dir: Path, output_path_base: str, base_url: str, p
         piece = local_dir / f"{Path(name).name}.wav"
         if not is_runaway(unit["text"], clip.get("seconds"), clip.get("truncated", False)):
             piece.replace(local_dir / f"{unit['index']:04d}.wav")
+            how = "as a plain clone (its direction dropped)" if instruction is None else f"alone on seed {seed}"
             if progress_callback:
-                how = "as a plain clone (its direction dropped)" if instruction is None else f"on seed {seed}"
                 progress_callback({"message": f"chunk {unit['index']}: runaway recovered {how}."})
+            narration._warn(f"runaway recovered {how}", unit, server=base_url, seed=seed,
+                            instruction=unit.get("instruction"))
             return True
         piece.unlink(missing_ok=True)
-    errlog.record("narration_chunk", f"chunk {unit['index']}: Breeze runaway on every try",
-                  chunk=unit["index"], voice=unit["voice_name"], seed=unit["seed"], chars=len(unit["text"]),
-                  instruction=unit.get("instruction"))
+    errlog.record("narration_chunk", f"chunk {unit.get('chunk', unit['index'])}: Breeze runaway on every try",
+                  label=unit.get("label"), chunk=unit.get("chunk", unit["index"]), character=unit.get("character"),
+                  voice=unit["voice_name"], seed=unit["seed"], chars=len(unit["text"]),
+                  instruction=unit.get("instruction"), server=base_url)
     return False
 
 
@@ -342,6 +345,7 @@ def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max
             if restarted:
                 if progress_callback:
                     progress_callback({"message": f"Breeze server {base_url} ran out of GPU memory and is restarting -- waiting for it..."})
+                narration._warn("Breeze server ran out of GPU memory and restarted", batch=batch, server=base_url)
                 if not breeze_tts.wait_for_restart(base_url):
                     raise breeze_tts.BreezeTTSError(f"Cannot reach the Breeze server at {base_url} -- it restarted "
                                                     f"after running out of GPU memory and did not come back ({message})")
@@ -349,6 +353,8 @@ def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max
                 if progress_callback:
                     progress_callback({"message": f"batch of {len(batch)} failed as a batch on {base_url} ({message[:120]}) "
                                                   f"-- rendering its lines one at a time."})
+                narration._warn("batch failed as a batch and was rendered one line at a time", batch=batch,
+                                server=base_url, error=message[:200])
                 out = []
                 for i, unit in enumerate(batch):
                     out += synthesize_batch([unit], local_dir, f"{output_path_base}s{i:03d}", max_retries=max_retries,
@@ -359,9 +365,14 @@ def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max
                     if attempt < max_retries - 1:
                         continue
                     reason = "out of GPU memory" if narration._is_oom_error(message) else "timed out"
+                    errlog.record("narration_chunk", f"{reason} even alone, after {max_retries} attempts",
+                                  label=batch[0].get("label"), chunk=batch[0].get("chunk"), server=base_url,
+                                  error=message[:300])
                     return [_entry(batch[0], "failed", f"{reason} even alone, after {max_retries} attempts: {message}")]
                 if progress_callback:
                     progress_callback({"message": f"batch of {len(batch)} hit the VRAM limit on {base_url} -- splitting..."})
+                narration._warn("batch hit the VRAM limit (or timed out) and was split", batch=batch,
+                                server=base_url, error=message[:200])
                 mid = len(batch) // 2
                 return (synthesize_batch(batch[:mid], local_dir, f"{output_path_base}a", max_retries=max_retries,
                                          progress_callback=progress_callback, base_url=base_url)
@@ -372,6 +383,8 @@ def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max
                 raise
             if progress_callback:
                 progress_callback({"message": f"batch: Breeze error on attempt {attempt + 1}/{max_retries}: {message}"})
+            narration._warn(f"Breeze error on attempt {attempt + 1}/{max_retries}, retried", batch=batch,
+                            server=base_url, error=message[:300])
             continue
 
         entries = []
@@ -402,4 +415,6 @@ def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max
             entries.append(_entry(unit, "done"))
         return entries
 
+    errlog.record("narration_chunk", f"{len(batch)} chunk(s) failed: every retry attempt failed",
+                  labels=sorted({u.get("label") for u in batch if u.get("label")}), server=base_url)
     return [_entry(u, "failed", "every retry attempt failed (transient error)") for u in batch]

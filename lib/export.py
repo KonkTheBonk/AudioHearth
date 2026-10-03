@@ -246,17 +246,44 @@ def _clip_seconds(offset_by_index: dict, times: list, ordered: list, index: int)
     return max(0.0, positions[-1] - positions[-2])
 
 
+# Playback speed applied at export (2026-10-03): Breeze reads this book
+# noticeably slower than Qwen did, and a listener's player speed is not
+# something the file can rely on. ffmpeg's atempo stretches time WITHOUT moving
+# pitch, so voices keep their identity; pauses scale with the speech, which is
+# what "speed" means to a listener. One atempo stage covers 0.5-2.0. Applied
+# only here, at the last step -- the rendered chapters are never touched, so a
+# different speed is just another export.
+SPEED_RANGE = (0.5, 2.0)
+
+
+def check_speed(speed) -> float:
+    try:
+        speed = float(speed)
+    except (TypeError, ValueError):
+        raise ExportError("The narration speed must be a number, e.g. 1.1.")
+    lo, hi = SPEED_RANGE
+    if not lo <= speed <= hi:
+        raise ExportError(f"The narration speed must be between {lo} and {hi}.")
+    return round(speed, 3)
+
+
+def _tempo_args(speed: float) -> list:
+    return [] if speed == 1.0 else ["-filter:a", f"atempo={speed}"]
+
+
 def _escape_metadata(value: str) -> str:
     """ffmetadata escaping: = ; # \\ and newline all need a backslash."""
     return re.sub(r"([=;#\\\n])", r"\\\1", str(value))
 
 
-def build_ffmetadata(entries: list, tags: dict) -> str:
+def build_ffmetadata(entries: list, tags: dict, speed: float = 1.0) -> str:
     """An ffmetadata document: global tags plus one [CHAPTER] per entry.
 
     Chapter boundaries are cumulative durations in milliseconds. They are
     derived from the actual files rather than from anything the pipeline
     recorded, so a marker can never point somewhere the audio does not.
+    `speed` is the export's playback speed: every time is divided by it, as
+    the audio's is.
     """
     lines = [";FFMETADATA1"]
     for key, value in tags.items():
@@ -270,8 +297,8 @@ def build_ffmetadata(entries: list, tags: dict) -> str:
     file_start_ms = 0
     for entry in entries:
         for offset, title in (entry.get("marks") or [(0.0, entry["title"])]):
-            marks.append((file_start_ms + int(round(offset * 1000)), title))
-        file_start_ms += int(round(entry["seconds"] * 1000))
+            marks.append((file_start_ms + int(round(offset * 1000 / speed)), title))
+        file_start_ms += int(round(entry["seconds"] * 1000 / speed))
 
     for i, (start_ms, title) in enumerate(marks):
         end_ms = marks[i + 1][0] if i + 1 < len(marks) else file_start_ms
@@ -284,8 +311,11 @@ def build_ffmetadata(entries: list, tags: dict) -> str:
 
 def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, volume: int, *,
                   destination: Path, tags: dict = None, cover: Path = None, characters: list = None,
-                  bitrate: str = DEFAULT_BITRATE, progress_callback=None, cancel_event=None) -> dict:
-    """Package one volume into a single .m4b. Returns a summary dict."""
+                  bitrate: str = DEFAULT_BITRATE, speed: float = 1.0, progress_callback=None,
+                  cancel_event=None) -> dict:
+    """Package one volume into a single .m4b at `speed` (SPEED_RANGE).
+    Returns a summary dict; its `seconds` is the length of the file written."""
+    speed = check_speed(speed)
     def report(message, **extra):
         if progress_callback:
             progress_callback({"message": message, **extra})
@@ -294,9 +324,10 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     if not entries:
         raise ExportError(f"Volume {volume} has no rendered chapter audio to export.")
 
-    total_seconds = sum(e["seconds"] for e in entries)
-    report(f"Packaging {len(entries)} chapter(s), {total_seconds / 3600:.2f}h, at {bitrate}...",
-           current=0, total=100)
+    # The length of what is written: ffmpeg's progress reports output time.
+    total_seconds = sum(e["seconds"] for e in entries) / speed
+    report(f"Packaging {len(entries)} chapter(s), {total_seconds / 3600:.2f}h, at {bitrate}"
+           + (f", {speed:g}x speed" if speed != 1.0 else "") + "...", current=0, total=100)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     work = destination.parent / f".{destination.stem}.tmp"
@@ -308,7 +339,7 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     concat_list.write_text(
         "".join("file '{}'\n".format(str(e["path"]).replace("'", "'\\''")) for e in entries),
         encoding="utf-8")
-    metadata_file.write_text(build_ffmetadata(entries, tags or {}), encoding="utf-8")
+    metadata_file.write_text(build_ffmetadata(entries, tags or {}, speed), encoding="utf-8")
 
     command = ["ffmpeg", "-y", "-hide_banner", "-nostdin",
                "-f", "concat", "-safe", "0", "-i", str(concat_list),
@@ -318,6 +349,7 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     command += ["-map", "0:a", "-map_metadata", "1"]
     if cover is not None:
         command += ["-map", "2:v", "-disposition:v", "attached_pic", "-c:v", "copy"]
+    command += _tempo_args(speed)
     command += ["-c:a", "aac", "-b:a", bitrate,
                 # Force a millisecond movie timescale. Without it the muxer
                 # inherits the audio's sample rate (24000 here) for the movie
@@ -374,7 +406,7 @@ def export_volume(vault_path: Path, book_name: str, text: str, chapters: list, v
     markers = [title for e in entries for _, title in (e.get("marks") or [(0.0, e["title"])])]
     return {"volume": volume, "path": str(destination), "bytes": size,
             "chapters": len(entries), "markers": len(markers), "seconds": total_seconds,
-            "titles": markers}
+            "speed": speed, "titles": markers}
 
 
 # -- one file per chapter -----------------------------------------------------
@@ -436,9 +468,10 @@ def chapter_segments(entries: list) -> list:
 
 def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list, volume: int, *,
                     destination: Path, tags: dict = None, cover: Path = None,
-                    characters: list = None, bitrate: str = DEFAULT_BITRATE,
+                    characters: list = None, bitrate: str = DEFAULT_BITRATE, speed: float = 1.0,
                     progress_callback=None, cancel_event=None) -> dict:
-    """Write one .m4a per chapter into `destination`. Returns a summary dict.
+    """Write one .m4a per chapter into `destination`, at `speed`. Returns a
+    summary dict; its lengths are those of the files written.
 
     Every file carries the album/artist tags and the cover, and a track number
     out of the total, because that is what makes a folder of files read as one
@@ -456,10 +489,11 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
         raise ExportError(f"Volume {volume} produced no chapter segments to write.")
 
     tags = tags or {}
-    total_seconds = sum(s["duration"] for s in segments)
+    speed = check_speed(speed)
+    total_seconds = sum(s["duration"] for s in segments) / speed
     destination.mkdir(parents=True, exist_ok=True)
-    report(f"Writing {len(segments)} chapter file(s), {total_seconds / 3600:.2f}h, at {bitrate}...",
-           current=0, total=len(segments))
+    report(f"Writing {len(segments)} chapter file(s), {total_seconds / 3600:.2f}h, at {bitrate}"
+           + (f", {speed:g}x speed" if speed != 1.0 else "") + "...", current=0, total=len(segments))
 
     album = tags.get("album") or tags.get("title") or book_name
     written, failures = [], []
@@ -479,6 +513,8 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
         command += ["-map", "0:a"]
         if cover is not None:
             command += ["-map", "1:v", "-disposition:v", "attached_pic", "-c:v", "copy"]
+        # -ss/-t above cut the SOURCE; the tempo filter then shortens the cut.
+        command += _tempo_args(speed)
         command += ["-c:a", "aac", "-b:a", bitrate]
         for key, value in {
             "title": segment["title"],
@@ -500,9 +536,10 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
             failures.append({"file": out.name, "error": detail})
             report(f"FAILED {out.name}: {detail or 'no output'}", current=position, total=len(segments))
             continue
+        seconds = segment["duration"] / speed
         written.append({"path": str(out), "title": segment["title"],
-                        "seconds": segment["duration"], "bytes": out.stat().st_size})
-        report(f"{out.name} ({segment['duration'] / 60:.1f} min)",
+                        "seconds": seconds, "bytes": out.stat().st_size})
+        report(f"{out.name} ({seconds / 60:.1f} min)",
                current=position, total=len(segments))
 
     if failures and not written:
@@ -514,7 +551,7 @@ def export_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
            current=len(segments), total=len(segments))
     return {"volume": volume, "directory": str(destination), "files": written,
             "chapters": len(written), "failed": failures, "bytes": size,
-            "seconds": total_seconds, "titles": [f["title"] for f in written]}
+            "seconds": total_seconds, "speed": speed, "titles": [f["title"] for f in written]}
 
 
 # -- cover art ---------------------------------------------------------------

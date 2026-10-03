@@ -152,6 +152,10 @@ def defaults() -> dict:
         # {"enabled"}}}, "measured": {service: {...}}}. A kind left out means
         # every card on at today's batch size.
         "audio": {},
+        # Export playback speed per audio backend ({"breeze": 1.15}), the last one
+        # used: Breeze reads a book at its own pace, so the two keep their own.
+        # Applied at export only (lib/export.py, SPEED_RANGE); absent = 1.0.
+        "export_speed": {},
         # Which backend's tree the audio steps work in -- see BACKENDS and
         # lib/audio_backend.py. Its own key, not inside `audio`: that one is
         # replaced whole by the setup popup, and Reset would switch backends.

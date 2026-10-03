@@ -472,6 +472,29 @@ def _is_unreachable_error(message: str) -> bool:
     return "Cannot reach" in message
 
 
+def _warn(message: str, unit: dict = None, batch: list = None, **context) -> None:
+    """Record something narration RECOVERED from -- a runaway that came back
+    clean on a retry, a batch split after running out of memory, a server that
+    restarted or stopped answering -- in the project's error log, as kind
+    "narration_warning".
+
+    None of these cost any audio, so the manifest never shows them; they used
+    to exist only in the job's live console, which lives in the app's memory
+    and is gone after a restart. Kept because they are how a voice or a line
+    that keeps causing trouble gets noticed after a long run. Units carry
+    `label` and `chunk` (their chapter and real index -- the pooled run
+    renumbers `index`) once they are queued for rendering.
+    """
+    if unit is not None:
+        context = {"label": unit.get("label"), "chunk": unit.get("chunk", unit.get("index")),
+                   "character": unit.get("character"), "voice": unit.get("voice_name"),
+                   "chars": len(unit.get("text") or ""), **context}
+    if batch:
+        context = {"labels": sorted({u.get("label") for u in batch if u.get("label")}),
+                   "batch_size": len(batch), **context}
+    errlog.record("narration_warning", message, **context)
+
+
 # Calibrated against every already-generated clip in this book -- 3,130 of
 # them, real durations measured with ffprobe against their own source text
 # (scratchpad/calibrate_ratio.py, fit_affine.py, margin.py).
@@ -764,8 +787,10 @@ def _repair_runaway_unit(
         piece = local_dir / f"{Path(output_path_base).name}_plain{unit['index']:04d}.wav"
         if clips and not _is_runaway(unit["text"], clips[0].get("duration")):
             piece.replace(local_dir / f"{unit['index']:04d}.wav")
+            how = "plain retry" if stage == "retry" else "retry after unloading"
             if progress_callback:
-                progress_callback({"message": f"chunk {unit['index']}: recovered by a {'plain retry' if stage == 'retry' else 'retry after unloading'}."})
+                progress_callback({"message": f"chunk {unit['index']}: recovered by a {how}."})
+            _warn(f"runaway recovered by a {how}", unit, server=base_url, seed=seed)
             return True
         piece.unlink(missing_ok=True)
 
@@ -830,8 +855,8 @@ def _repair_runaway_unit(
             # past during a run hours long, so it is recorded too.
             errlog.record("narration_chunk",
                           f"chunk {unit['index']}: sentence {i + 1}/{len(sentences)} ran away on every seed",
-                          chunk=unit.get("index"), voice=voice_name, seed=seed,
-                          sentences=len(sentences), chars=len(sentence))
+                          label=unit.get("label"), chunk=unit.get("chunk", unit.get("index")),
+                          voice=voice_name, seed=seed, sentences=len(sentences), chars=len(sentence))
             _cleanup()
             return False
         pieces.append(recovered)
@@ -853,6 +878,8 @@ def _repair_runaway_unit(
     finally:
         concat_list.unlink(missing_ok=True)
         _cleanup()
+    _warn(f"runaway recovered by rendering its {len(sentences)} sentence(s) separately", unit,
+          server=base_url, seed=seed)
     return True
 
 
@@ -964,6 +991,7 @@ def _synthesize_batch_with_backoff(
                 # is reported as unreachable, so the pool hands the batch on.
                 if progress_callback:
                     progress_callback({"message": f"TTS server {base_url or ''} ran out of GPU memory and is restarting -- waiting for it..."})
+                _warn("TTS server ran out of GPU memory and restarted", batch=batch, server=base_url)
                 if not tts.wait_for_restart(base_url=base_url):
                     raise tts.TTSError(f"Cannot reach the TTS server at {base_url} -- it restarted after running "
                                        f"out of GPU memory and did not come back ({message})")
@@ -988,6 +1016,8 @@ def _synthesize_batch_with_backoff(
                     return [{"index": batch[0]["index"], "hash": chunk_hash, "status": "failed", "error": f"{reason} even alone, after {max_retries} attempts: {message}"}]
                 if progress_callback:
                     progress_callback({"message": f"batch of {len(batch)} hit the VRAM limit -- splitting into smaller batches and retrying..."})
+                _warn("batch hit the VRAM limit (or timed out) and was split", batch=batch, server=base_url,
+                      error=message[:200])
                 mid = len(batch) // 2
                 left = _synthesize_batch_with_backoff(batch[:mid], voice_name, seed, temperature, local_dir, f"{output_path_base}a",
                                                       max_retries, progress_callback, base_url=base_url)
@@ -998,7 +1028,11 @@ def _synthesize_batch_with_backoff(
                 raise
             if progress_callback:
                 progress_callback({"message": f"batch: TTS error on attempt {attempt + 1}/{max_retries}: {message}"})
+            _warn(f"TTS error on attempt {attempt + 1}/{max_retries}, retried", batch=batch, server=base_url,
+                  error=message[:300])
 
+    errlog.record("narration_chunk", f"{len(batch)} chunk(s) failed: every retry attempt failed",
+                  labels=sorted({u.get("label") for u in batch if u.get("label")}), server=base_url)
     return [
         {
             "index": u["index"], "hash": _hash_chunk(u["text"], u["voice_name"], u["seed"], u["temperature"]),
@@ -1197,6 +1231,8 @@ def _generate_units_batched(
                         if progress_callback:
                             progress_callback({"message": f"TTS server {base_url} stopped answering -- "
                                                           f"continuing on {len(alive)} other(s). ({e})"})
+                        _warn("a TTS server stopped answering; its batch went to the other server(s)",
+                              batch=batch, server=base_url, error=str(e))
                         return
                     if state["error"] is None:
                         state["error"] = e
@@ -2013,7 +2049,7 @@ def generate_chapter_narration(
             chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None,
                                     "voice_name": unit["voice_name"], "voice_fp": voice_fingerprint(unit["voice_name"])})
             continue
-        todo_units.append(unit)
+        todo_units.append({**unit, "label": label, "chunk": unit["index"]})
 
     # Two-phase so a clip that is both a source and a destination cannot be
     # clobbered mid-shuffle: every source is copied to a temporary name first,
@@ -2113,7 +2149,7 @@ def _pooled_batch_narration(vault_path: Path, book_name: str, works: list, *,
         for unit in work["todo_units"]:
             staging_index = len(pooled)
             mapping[staging_index] = (work, unit["index"])
-            pooled.append({**unit, "index": staging_index})
+            pooled.append({**unit, "index": staging_index, "chunk": unit.get("chunk", unit["index"])})
     if not pooled:
         return
 
@@ -2196,7 +2232,7 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
             chunks_manifest.append({"index": unit["index"], "hash": chunk_hash, "status": "done", "error": None,
                                     "voice_name": unit["voice_name"], "voice_fp": voice_fingerprint(unit["voice_name"])})
             continue
-        todo_units.append({**unit, "hash": chunk_hash})
+        todo_units.append({**unit, "hash": chunk_hash, "label": label, "chunk": unit["index"]})
 
     if relocate:
         staged = []

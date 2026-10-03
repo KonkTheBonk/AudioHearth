@@ -1336,11 +1336,39 @@ def export_status(name: str = None):
             "chapters": len(rendered),
             "seconds": sum(c["seconds"] for c in rendered),
             "titles": [t for c in rendered for _, t in (c.get("marks") or [(0.0, c["title"])])],
+            # For the speed preview: which rendered chapter files exist, by label.
+            "chapter_files": [{"label": c["label"], "title": c["title"]} for c in rendered],
             "exported": {"path": str(target), "bytes": target.stat().st_size,
                          "modified": target.stat().st_mtime} if target.is_file() else None,
         })
     return {"book_name": name, "volumes": volumes, "default_dir": str(out_dir),
-            "bitrate": export.DEFAULT_BITRATE}
+            "bitrate": export.DEFAULT_BITRATE, "speed": _export_speed(), "speed_range": export.SPEED_RANGE}
+
+
+def _export_speed() -> float:
+    """The project's last export speed for the active backend (1.0 if none)."""
+    project = projects.active_project()
+    if project is None:
+        return 1.0
+    stored = (projects.load(project).get("export_speed") or {}).get(audio_backend.active(project))
+    return float(stored) if isinstance(stored, (int, float)) else 1.0
+
+
+def _resolve_export_speed(requested) -> float:
+    """The speed this export runs at: the request's (validated, and remembered
+    for this project and backend), else the remembered one."""
+    if requested is None:
+        return _export_speed()
+    try:
+        speed = export.check_speed(requested)
+    except export.ExportError as e:
+        raise HTTPException(400, str(e))
+    project = projects.active_project()
+    if project is not None:
+        backend = audio_backend.active(project)
+        projects.save(project, lambda current: {
+            "export_speed": {**(current.get("export_speed") or {}), backend: speed}})
+    return speed
 
 
 def _export_stem(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
@@ -1407,6 +1435,7 @@ class ExportRequest(BaseModel):
     # "[object Object]".
     destination: str | None = None
     bitrate: str | None = None
+    speed: float | None = None     # playback speed, export.SPEED_RANGE; None = the remembered one
 
 
 @app.post("/api/export/volume")
@@ -1425,13 +1454,14 @@ def export_volume_endpoint(req: ExportRequest):
     destination = out_dir / export_filename(values, entry, name, req.volume)
     cover = _cover_file(name, values)
     tags = export.tags_for(values, entry.get("title") or name, audio_backend.active())
+    speed = _resolve_export_speed(req.speed)
     vault = config.vault_path()
 
     def run(progress_callback, cancel_event):
         return export.export_volume(
             vault, name, text, chapters, req.volume, destination=destination, tags=tags,
             cover=cover, characters=_load_characters_or_none(name),
-            bitrate=req.bitrate or export.DEFAULT_BITRATE,
+            bitrate=req.bitrate or export.DEFAULT_BITRATE, speed=speed,
             progress_callback=progress_callback, cancel_event=cancel_event)
 
     job_id = _start_job(run, name, kind="export")
@@ -1461,13 +1491,14 @@ def export_chapters_endpoint(req: ExportRequest):
         values, entry, name, req.volume)
     cover = _cover_file(name, values)
     tags = export.tags_for(values, entry.get("title") or name, audio_backend.active())
+    speed = _resolve_export_speed(req.speed)
     vault = config.vault_path()
 
     def run(progress_callback, cancel_event):
         return export.export_chapters(
             vault, name, text, chapters, req.volume, destination=out_dir, tags=tags,
             cover=cover, characters=_load_characters_or_none(name),
-            bitrate=req.bitrate or export.DEFAULT_BITRATE,
+            bitrate=req.bitrate or export.DEFAULT_BITRATE, speed=speed,
             progress_callback=progress_callback, cancel_event=cancel_event)
 
     job_id = _start_job(run, name, kind="export")

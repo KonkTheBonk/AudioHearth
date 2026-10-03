@@ -51,6 +51,14 @@ for arg in "$@"; do
     prev_arg="$arg"
 done
 
+# A browser holding a chapter wav for an audio player (a paused player stops
+# reading a ~80 MB file) or a job's progress stream keeps a connection open,
+# and uvicorn's graceful shutdown waits for it with no limit: Ctrl+C printed
+# "Waiting for connections to close" and only a second Ctrl+C -- with a page
+# of KeyboardInterrupt/CancelledError tracebacks -- stopped the server. Five
+# seconds, then those connections are closed. Jobs are not connections: a
+# running job is a thread, and stopping the server stops it either way.
 exec "$PYTHON" -m uvicorn server:app \
      --app-dir "$ROOT/web" \
-     --host 127.0.0.1 --port 8000 "$@"
+     --host 127.0.0.1 --port 8000 \
+     --timeout-graceful-shutdown 5 "$@"
