@@ -756,17 +756,25 @@ def extend_book(existing_text: str, existing_chapters: list, crawled_text: str,
     # of Sorcery, all 36, "1" -> "Book 1 1", renaming every script, note and
     # manifest of a single-book project for no reason.
     tagged = any("volume" in c for c in existing_chapters)
-    tail = crawled_text[new_records[0]["start"]:]
-    combined = existing_text + SEPARATOR + tail
-    offset = len(existing_text) + len(SEPARATOR) - new_records[0]["start"]
+    # Each selected chapter's own span, never everything from the first one
+    # on (issue #72): with A, B on disk and A, X, B, Y upstream, the new
+    # chapters are X and Y, and the tail from X carried a second copy of B
+    # in an unindexed gap. When the new chapters are the end of the crawl --
+    # the usual case -- the spans are contiguous and this is that same tail.
+    combined = existing_text + SEPARATOR
     next_index = max(c["index"] for c in existing_chapters) + 1
     appended = []
     for position, record in enumerate(new_records):
+        piece = crawled_text[record["start"]:record["end"]]
+        if position + 1 == len(new_records) and piece.endswith(SEPARATOR):
+            # A span ends with the separator before the next chapter upstream;
+            # the book's last one must not, or the next append doubles it.
+            piece = piece[:-len(SEPARATOR)]
         chapter = {key: value for key, value in record.items() if key != "volume"}
-        chapter.update(index=next_index + position, start=record["start"] + offset,
-                       end=min(record["end"] + offset, len(combined)))
+        chapter.update(index=next_index + position, start=len(combined), end=len(combined) + len(piece))
         if tagged:
             chapter["volume"] = volume
+        combined += piece
         appended.append(chapter)
     return combined, existing_chapters + appended
 

@@ -378,20 +378,24 @@ def _read_volumes(name: str) -> list:
     }]
 
 
-def _rebase_chapters(new_chapters: list, offset: int, volume: int, total_len: int) -> list:
+def _rebase_chapters(new_chapters: list, offset: int, volume: int, total_len: int, floor: int = 0) -> list:
     """Shift a freshly-detected chapter list onto its place in the combined
     book text and tag it with its volume.
 
     Indices are deliberately left as-is, starting at 1: each book keeps its
     own chapter numbering, and the "B<n> " label prefix
     (character_modeling.merge_short_chapters) is what makes labels unique.
+
+    `floor` is where the book's text begins in the combined text: a chapter
+    detected inside leading newlines that were stripped off (a fixed-size
+    split starts at 0) starts there instead of in the book before it.
     """
     rebased = []
     for chapter in new_chapters:
         rebased.append({
             **chapter,
-            "start": chapter["start"] + offset,
-            "end": min(chapter["end"] + offset, total_len),
+            "start": max(chapter["start"] + offset, floor),
+            "end": min(max(chapter["end"] + offset, floor), total_len),
             "volume": volume,
         })
     return rebased
@@ -2814,11 +2818,14 @@ def _rebuild_book(name: str, volumes: list, texts: list, chapters_by_volume: dic
         combined += body
         if old_no != new_no:
             renumbering[old_no] = new_no
+        # The chapters were found in `piece`; the newlines stripped off its
+        # front move every one of them back by that much (issue #73).
+        shift = offset - vol["char_start"] - (len(piece) - len(body))
         for chapter in chapters_by_volume.get(old_no, []):
             merged.append({
                 **chapter,
-                "start": chapter["start"] - vol["char_start"] + offset,
-                "end": chapter["end"] - vol["char_start"] + offset,
+                "start": max(chapter["start"] + shift, offset),
+                "end": max(chapter["end"] + shift, offset),
                 "volume": new_no,
             })
         rebuilt.append({**vol, "volume": new_no, "char_start": offset, "char_end": offset + len(body),
@@ -2923,6 +2930,9 @@ def append_volume(file: UploadFile, title: str = Form(None)):
     new_body = new_text.lstrip("\n")
     combined = existing_text + "\n\n" + new_body
     offset = len(combined) - len(new_body)
+    # Chapters are detected on new_text, before the strip, so they move back by
+    # what it removed -- or every heading starts that many characters in (#73).
+    shift = offset - (len(new_text) - len(new_body))
 
     # Detected over the NEW text alone -- running detection across the
     # combined text would re-derive volume 1's boundaries from scratch and
@@ -2933,7 +2943,7 @@ def append_volume(file: UploadFile, title: str = Form(None)):
         detected = chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text)
 
     volume_no = max((v.get("volume") or 0) for v in volumes) + 1
-    new_chapters = _rebase_chapters(detected, offset, volume_no, len(combined))
+    new_chapters = _rebase_chapters(detected, shift, volume_no, len(combined), floor=offset)
     # Backfill volume 1 explicitly now that the project is a series.
     merged_chapters = [{**c, "volume": c.get("volume") or 1} for c in existing_chapters] + new_chapters
 

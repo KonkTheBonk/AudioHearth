@@ -294,6 +294,40 @@ def test_extend_book_text_is_the_old_text_plus_the_new_tail():
     assert combined[merged[1]["start"]:merged[1]["end"]] == crawled_text[crawled[1]["start"]:]
 
 
+def test_append_only_new_does_not_copy_a_chapter_already_in_the_book():
+    """Issue #72: A, B on disk; upstream is now A, X, B, Y. Appending X and Y
+    used to copy everything from X on, so B's text went in a second time in a
+    gap no chapter covered -- and a later span could take it in."""
+    a, b, x, y = (_chapter(n, f"{n}. {name}", [f"Body {name}."]) for n, name in
+                  ((1, "A"), (3, "B"), (2, "X"), (4, "Y")))
+    old_text, old_records, _ = crawler.assemble(_artifact([a, b]))
+    new_text, new_records, _ = crawler.assemble(_artifact([a, x, b, y]))
+    fresh = [r for r in new_records if r["source_url"] in (x["url"], y["url"])]
+
+    combined, merged = crawler.extend_book(old_text, old_records, new_text, fresh)
+
+    for body in ("Body A.", "Body B.", "Body X.", "Body Y."):
+        assert combined.count(body) == 1, f"{body} appears {combined.count(body)} times"
+    assert [c["heading"] for c in merged] == [r["heading"] for r in old_records + fresh]
+    for chapter, source in zip(merged[2:], fresh):
+        assert combined[chapter["start"]:chapter["end"]].strip() == \
+            new_text[source["start"]:source["end"]].strip()
+    assert merged[2]["start"] == len(old_text) + len(crawler.SEPARATOR)
+    assert merged[3]["start"] == merged[2]["end"], "the new chapters are contiguous"
+    assert merged[-1]["end"] == len(combined) and not combined.endswith(crawler.SEPARATOR)
+
+
+def test_append_only_new_ending_before_the_last_upstream_chapter():
+    """The last chapter appended was followed upstream by one already in the
+    book, so its span carried a separator -- the book must not end with it."""
+    a, b, x = (_chapter(n, f"{n}. {name}", [f"Body {name}."]) for n, name in ((1, "A"), (3, "B"), (2, "X")))
+    old_text, old_records, _ = crawler.assemble(_artifact([a, b]))
+    new_text, new_records, _ = crawler.assemble(_artifact([a, x, b]))
+    combined, merged = crawler.extend_book(old_text, old_records, new_text, [new_records[1]])
+    assert combined == old_text + crawler.SEPARATOR + new_text[new_records[1]["start"]:new_records[1]["end"] - 2]
+    assert merged[-1]["end"] == len(combined)
+
+
 def test_relabel_map_is_empty_when_the_tail_stands_on_its_own():
     old_text, old_chapters = _fake_book([3000, 3000])
     crawled_text, crawled = _fake_book([3000, 3000, 3000])
