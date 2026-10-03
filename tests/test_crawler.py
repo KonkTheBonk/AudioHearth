@@ -506,6 +506,73 @@ def test_appending_to_a_tagged_book_keeps_tagging():
     _, merged = crawler.extend_book(text[:records[1]["end"]], records[:2], text, records[2:])
     assert merged[-1]["volume"] == 1
 
+# -- issue #64: text outside <p> ---------------------------------------------
+
+STATUS_SCREEN = ("<table><tr><th>Name</th><td>Cato</td></tr><tr><td>Level:</td><td>12</td></tr>"
+                 "<tr><td>Skills</td><td>Fire</td><td>Ice</td></tr></table>")
+
+
+def _with_extras(chapter: dict) -> dict:
+    """The same chapter with a status table, a bare <div> line and a list."""
+    extra = STATUS_SCREEN + "<div>A line in a bare div.</div><ul><li>First item</li><li>Second item</li></ul>"
+    return {**chapter, "content": chapter["content"].replace("</div>", extra + "</div>")}
+
+
+def test_a_page_of_paragraphs_reads_exactly_as_before():
+    for chapter in _sample()["chapters"]:
+        assert crawler.chapter_text(chapter["content"], chapter["title"]) == \
+            crawler.paragraph_text(chapter["content"], chapter["title"]), chapter["title"]
+    html = "<div>\n<p>One.</p>\n  <p>Two&nbsp;words.</p><p>Line<br/>break.</p>\n</div>"
+    assert crawler.chapter_text(html) == crawler.paragraph_text(html) == "One.\n\nTwo words.\n\nLine\nbreak."
+
+
+def test_tables_divs_and_lists_are_kept_in_order():
+    chapter = _with_extras(_chapter(1, "1. Homecoming", ["Before the screen."],
+                                    heading_block="Chapter 001<br/>Homecoming"))
+    text = crawler.chapter_text(chapter["content"], chapter["title"])
+    assert text == ("Before the screen.\n\nName: Cato\nLevel: 12\nSkills, Fire, Ice\n\n"
+                    "A line in a bare div.\n\nFirst item\n\nSecond item"), text
+    assert "Cato" not in crawler.paragraph_text(chapter["content"], chapter["title"]), "the old text dropped it"
+
+
+def test_an_older_import_does_not_look_edited_because_of_the_fuller_text():
+    """Chapters imported before carry a hash of their paragraph text; the
+    next check must compare them with that, not with the fuller text."""
+    upstream = _artifact([_with_extras(c) for c in _sample()["chapters"]])
+    _, old_records, _ = crawler.assemble(upstream, legacy=True)       # what an older import stored
+    assert all("text_version" not in r for r in old_records)
+    _, records, _ = crawler.assemble(upstream)
+    assert crawler.diff(old_records, records)["edited"] == []
+
+    edited = _artifact([dict(c) for c in upstream["chapters"]])
+    edited["chapters"][1] = {**edited["chapters"][1],
+                             "content": edited["chapters"][1]["content"].replace("Third", "Rewritten")}
+    _, records, _ = crawler.assemble(edited)
+    assert [e["index"] for e in crawler.diff(old_records, records)["edited"]] == [2], "a real edit still shows"
+
+
+def test_a_new_import_compares_on_the_full_text():
+    upstream = _artifact([_with_extras(c) for c in _sample()["chapters"]])
+    _, stored, _ = crawler.assemble(upstream)
+    assert all(r["text_version"] == crawler.TEXT_VERSION for r in stored)
+    changed = _artifact([dict(c) for c in upstream["chapters"]])
+    changed["chapters"][0] = {**changed["chapters"][0],
+                              "content": changed["chapters"][0]["content"].replace("Cato", "Pellast")}
+    _, records, _ = crawler.assemble(changed)
+    assert [e["index"] for e in crawler.diff(stored, records)["edited"]] == [1], "a table edit is an edit now"
+
+
+def test_refreshing_an_older_chapter_brings_the_full_text_and_version():
+    upstream = _artifact([_with_extras(c) for c in _sample()["chapters"]])
+    old_text, old_records, _ = crawler.assemble(upstream, legacy=True)
+    new_text, records, _ = crawler.assemble(upstream)
+    text, chapters = crawler.replace_chapter(old_text, old_records, 1, new_text, records[0])
+    assert "Name: Cato" in text[chapters[0]["start"]:chapters[0]["end"]]
+    assert chapters[0]["text_version"] == crawler.TEXT_VERSION and chapters[0]["source_hash"] == records[0]["source_hash"]
+    assert "text_version" not in chapters[1], "only the refreshed chapter changes version"
+    assert crawler.diff(chapters, records)["edited"] == [], "nothing looks edited after the refresh"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

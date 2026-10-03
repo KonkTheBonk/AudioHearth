@@ -59,7 +59,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment, NavigableString
 
 import character_modeling
 
@@ -402,26 +402,111 @@ def _strip_repeated_heading(blocks: list, title: str) -> list:
 
 
 def chapter_text(html: str, title: str = "") -> str:
-    """One chapter's HTML as plain text, with its duplicated heading removed."""
+    """One chapter's HTML as plain text, with its duplicated heading removed.
+
+    Every block of text, in document order: paragraphs, list items, headings,
+    quotes, text sitting directly in a <div>, and tables, one line per row (a
+    two-cell row reads "Strength: 10"). It used to keep <p> text only, which
+    silently dropped Royal Road's status screens and stat blocks -- tables --
+    and anything else not wrapped in a paragraph (issue #64). For a page made
+    of paragraphs alone the result is byte-identical to that, so a book
+    without such blocks reads exactly as before.
+    """
+    soup = _soup(html)
+    blocks = []
+    _walk_blocks(soup.body or soup, blocks)
+    if not blocks:
+        # A source that does not wrap its prose in any block at all. Better a
+        # flat block of text than an empty chapter that strands its unit.
+        return re.sub(r"\n{3,}", SEPARATOR, soup.get_text("\n")).strip()
+    return SEPARATOR.join(_strip_repeated_heading(blocks, title))
+
+
+def paragraph_text(html: str, title: str = "") -> str:
+    """The <p>-only extraction chapter_text used before 2026-10-03. Kept
+    because every chapter imported before then carries a `source_hash` of
+    THIS text: "Check for updates" compares those chapters with it, so the
+    fuller extraction does not make each of them look edited (see diff)."""
+    soup = _soup(html)
+    blocks = [b for b in (_clean_block(node.get_text()) for node in soup.find_all("p")) if b]
+    if not blocks:
+        return re.sub(r"\n{3,}", SEPARATOR, soup.get_text("\n")).strip()
+    return SEPARATOR.join(_strip_repeated_heading(blocks, title))
+
+
+def _soup(html: str) -> BeautifulSoup:
     soup = BeautifulSoup(html or "", "lxml")
     # A <br> inside the heading paragraph separates "Chapter 001" from the
     # title; without this they would run together into one word.
     for br in soup.find_all("br"):
         br.replace_with("\n")
-    blocks = []
-    for node in soup.find_all("p"):
-        # Every horizontal whitespace EXCEPT the newlines just inserted for
-        # <br>. Scraped HTML is full of non-breaking spaces, which \s covers
-        # and a literal " \t" class would not.
-        block = re.sub(r"[^\S\n]+", " ", node.get_text())
-        block = re.sub(r"\s*\n\s*", "\n", block).strip()
-        if block:
-            blocks.append(block)
-    if not blocks:
-        # A source that does not wrap its prose in <p> at all. Better a flat
-        # block of text than an empty chapter that strands its unit.
-        return re.sub(r"\n{3,}", SEPARATOR, soup.get_text("\n")).strip()
-    return SEPARATOR.join(_strip_repeated_heading(blocks, title))
+    return soup
+
+
+def _clean_block(text: str) -> str:
+    # Every horizontal whitespace EXCEPT the newlines inserted for <br>.
+    # Scraped HTML is full of non-breaking spaces, which \s covers and a
+    # literal " \t" class would not.
+    block = re.sub(r"[^\S\n]+", " ", text)
+    return re.sub(r"\s*\n\s*", "\n", block).strip()
+
+
+# Elements that hold one block of text; containers that hold blocks; and
+# elements whose text is never narrated.
+_TEXT_BLOCKS = {"p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "dt", "dd", "figcaption", "caption"}
+_CONTAINERS = {"div", "section", "article", "main", "aside", "header", "footer", "ul", "ol", "dl",
+               "blockquote", "figure", "center", "body", "html"}
+_SKIPPED = {"script", "style", "noscript", "template", "head", "title", "img", "svg"}
+
+
+def _has_blocks(node) -> bool:
+    return node.find(list(_TEXT_BLOCKS | _CONTAINERS | {"table"})) is not None
+
+
+def _walk_blocks(node, blocks: list) -> None:
+    run = []          # loose text and inline elements between blocks
+
+    def flush():
+        text = _clean_block("".join(run))
+        if text:
+            blocks.append(text)
+        run.clear()
+
+    for child in node.children:
+        if isinstance(child, Comment):
+            continue
+        if isinstance(child, NavigableString):
+            run.append(str(child))
+            continue
+        name = child.name
+        if name in _SKIPPED:
+            continue
+        if name == "table":
+            flush()
+            rows = [_table_row(tr) for tr in child.find_all("tr")]
+            text = "\n".join(r for r in rows if r)
+            if text:
+                blocks.append(text)
+        elif (name in _TEXT_BLOCKS or name in _CONTAINERS) and not _has_blocks(child):
+            flush()
+            text = _clean_block(child.get_text())
+            if text:
+                blocks.append(text)
+        elif name in _TEXT_BLOCKS or name in _CONTAINERS or _has_blocks(child):
+            flush()
+            _walk_blocks(child, blocks)
+        else:
+            run.append(child.get_text())
+    flush()
+
+
+def _table_row(tr) -> str:
+    cells = [c for c in (_clean_block(td.get_text(" ")).replace("\n", " ")
+                         for td in tr.find_all(["td", "th"], recursive=False)) if c]
+    if len(cells) == 2:
+        label, value = cells
+        return f"{label} {value}" if label.endswith(":") else f"{label}: {value}"
+    return ", ".join(cells)
 
 
 def heading_for(title: str) -> str:
@@ -450,7 +535,12 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def assemble(artifact: dict) -> tuple:
+# Which extraction a chapter's text and `source_hash` came from. Chapters
+# without the key were imported with paragraph_text (before 2026-10-03).
+TEXT_VERSION = 2
+
+
+def assemble(artifact: dict, legacy: bool = False) -> tuple:
     """(text, chapters, report) from a read artifact.
 
     Chapter records match what `chapters._headings_to_chapters` produces --
@@ -478,7 +568,7 @@ def assemble(artifact: dict) -> tuple:
     report = {"skipped": [], "flagged": []}
     for chapter in artifact.get("chapters") or []:
         title = (chapter.get("title") or "").strip()
-        body = chapter_text(chapter.get("content") or "", title)
+        body = (paragraph_text if legacy else chapter_text)(chapter.get("content") or "", title)
         where = {
             "serial": chapter.get("serial"),
             "title": title,
@@ -502,6 +592,11 @@ def assemble(artifact: dict) -> tuple:
             "source_id": chapter.get("id") or "",
             "source_hash": _digest(body),
         })
+        if not legacy:
+            # What a chapter imported before TEXT_VERSION recorded as its
+            # hash -- what diff compares such a chapter with.
+            records[-1].update(text_version=TEXT_VERSION,
+                               legacy_hash=_digest(paragraph_text(chapter.get("content") or "", title)))
 
     text = SEPARATOR.join(pieces)
     cursor = 0
@@ -619,7 +714,15 @@ def diff(existing: list, records: list) -> dict:
         # reporting it as edited on every check would be noise.
         if not current or not chapter.get("source_hash"):
             continue
-        if current["source_hash"] != chapter["source_hash"]:
+        # Compared on the extraction the chapter was imported with: a chapter
+        # from before TEXT_VERSION holds paragraph text and a hash of it, so
+        # comparing it with the fuller text would report every chapter that
+        # has a table as edited by its author.
+        if chapter.get("text_version") == current.get("text_version"):
+            upstream = current["source_hash"]
+        else:
+            upstream = current.get("legacy_hash", current["source_hash"])
+        if upstream != chapter["source_hash"]:
             edited.append({
                 "index": chapter.get("index"),
                 "heading": chapter.get("heading"),
@@ -724,6 +827,7 @@ def replace_chapter(text: str, chapters: list, index: int, crawled_text: str,
                 "end": other["end"] + delta,
                 "word_count": len(new_span.split()),
                 "source_hash": record["source_hash"],
+                **({"text_version": record["text_version"]} if record.get("text_version") else {}),
             })
         elif other["start"] > chapter["start"]:
             updated.append({**other, "start": other["start"] + delta, "end": other["end"] + delta})

@@ -2464,7 +2464,9 @@ def _recover_addresses(name: str, existing: list) -> list | None:
     if not artifact_name or not path.is_file():
         return None
     try:
-        crawled_text, records, _ = crawler.assemble(crawler.read_artifact(path))
+        # The book's text was built with the extraction of its day, so the
+        # proof that it matches its crawl has to rebuild that same text.
+        crawled_text, records, _ = crawler.assemble(crawler.read_artifact(path), legacy=True)
         text = _book_text_path(name).read_text(encoding="utf-8")
     except Exception:
         return None
