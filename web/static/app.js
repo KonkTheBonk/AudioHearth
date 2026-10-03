@@ -2940,12 +2940,19 @@ document.getElementById("dismiss-update-btn").addEventListener("click", () => {
 function renderChapters(chapterList) {
   const el = document.getElementById("chapters-list");
   el.innerHTML = "";
+  state.chapterRows = chapterList;
   const tags = document.createElement("div");
-  tags.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+  tags.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
   const countTag = document.createElement("span");
   countTag.className = "tag tag-accent-2";
-  countTag.textContent = `${chapterList.length} chapter(s)`;
+  const skipped = chapterList.filter(c => c.skip).length;
+  countTag.textContent = skipped ? `${chapterList.length} chapter(s) · ${skipped} skipped` : `${chapterList.length} chapter(s)`;
   tags.appendChild(countTag);
+  const hint = document.createElement("span");
+  hint.style.cssText = "font-size:13px;color:var(--color-neutral-700)";
+  hint.textContent = "Untick chapters you have already read or heard -- they are left out of every later step. "
+    + "Shift-click ticks or unticks a range.";
+  tags.appendChild(hint);
   el.appendChild(tags);
 
   const table = document.createElement("table");
@@ -2960,11 +2967,11 @@ function renderChapters(chapterList) {
   const edited = state.editedChapters || new Set();
   const editCol = edited.size ? "<th></th>" : "";
   table.innerHTML = multiVolume
-    ? `<tr><th>Book</th><th>#</th><th>Heading</th><th>Words</th>${editCol}</tr>`
-    : `<tr><th>#</th><th>Heading</th><th>Words</th>${editCol}</tr>`;
+    ? `<tr><th>Include</th><th>Book</th><th>#</th><th>Heading</th><th>Words</th>${editCol}</tr>`
+    : `<tr><th>Include</th><th>#</th><th>Heading</th><th>Words</th>${editCol}</tr>`;
 
   let lastVolume = null;
-  for (const c of chapterList) {
+  chapterList.forEach((c, pos) => {
     const vol = c.volume || 1;
     // A separator row at each book boundary: chapter numbers restart per
     // book, so without it "27, 1, 2" reads like a numbering bug.
@@ -2972,7 +2979,7 @@ function renderChapters(chapterList) {
       const meta = (state.volumes || []).find(v => v.volume === vol);
       const sep = document.createElement("tr");
       const td = document.createElement("td");
-      td.colSpan = 4;
+      td.colSpan = edited.size ? 6 : 5;
       td.style.cssText = "background:var(--color-neutral-100);font-weight:700;padding-top:10px";
       td.textContent = `Book ${vol}${meta && meta.title ? " — " + meta.title : ""}`;
       sep.appendChild(td);
@@ -2984,6 +2991,15 @@ function renderChapters(chapterList) {
     const cells = `<td>${c.index}</td><td>${escapeHtml((c.heading || "").slice(0, 70))}</td>` +
       `<td>${c.word_count}</td>`;
     row.innerHTML = multiVolume ? `<td style="color:var(--color-neutral-700)">B${vol}</td>${cells}` : cells;
+    const include = document.createElement("td");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !c.skip;
+    box.title = c.skip ? "Skipped -- tick to process this chapter" : "Untick to skip a chapter you have already read";
+    box.addEventListener("click", ev => toggleChapterSkip(pos, box.checked, ev.shiftKey));
+    include.appendChild(box);
+    row.prepend(include);
+    if (c.skip) row.style.opacity = "0.45";
     if (edited.size) {
       const cell = document.createElement("td");
       if (edited.has(c.index)) {
@@ -3000,8 +3016,42 @@ function renderChapters(chapterList) {
       row.appendChild(cell);
     }
     table.appendChild(row);
-  }
+  });
   el.appendChild(table);
+}
+
+// Skipped chapters are saved as a whole set (POST /api/chapters/skip), a
+// moment after the last click so a run of clicks is one write.
+function toggleChapterSkip(pos, include, shift) {
+  const rows = state.chapterRows || [];
+  const anchor = shift && state.lastSkipPos != null ? state.lastSkipPos : pos;
+  for (let i = Math.min(anchor, pos); i <= Math.max(anchor, pos); i++) rows[i].skip = !include;
+  state.lastSkipPos = pos;
+  renderChapters(rows);
+  clearTimeout(state.skipSaveTimer);
+  state.skipSaveTimer = setTimeout(() => reportFailure(saveChapterSkips()), 400);
+}
+
+async function saveChapterSkips() {
+  const status = document.getElementById("chapters-status");
+  const skipped = (state.chapterRows || []).filter(c => c.skip).map(c => [c.volume || 1, c.index]);
+  let r;
+  try {
+    r = await api("/api/chapters/skip", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ skipped }),
+    });
+  } catch (e) {
+    // Back to what is actually saved, so the ticks never lie.
+    const { chapters } = await api("/api/chapters");
+    if (chapters) renderChapters(chapters);
+    throw e;
+  }
+  renderChapters(r.chapters);
+  status.textContent = (r.skipped ? `${r.skipped} chapter(s) skipped, ${r.units} unit(s) to process.`
+    : `All chapters included, ${r.units} unit(s) to process.`)
+    + (r.new_units.length ? ` New unit(s): ${r.new_units.join(", ")} -- run the later steps for them.` : "");
 }
 
 function renderVolumes(volumes, hasChapters) {

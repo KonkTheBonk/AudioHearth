@@ -2146,7 +2146,7 @@ def detect_volume_chapters(volume: int, verify: bool = False, reasoning_effort: 
 
     kept = [c for c in all_chapters if (c.get("volume") or 1) != volume]
     rebased = _rebase_chapters(detected, entry["char_start"], volume, len(text))
-    merged = sorted(kept + rebased, key=lambda c: c["start"])
+    merged = character_modeling.carry_skips(all_chapters, sorted(kept + rebased, key=lambda c: c["start"]))
     fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged, indent=2))
 
     updated = [{**v, "chapter_start": rebased[0]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_start"),
@@ -2988,6 +2988,48 @@ def get_chapters():
     return {"chapters": json.loads(path.read_text(encoding="utf-8"))}
 
 
+class SkipChaptersRequest(BaseModel):
+    # Every chapter to skip, as [volume, index] pairs -- the whole set, not a
+    # change, so a repeated or reordered request lands in the same state.
+    skipped: list[tuple[int, int]]
+
+
+@app.post("/api/chapters/skip")
+def skip_chapters(req: SkipChaptersRequest):
+    """Leave out chapters the reader has already read or heard elsewhere.
+
+    A skipped chapter stays in the book text and in chapters.json; it simply
+    forms no work unit, so no later step sees it. Reversible: work done on a
+    unit before it was hidden stays on disk under its label and is picked up
+    again when the chapter is included. Only a unit that MIXED kept and
+    skipped chapters is re-cut, and that re-cut unit is reported as needing
+    its steps run again.
+    """
+    name = config.book_name()
+    if jobs.active_for_book(name):
+        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    current = _read_chapters(name)
+    known = {(c.get("volume") or 1, c["index"]) for c in current}
+    unknown = [list(k) for k in req.skipped if tuple(k) not in known]
+    if unknown:
+        raise HTTPException(400, f"This book has no chapter {unknown[0][1]} in book {unknown[0][0]}.")
+    if len(set(map(tuple, req.skipped))) >= len(current):
+        raise HTTPException(400, "Keep at least one chapter.")
+
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    updated = character_modeling.with_skipped(current, req.skipped)
+    before = {u["label"] for u in character_modeling.merge_short_chapters(current, text=text)}
+    after = [u["label"] for u in character_modeling.merge_short_chapters(updated, text=text)]
+    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(updated, indent=2))
+    return {
+        "chapters": updated,
+        "skipped": sum(1 for c in updated if character_modeling.is_skipped(c)),
+        "units": len(after),
+        "new_units": [lbl for lbl in after if lbl not in before],
+        "hidden_units": sorted(before - set(after)),
+    }
+
+
 @app.post("/api/chapters/detect")
 def detect_chapters(verify: bool = False, reasoning_effort: str = "low"):
     projects.record_stage(projects.active_project(), "verify",
@@ -3012,6 +3054,8 @@ def detect_chapters(verify: bool = False, reasoning_effort: str = "low"):
     detected = chapters.build_chapters(text)
     if not detected:
         detected = chapters.detect_fixed_size_chapters(text)
+    if _book_chapters_path(name).is_file():
+        detected = character_modeling.carry_skips(_read_chapters(name), detected)
     fileio.atomic_write_text(_book_chapters_path(name), json.dumps(detected, indent=2))
 
     issues = []

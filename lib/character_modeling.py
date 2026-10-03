@@ -225,6 +225,8 @@ def _split_oversized_chapter(chapter: dict, text: str, max_words: int,
         # stay byte-identical to what they were before volumes existed.
         if "volume" in chapter:
             piece["volume"] = chapter["volume"]
+        if chapter.get(SKIP_KEY):
+            piece[SKIP_KEY] = True
         pieces.append(piece)
     return pieces
 
@@ -254,9 +256,16 @@ def _chapter_volume(chapter: dict) -> int:
     return chapter.get("volume") or 1
 
 
+# A chapter the reader has already read or heard elsewhere carries
+# `"skip": true` in chapters.json (set on the Import step) and is left out of
+# every later step -- which all build their work from merge_short_chapters.
+SKIP_KEY = "skip"
+
+
 def merge_short_chapters(
     chapters: list, min_words: int = MIN_EXTRACTION_WORDS,
     max_words: int = MAX_EXTRACTION_WORDS, text: str = None,
+    include_skipped: bool = False,
 ) -> list:
     """Group consecutive chapters into extraction units of at least min_words
     (and, when `text` is given, split any chapter over max_words first --
@@ -271,6 +280,15 @@ def merge_short_chapters(
     so this stays a drop-in change for any caller that hasn't been updated
     to pass it yet -- every real caller in this codebase has `text` in
     scope and should pass it.
+
+    Skipped chapters (SKIP_KEY) are grouped like any other and only then
+    taken out, so a unit that touches none of them keeps its label whatever
+    the reader skips -- grouping without them would re-cut every unit after
+    the first skipped chapter. A unit made only of skipped chapters is
+    dropped; one that mixes both is cut down to its kept runs, never bridged
+    across a skipped chapter, because a unit's text is its start..end span.
+    `include_skipped=True` returns the grouping as if nothing were skipped,
+    for code that must reach the artifacts of a hidden unit too.
     """
     if not chapters:
         return []
@@ -344,12 +362,14 @@ def merge_short_chapters(
                     "heading": chapter["heading"],
                     "word_count": chapter["word_count"],
                     "chapter_indices": [chapter["index"]],
+                    "_members": [chapter],
                 }
             else:
                 current["end"] = chapter["end"]
                 current["heading"] += f" + {chapter['heading']}"
                 current["word_count"] += chapter["word_count"]
                 current["chapter_indices"].append(chapter["index"])
+                current["_members"].append(chapter)
 
             if current["word_count"] >= min_words:
                 run_units.append(current)
@@ -364,6 +384,7 @@ def merge_short_chapters(
                 prev["heading"] += f" + {current['heading']}"
                 prev["word_count"] += current["word_count"]
                 prev["chapter_indices"].extend(current["chapter_indices"])
+                prev["_members"].extend(current["_members"])
             else:
                 # A volume too short to reach min_words on its own stays its
                 # own undersized unit rather than being absorbed backwards --
@@ -376,13 +397,69 @@ def merge_short_chapters(
         # that sees every chapter at once, so it is the only place that can
         # know whether the project has more than one volume and therefore
         # needs the disambiguating prefix.
+        if not include_skipped:
+            run_units = [kept for unit in run_units for kept in _without_skipped(unit)]
         for unit in run_units:
+            del unit["_members"]
             unit["volume"] = volume
             bare = unit_label(unit["chapter_indices"])
             unit["label"] = (volume_prefix(volume) + bare) if multi_volume else bare
         units.extend(run_units)
 
     return units
+
+
+def _without_skipped(unit: dict) -> list:
+    """`unit` itself when none of its chapters is skipped, else one unit per
+    run of kept chapters (none when every chapter is skipped)."""
+    members = unit["_members"]
+    if not any(m.get(SKIP_KEY) for m in members):
+        return [unit]
+    pieces, run = [], []
+    for member in members + [None]:
+        if member is not None and not member.get(SKIP_KEY):
+            run.append(member)
+            continue
+        if run:
+            pieces.append({
+                "start": run[0]["start"],
+                "end": run[-1]["end"],
+                "heading": " + ".join(m["heading"] for m in run),
+                "word_count": sum(m["word_count"] for m in run),
+                "chapter_indices": [m["index"] for m in run],
+                "_members": run,
+            })
+        run = []
+    return pieces
+
+
+def is_skipped(chapter: dict) -> bool:
+    return bool(chapter.get(SKIP_KEY))
+
+
+def _chapter_key(chapter: dict) -> tuple:
+    return (_chapter_volume(chapter), chapter["index"])
+
+
+def with_skipped(chapters: list, keys) -> list:
+    """`chapters` with exactly the (volume, index) pairs in `keys` skipped.
+    The key is absent, not false, on a kept chapter, so a book that never
+    skips anything keeps a byte-identical chapters.json."""
+    keys = {(int(v), i) for v, i in keys}
+    out = []
+    for chapter in chapters:
+        chapter = {k: v for k, v in chapter.items() if k != SKIP_KEY}
+        if _chapter_key(chapter) in keys:
+            chapter[SKIP_KEY] = True
+        out.append(chapter)
+    return out
+
+
+def carry_skips(old: list, new: list) -> list:
+    """Re-detection writes a fresh chapter list: keep the reader's skips on
+    the chapters that are still there -- same book, number and heading."""
+    same = {(*_chapter_key(c), c.get("heading")) for c in old if is_skipped(c)}
+    return [{**c, SKIP_KEY: True} if (*_chapter_key(c), c.get("heading")) in same else c for c in new]
 
 
 def units_by_volume(units: list) -> dict:

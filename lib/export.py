@@ -113,7 +113,8 @@ def volume_chapters(vault_path: Path, book_name: str, text: str, chapters: list,
     """
     import narration
     units = character_modeling.merge_short_chapters(chapters, text=text)
-    in_volume = [c for c in chapters if (c.get("volume") or 1) == volume]
+    in_volume = [c for c in chapters if (c.get("volume") or 1) == volume
+                 and not character_modeling.is_skipped(c)]
     entries = []
 
     for unit in units:

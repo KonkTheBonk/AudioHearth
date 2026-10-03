@@ -59,18 +59,28 @@ def _bare_label(label: str) -> str:
     return character_modeling.strip_volume_prefix(label)
 
 
+def _every_unit(text: str, chapters: list) -> list:
+    """The live units plus those that skipped chapters hide (whole, or before
+    being cut down to their kept runs): a hidden unit's artifacts stay on
+    disk, so a rename or a delete has to reach them as well."""
+    live = character_modeling.merge_short_chapters(chapters, text=text)
+    seen = {u["label"] for u in live}
+    hidden = [u for u in character_modeling.merge_short_chapters(chapters, text=text, include_skipped=True)
+              if u["label"] not in seen]
+    return sorted(live + hidden, key=lambda u: u["start"])
+
+
 def _label_map(text: str, chapters: list) -> dict:
     """{old_label: new_label} for every unit in a project that is about to
     become volume 1. Derived from the same merge_short_chapters units the
     rest of the pipeline uses, so it can never disagree with them."""
-    units = character_modeling.merge_short_chapters(chapters, text=text)
+    units = _every_unit(text, chapters)
     return {u["label"]: character_modeling.volume_prefix(1) + u["label"] for u in units}
 
 
 def volume_labels(text: str, chapters: list, volume: int) -> list:
-    """The unit labels belonging to one volume, in order."""
-    units = character_modeling.merge_short_chapters(chapters, text=text)
-    return [u["label"] for u in units if u.get("volume", 1) == volume]
+    """The unit labels belonging to one volume, in order -- skipped ones too."""
+    return [u["label"] for u in _every_unit(text, chapters) if u.get("volume", 1) == volume]
 
 
 def renumber_label_map(labels: list, new_volume: int) -> dict:
