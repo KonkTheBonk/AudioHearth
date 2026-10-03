@@ -55,6 +55,43 @@ def missing_runs(source: str, produced: str) -> list:
     return sorted(gaps, key=lambda g: -len(g.split()))
 
 
+# Rewrite pass (issue #46). A rewrite REPLACES words all the time -- "HP" ->
+# "Hit Points", a dialect line spelled out in plain English -- so what is
+# checked is words removed with nothing in their place. Measured on the live
+# Brightblade patches: every lossy entry drops 5+ words, every legitimate one
+# (444) drops at most 4.
+REWRITE_MAX_DROP = 4
+# A rewrite that reads far more like the NEXT or previous line than its own
+# was returned under the wrong index (3 of the 10 lossy Brightblade entries).
+REWRITE_NEIGHBOUR_RATIO = 0.5
+REWRITE_NEIGHBOUR_MARGIN = 0.3
+
+
+def _word_ratio(a: list, b: list) -> float:
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if (a or b) else 1.0
+
+
+def rewrite_problems(before: str, after: str, neighbours=()) -> list:
+    """Problems with one rewritten line; [] means it may be applied.
+
+    `neighbours` are the texts of the lines either side, for catching an
+    answer filed under the wrong index."""
+    src, out = prose_words(before), prose_words(after)
+    problems = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, src, out, autojunk=False).get_opcodes():
+        lost = (i2 - i1) if tag == "delete" else (i2 - i1) - (j2 - j1) if tag == "replace" else 0
+        if lost > REWRITE_MAX_DROP:
+            problems.append(f"drops {lost} words: \"{' '.join(src[i1:i2])[:100]}\"")
+            break
+    own = _word_ratio(src, out)
+    for neighbour in neighbours:
+        other = _word_ratio(prose_words(neighbour), out)
+        if other >= REWRITE_NEIGHBOUR_RATIO and other > own + REWRITE_NEIGHBOUR_MARGIN:
+            problems.append("reads like a neighbouring line, not its own")
+            break
+    return problems
+
+
 # A Breeze stage direction is a sentence for a voice actor, not a paragraph.
 # The prompt asks for at most 25 words; past this it is describing the scene.
 DIRECTION_MAX_WORDS = 40

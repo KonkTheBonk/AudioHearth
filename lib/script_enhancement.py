@@ -57,6 +57,7 @@ from pathlib import Path
 
 import fileio
 import llm
+import validation
 
 # Lines per LLM call. Small enough that one bad batch costs little and the
 # model keeps every line's full text in view; large enough that a 400-line
@@ -396,12 +397,14 @@ def _patch_file(vault_path: Path, book_name: str, state: str, label: str, scope:
 
 
 def _covered_path(vault_path: Path, book_name: str, scope: str = "both") -> Path:
-    """Which chapters the pending run actually looked at.
+    """Which chapters the pending run COMPLETED -- every batch answered.
 
     Recorded separately from the patch files because "no patch" is ambiguous
     on its own: a chapter can have no patch because the run examined it and
     found nothing to change, or because the run never covered it. `accept()`
     must retract the first and leave the second alone -- see its docstring.
+    A chapter the run never reached (cancelled), could not read, or got no
+    answer for in part is not listed (issue #71).
     """
     return patch_dir(vault_path, book_name, "pending", scope) / "_covered.json"
 
@@ -459,8 +462,23 @@ def flatten(lines: list, patch: dict) -> tuple:
         if _text_sha(out[index].get("text")) != entry.get("base_sha"):
             stale.append(index)
             continue
+        # The sha cannot catch a model that truncated its answer or filed it
+        # under the wrong line -- the sha is of the INPUT line, so it always
+        # matches. Patches accepted before the check below ran at generation
+        # time get it here (issue #46); they are reported like any entry that
+        # no longer applies, and the line keeps its own text.
+        if lossy_rewrite(lines, index, entry.get("after")):
+            stale.append(index)
+            continue
         out[index]["text"] = entry.get("after")
     return out, stale
+
+
+def lossy_rewrite(lines: list, index: int, after: str) -> list:
+    """validation.rewrite_problems for line `index` of `lines` becoming
+    `after`, judged against the lines either side."""
+    neighbours = [lines[j].get("text") or "" for j in (index - 1, index + 1) if 0 <= j < len(lines)]
+    return validation.rewrite_problems(lines[index].get("text") or "", after or "", neighbours)
 
 
 def _format_batch(lines: list, indices: list) -> str:
@@ -682,7 +700,8 @@ def _unknown_events(before: str, after: str) -> list:
 
 
 def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = "both"):
-    """One LLM call for one batch. Returns (changes, refusal_text_or_None).
+    """One LLM call for one batch. Returns (changes, refusal_text_or_None,
+    rejected) -- `rejected` the edits dropped as lossy (issue #46).
     `scope` "breeze": an edit adding a parenthesized word that is not a
     working event (VOCAL_EVENTS) is dropped -- "(amused)" would be voiced as
     nothing useful, whatever the prompt said."""
@@ -702,11 +721,11 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
         reasoning_effort=reasoning_effort, model=model,
     )
     if edits is None and looks_like_refusal(raw.get("text")):
-        return {}, (raw.get("text") or "").strip()[:300]
+        return {}, (raw.get("text") or "").strip()[:300], []
     if not edits:
-        return {}, None
+        return {}, None, []
 
-    allowed, changes = set(batch), {}
+    allowed, changes, rejected = set(batch), {}, []
     for edit in edits:
         if not isinstance(edit, dict):
             continue
@@ -725,9 +744,16 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
             continue
         if scope == "breeze" and _unknown_events(before, text):
             continue
+        # A rewrite that drops words or answers for the wrong line renders
+        # cleanly and is only wrong to the ear -- refused here, the same way
+        # scene chunking refuses a lossy chunk. The line keeps its text.
+        problems = lossy_rewrite(lines, index, text)
+        if problems:
+            rejected.append({"index": index, "problem": problems[0]})
+            continue
         changes[str(index)] = {"base_sha": _text_sha(before), "before": before,
                                "after": text, "speaker": speaker}
-    return changes, None
+    return changes, None, rejected
 
 
 def enhance_lines(lines: list, instruction: str, progress_callback=None,
@@ -742,7 +768,7 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
     total = len(lines)
     batches = [list(range(start, min(start + BATCH_LINES, total)))
                for start in range(0, total, BATCH_LINES)]
-    changes, seen, refused, first_refusal = {}, 0, 0, None
+    changes, seen, refused, first_refusal, failed, rejected = {}, 0, 0, None, 0, []
 
     # Fanned out across the preset's slots. Measured sequentially first: 460
     # calls at ~3.9s each is ~30 minutes for the two-book vault, against a
@@ -754,12 +780,16 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
                    for b in batches}
         for future in as_completed(futures):
             try:
-                batch_changes, refusal = future.result()
+                batch_changes, refusal, batch_rejected = future.result()
             except Exception:
+                # Counted, not swallowed: a chapter with a failed batch is not
+                # a chapter that "needed no changes" (issue #71).
                 seen += 1
+                failed += 1
                 continue
             seen += 1
             changes.update(batch_changes)
+            rejected.extend(batch_rejected)
             if refusal:
                 refused += 1
                 if first_refusal is None:
@@ -777,7 +807,8 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
 
     if progress_callback and changes:
         progress_callback({"message": f"  {len(changes)} of {total} line(s) rewritten"})
-    return {"changes": changes, "refused_batches": refused, "batches": seen, "refusal_text": first_refusal}
+    return {"changes": changes, "refused_batches": refused, "batches": seen, "refusal_text": first_refusal,
+            "failed_batches": failed, "rejected": rejected}
 
 
 def run_all(vault_path: Path, book_name: str, labels: list, *,
@@ -818,11 +849,19 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         for old in target_dir.glob("Chapter *.json"):
             old.unlink()
     target_dir.mkdir(parents=True, exist_ok=True)
-    fileio.atomic_write_text(_covered_path(vault_path, book_name, scope),
-                             json.dumps(covered, indent=2, ensure_ascii=False))
+    # Which chapters this run has COMPLETED, written as each one finishes --
+    # accept() retracts an accepted patch only for those. It used to list
+    # every targeted chapter up front, so accepting a cancelled run deleted
+    # the accepted edits of every chapter it never reached (issue #71).
+    completed = []
+
+    def _record_completed():
+        fileio.atomic_write_text(_covered_path(vault_path, book_name, scope),
+                                 json.dumps(completed, indent=2, ensure_ascii=False))
+    _record_completed()
 
     script_dir = vault_path / book_name / "script"
-    chapters, total = [], 0
+    chapters, total, incomplete, rejected_total = [], 0, [], 0
     refused_batches, total_batches, refusal_sample = 0, 0, None
     for step, label in enumerate(covered, start=1):
         if cancel_event is not None and cancel_event.is_set():
@@ -865,6 +904,22 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         total_batches += result["batches"]
         if result["refusal_text"] and not refusal_sample:
             refusal_sample = result["refusal_text"]
+        for rejection in result["rejected"]:
+            rejected_total += 1
+            if progress_callback:
+                progress_callback({"message": f"  {label} line {rejection['index']}: rewrite refused -- "
+                                              f"{rejection['problem']}. The line keeps its text."})
+        if result["failed_batches"] or result["refused_batches"]:
+            # Part of the chapter never got an answer. Its pending patch would
+            # replace the accepted one wholesale and lose the edits in those
+            # lines, so the chapter is left out of this run entirely.
+            incomplete.append(label)
+            if progress_callback:
+                progress_callback({"message": f"[{step}/{len(covered)}] {label}: "
+                                              f"{result['failed_batches'] + result['refused_batches']} batch(es) "
+                                              f"failed or were refused -- chapter left as it was.",
+                                   "current": step, "total": len(covered)})
+            continue
         if changes:
             target_dir.mkdir(parents=True, exist_ok=True)
             fileio.atomic_write_text(
@@ -876,6 +931,8 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             )
         chapters.append({"label": label, "changes": len(changes)})
         total += len(changes)
+        completed.append(label)
+        _record_completed()
         if progress_callback:
             progress_callback({
                 # `covered`, not `labels`: with a chapter span the loop only
@@ -897,8 +954,15 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                            f"book were left unchanged. It said: {refusal_sample!r}. Reword the prompt or try another "
                            f"model preset before accepting this.",
             })
+        if rejected_total:
+            progress_callback({"message": f"{rejected_total} rewrite(s) refused because they dropped words or "
+                                          f"answered for the wrong line; those lines keep their text."})
+        if incomplete:
+            progress_callback({"message": f"WARNING: {len(incomplete)} chapter(s) left as they were because part of "
+                                          f"them failed: {', '.join(incomplete[:10])}. Run the pass again for them."})
         progress_callback({"message": f"Done: {total} line(s) rewritten across {len(chapters)} chapter(s). Review the diff, then Accept."})
     return {"chapters": chapters, "total_changes": total, "refused": False,
+            "incomplete": incomplete, "rejected": rejected_total,
             "refused_batches": refused_batches, "total_batches": total_batches,
             "refusal_text": refusal_sample}
 
@@ -917,10 +981,11 @@ def accept(vault_path: Path, book_name: str, scope: str = "both") -> dict:
     touched -- destroying work in the one action whose whole job is to be a
     safe review gate.
 
-    So retraction is now limited to the chapters the run actually COVERED
-    (`covered_labels` in the pending manifest): a covered chapter with no
-    changes has its accepted patch removed, an uncovered chapter is left
-    exactly as it was.
+    So retraction is now limited to the chapters the run actually COMPLETED
+    (`_covered.json`, written as each one finishes): a completed chapter with
+    no changes has its accepted patch removed; any other chapter -- outside
+    the span, not reached before a cancel, unreadable, or partly failed -- is
+    left exactly as it was.
     """
     pending = patch_dir(vault_path, book_name, "pending", scope)
     accepted = patch_dir(vault_path, book_name, "accepted", scope)

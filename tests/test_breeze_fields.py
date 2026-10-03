@@ -380,7 +380,7 @@ def test_breeze_rewrites_stack_on_the_shared_layer_and_reach_only_breeze():
         text = lines[0]["text"]
         after = "Aye!" if "aye" in instruction else f"(laugh) {text}"
         return {"0": {"base_sha": script_enhancement._text_sha(text), "before": text, "after": after,
-                      "speaker": "JOHN"}}, None
+                      "speaker": "JOHN"}}, None, []
 
     saved = script_enhancement._run_batch
     script_enhancement._run_batch = fake_batch
@@ -424,7 +424,7 @@ def test_a_batch_sees_its_neighbours_but_cannot_edit_them():
     saved = llm.chat_with_retry
     llm.chat_with_retry = lambda prompt, *a, **kw: answer(prompt)
     try:
-        changes, refusal = script_enhancement._run_batch(lines, [4, 5, 6], "vocal events", "none", None)
+        changes, refusal, _ = script_enhancement._run_batch(lines, [4, 5, 6], "vocal events", "none", None)
     finally:
         llm.chat_with_retry = saved
     assert "3. [NARRATOR] he said, laughing." in seen[-1] and "CONTEXT before" in seen[-1], seen[-1]
@@ -442,8 +442,8 @@ def test_a_breeze_edit_adding_an_unknown_event_is_dropped():
     saved = llm.chat_with_retry
     llm.chat_with_retry = lambda prompt, *a, **kw: answer
     try:
-        breeze, _ = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="breeze")
-        both, _ = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="both")
+        breeze, _, _ = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="breeze")
+        both, _, _ = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="both")
     finally:
         llm.chat_with_retry = saved
     assert set(breeze) == {"0", "2"}, breeze     # the book's own "(they said so)" is not the edit's
