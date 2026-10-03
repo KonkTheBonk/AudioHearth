@@ -182,3 +182,8 @@ a:hover{color:var(--color-accent-900)}
 .ab-backend-block.active{border-left-color:var(--color-accent-500)}
 .ab-backend-title{font-weight:700;font-size:13px;margin-bottom:4px;display:flex;gap:8px;align-items:center}
 .ab-disabled-panel{opacity:.5;pointer-events:none;filter:grayscale(0.4)}
+
+/* Plain data tables (the noise report). */
+.ab-table{border-collapse:collapse}
+.ab-table th{font-weight:600;color:var(--color-neutral-700);padding:4px 8px;border-bottom:1px solid var(--color-divider)}
+.ab-table td{padding:3px 8px;border-bottom:1px solid var(--color-divider)}

@@ -677,6 +677,26 @@
       </div>
       <div id="reassemble-summary"></div>
 
+      <!-- Background noise in pauses (lib/noise_qc.py): some clips carry a faint
+           noise bed, others are silent, and the switch between them is audible.
+           Check measures; Denoise silences the pauses of the noisy clips only. -->
+      <div style="margin-top:var(--space-4);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-secondary" id="noise-check-btn" data-read-only-ok
+                title="Measure the pauses of every rendered clip: which carry a faint noise bed, and where a chapter switches between clean and noisy clips -- the switch is what you hear. Read-only.">Check noise levels</button>
+        <button class="btn btn-secondary" id="noise-check-cancel-btn" style="display:none">Cancel</button>
+        <button class="btn btn-secondary" id="denoise-btn" disabled
+                title="Silence the pauses of the noisy clips only -- speech is not touched, clean clips are not touched, originals are kept -- then re-assemble the chapters that changed. Nothing is re-rendered.">Denoise</button>
+        <button class="btn btn-secondary" id="denoise-restore-btn" disabled
+                title="Put every denoised clip's original back and re-assemble.">Restore originals</button>
+        <button class="btn btn-secondary" id="denoise-cancel-btn" style="display:none">Cancel</button>
+        <span id="noise-summary-line" style="font-size:12px;color:var(--color-neutral-700)"></span>
+      </div>
+      <div id="noise-progress-wrap" style="display:none;margin-top:var(--space-3)">
+        <progress class="ab-progress" id="noise-progress" value="0" max="100"></progress>
+      </div>
+      <div id="noise-summary"></div>
+      <div id="noise-report"></div>
+
       <div style="margin-top:var(--space-4);display:flex;gap:var(--space-4);flex-wrap:wrap;align-items:flex-end">
         <label style="display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--color-neutral-700)">
           export folder

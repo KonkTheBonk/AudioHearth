@@ -51,6 +51,7 @@ import llm
 import llm_setup
 import migration
 import narration
+import noise_qc
 import pacing
 import projects
 import qc
@@ -1185,6 +1186,56 @@ def reassemble_endpoint(req: ReassembleRequest):
 
     job_id = _start_job(run, name, kind="reassemble")
     return {"job_id": job_id, "chapters": len(labels)}
+
+
+# -- background noise in pauses (Step 6) -------------------------------------------
+
+
+def _all_unit_labels(name: str) -> list:
+    text = _book_text_path(name).read_text(encoding="utf-8")
+    return [u["label"] for u in character_modeling.merge_short_chapters(_read_chapters(name), text=text)]
+
+
+def _noise_job(kind: str, fn):
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault, labels = config.vault_path(), _all_unit_labels(name)
+
+    def run(progress_callback, cancel_event):
+        return fn(vault, name, characters, labels, progress_callback=progress_callback, cancel_event=cancel_event)
+
+    return {"job_id": _start_job(run, name, kind=kind), "chapters": len(labels)}
+
+
+@app.post("/api/narration/noise-check")
+def noise_check_endpoint():
+    """Measure the pauses of every rendered clip (lib/noise_qc.py): which carry
+    a noise bed, and where a chapter switches between clean and noisy clips --
+    the switch is what is audible. Read-only; the report is saved to disk."""
+    return _noise_job("noise_check", noise_qc.check)
+
+
+@app.get("/api/narration/noise-report")
+def noise_report_endpoint():
+    """The last saved noise report for the loaded book, or {"report": null}."""
+    name = config.book_name()
+    return {"report": noise_qc.read_report(config.vault_path(), name) if name else None}
+
+
+@app.post("/api/narration/denoise")
+def denoise_endpoint():
+    """Silence the pauses of every noisy clip, keep the originals, re-assemble
+    the chapters that changed. Nothing is re-rendered."""
+    return _noise_job("denoise", noise_qc.denoise)
+
+
+@app.post("/api/narration/denoise/restore")
+def denoise_restore_endpoint():
+    """Undo Denoise: put every gated clip's original back and re-assemble."""
+    return _noise_job("denoise", noise_qc.restore)
 
 
 # -- export (Step 6) -----------------------------------------------------------

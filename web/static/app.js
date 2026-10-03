@@ -607,6 +607,63 @@ document.getElementById("reassemble-btn").addEventListener("click", async () => 
   }
 });
 
+// -- background noise in pauses -------------------------------------------------
+// The report is saved server-side (noise_report.json), so it is reloaded with
+// the export panel rather than lost with the job.
+
+async function loadNoiseReport() {
+  const line = document.getElementById("noise-summary-line");
+  const panel = document.getElementById("noise-report");
+  const denoiseBtn = document.getElementById("denoise-btn");
+  const restoreBtn = document.getElementById("denoise-restore-btn");
+  let report = null;
+  try { ({ report } = await api("/api/narration/noise-report")); } catch (e) { /* no book yet */ }
+  if (!report) {
+    line.textContent = "not checked yet";
+    panel.innerHTML = "";
+    denoiseBtn.disabled = restoreBtn.disabled = true;
+    return;
+  }
+  const t = report.totals;
+  line.textContent = `last check ${report.checked_at.replace("T", " ")}: ${t.noisy} of ${t.judged} clips with a noise bed, `
+    + `${t.switches} clean/noisy switch(es)${t.gated ? `, ${t.gated} denoised` : ""}`;
+  denoiseBtn.disabled = !t.noisy;
+  restoreBtn.disabled = !t.gated;
+  const rows = report.chapters.filter(c => c.noisy || c.gated).sort((a, b) => b.switches - a.switches);
+  panel.innerHTML = rows.length ? `
+    <details style="margin-top:var(--space-3)">
+      <summary style="cursor:pointer;font-size:13px">${rows.length} chapter(s) with noisy or denoised clips</summary>
+      <table class="ab-table" style="margin-top:var(--space-2);font-size:13px;width:100%">
+        <tr><th style="text-align:left">chapter</th><th>noisy / judged</th><th>switches</th><th>denoised</th><th>worst pause</th></tr>
+        ${rows.map(c => `<tr><td>${escapeHtml(c.label)}</td><td style="text-align:center">${c.noisy} / ${c.judged}</td>
+          <td style="text-align:center">${c.switches}</td><td style="text-align:center">${c.gated}</td>
+          <td style="text-align:center">${c.worst_pause_db == null ? "&ndash;" : c.worst_pause_db + " dB"}</td></tr>`).join("")}
+      </table>
+      <div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">A pause louder than ${report.noisy_pause_db} dBFS
+        counts as noisy. Denoise silences those pauses only; speech and clean clips are left alone.</div>
+    </details>` : "";
+}
+
+async function startNoiseJob(path, kind, confirmText) {
+  if (confirmText && !confirm(confirmText)) return;
+  try {
+    const { job_id } = await api(path, { method: "POST" });
+    attachJob(kind, job_id);
+  } catch (e) {
+    document.getElementById("noise-summary").innerHTML = `<div class="ab-summary">Failed: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+document.getElementById("noise-check-btn").addEventListener("click", () =>
+  startNoiseJob("/api/narration/noise-check", "noise_check"));
+document.getElementById("denoise-btn").addEventListener("click", () =>
+  startNoiseJob("/api/narration/denoise", "denoise",
+    "Silence the pauses of every noisy clip and re-assemble those chapters?\n\nSpeech and clean clips are not touched, " +
+    "the originals are kept (Restore originals puts them back), and nothing is re-rendered."));
+document.getElementById("denoise-restore-btn").addEventListener("click", () =>
+  startNoiseJob("/api/narration/denoise/restore", "denoise",
+    "Put every denoised clip's original back and re-assemble those chapters?"));
+
 // -- export (Step 6) ---------------------------------------------------------
 
 // The speed preview plays the assembled chapter -- the very file the export
@@ -699,6 +756,7 @@ async function loadExportStatus() {
   state.exportSeconds = data.volumes.reduce((n, v) => n + (v.seconds || 0), 0);
   updateExportSpeedHint();
   renderExportPreviewChapters(data.volumes);
+  loadNoiseReport();
 
   if (!data.volumes.length) {
     list.innerHTML = `<div class="ab-summary">Nothing to export yet &mdash; no book loaded.</div>`;
@@ -3520,6 +3578,26 @@ const JOB_UI = {
         if (cfg.book_name) await checkResumable(cfg.book_name);
         await refreshIdentityList();
       } catch (e) { /* panel stays as the run left it */ }
+    },
+  },
+  noise_check: {
+    button: "noise-check-btn",
+    progressWrap: "noise-progress-wrap",
+    progress: "noise-progress",
+    summary: "noise-summary",
+    cancel: "noise-check-cancel-btn",
+    onDone: async () => { await loadNoiseReport(); },
+  },
+  denoise: {
+    button: "denoise-btn",
+    progressWrap: "noise-progress-wrap",
+    progress: "noise-progress",
+    summary: "noise-summary",
+    cancel: "denoise-cancel-btn",
+    onDone: async () => {
+      await loadNoiseReport();
+      state.exportLoaded = false;
+      await loadExportStatus();
     },
   },
   reassemble: {
