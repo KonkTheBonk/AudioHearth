@@ -1052,6 +1052,54 @@ def restore_project(req: RestoreProject):
     return {"job_id": job_id}
 
 
+class DeleteProject(BaseModel):
+    path: str
+    confirm: str            # the project's name, typed by the user
+
+
+def _project_to_delete(raw: str) -> tuple:
+    """(resolved path, name) of a project that may be deleted, or HTTPException."""
+    try:
+        path = Path(access.check_path(raw, "path"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not projects.is_project(path):
+        raise HTTPException(400, f"{path} is not a project -- no {projects.MANIFEST_SUFFIX} manifest in it.")
+    active = projects.active_project()
+    if active is not None and active.resolve() == path:
+        raise HTTPException(409, "This is the loaded project -- open another one first, then delete it.")
+    return path, projects.load(path)["name"] or path.name
+
+
+@app.get("/api/projects/delete-info")
+def project_delete_info(path: str):
+    """What a delete would remove, for the warning."""
+    path, name = _project_to_delete(path)
+    return {"path": str(path), "name": name, **projects.disk_usage(path)}
+
+
+@app.post("/api/projects/delete")
+def delete_project(req: DeleteProject):
+    """Delete a project folder from disk -- text, notes, voices, audio, exports.
+
+    Not the loaded project (its folders are mounted into the TTS containers),
+    and not while anything runs (an archive job may be reading this one). The
+    typed name is checked here too, so a stray request cannot do it alone.
+    """
+    path, name = _project_to_delete(req.path)
+    if req.confirm.strip() != name:
+        raise HTTPException(400, f"Type the project's name, {name!r}, to delete it.")
+    with _exclusive("delete a project"):
+        mounted = [t for t in tts_mounts.current_targets().values() if t]
+        try:
+            usage = projects.delete(path, protected=[projects.projects_root(), *mounted])
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        except OSError as e:
+            raise HTTPException(500, str(e))
+    return {"deleted": str(path), "name": name, **usage}
+
+
 # -- baked-in LLM prompts (Text processing -> Advanced) -----------------------
 # Read-only for now, deliberately. Three things have to be true before these
 # become editable, and none of them are yet:

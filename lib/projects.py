@@ -402,7 +402,7 @@ def discover(root) -> list:
     except OSError:
         return []
     for entry in entries:
-        if not entry.is_dir():
+        if not entry.is_dir() or entry.name.endswith(DELETING_SUFFIX):
             continue
         path = manifest_path(entry)
         if path is None:
@@ -416,6 +416,59 @@ def discover(root) -> list:
             "updated": settings["updated"],
         })
     return sorted(found, key=lambda p: p["updated"] or "", reverse=True)
+
+
+# A project being deleted is renamed to `.<name>.deleting` first: the rename
+# is atomic, so the list never shows a half-removed project that still looks
+# loadable, and a delete that fails part-way leaves an obviously dead folder.
+DELETING_SUFFIX = ".deleting"
+
+
+def disk_usage(path) -> dict:
+    """{"bytes", "files"} under `path`, not following links -- a project's
+    own links (none today) must not count the tree they point at."""
+    total = files = 0
+    for top, dirs, names in os.walk(path, followlinks=False):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(top, name)).st_size
+                files += 1
+            except OSError:
+                pass
+    return {"bytes": total, "files": files}
+
+
+def delete(project_dir, protected=()) -> dict:
+    """Remove a project folder and everything in it, for good.
+
+    `protected` are paths that must survive: the delete is refused when the
+    project IS one of them or CONTAINS one (the projects root, the folders
+    the TTS containers have mounted). Nothing goes to a trash -- the point is
+    to get the disk space back, and a book's audio is tens of gigabytes.
+    """
+    project_dir = Path(project_dir)
+    if project_dir.is_symlink():
+        raise ValueError(f"{project_dir} is a link; delete the folder it points at instead.")
+    if not is_project(project_dir):
+        raise ValueError(f"{project_dir} is not a project -- no {MANIFEST_SUFFIX} manifest in it.")
+    target = project_dir.resolve()
+    for keep in protected:
+        if not keep:
+            continue
+        keep = Path(keep).resolve()
+        if keep == target or target in keep.parents:
+            raise ValueError(f"{project_dir} holds {keep}, which is in use -- not deleting it.")
+    usage = disk_usage(target)
+    doomed = target.with_name(f".{target.name}{DELETING_SUFFIX}")
+    if doomed.exists():
+        shutil.rmtree(doomed)              # an earlier delete that failed part-way
+    os.rename(target, doomed)
+    try:
+        shutil.rmtree(doomed)
+    except OSError as e:
+        raise OSError(f"{project_dir.name} was taken off the list, but {doomed} could not be removed "
+                      f"completely ({e}). Delete that folder by hand.") from e
+    return usage
 
 
 # Artifacts that identify a book's notes tree. A project made before the book

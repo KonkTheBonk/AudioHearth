@@ -147,6 +147,20 @@ export function closeModal() {
   if (resolve) resolve(false);
 }
 
+// busy(title, text) -> stop(). A blocking overlay for a wait the user caused
+// and cannot cut short -- a project or backend switch recreates containers
+// for 5-30 s. Its own element, so Escape and the modal scrim cannot close it.
+export function busy(title, text = "") {
+  const el = document.createElement("div");
+  el.className = "scrim open busy-scrim";
+  el.innerHTML = `<div class="modal busy" role="alertdialog" aria-busy="true"><div class="modal-h"><span class="spinner"></span>
+    <div style="flex:1"><h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ""}<p class="busy-elapsed mono"></p></div></div></div>`;
+  document.body.append(el);
+  const started = Date.now(), out = el.querySelector(".busy-elapsed");
+  const timer = setInterval(() => { out.textContent = `${Math.round((Date.now() - started) / 1000)} s`; }, 1000);
+  return () => { clearInterval(timer); el.remove(); };
+}
+
 export function confirmDialog({ title, text, confirm = "Confirm", danger = false }) {
   return new Promise(resolve => {
     const el = openModal({

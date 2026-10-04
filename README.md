@@ -35,7 +35,7 @@ The backend is chosen per project, on the Import step. A project can hold work f
 
 ### Alongside the steps
 
-- **Projects.** One folder holds one book or series: text, notes, voices, audio and exports. Projects can be archived and restored.
+- **Projects.** One folder holds one book or series: text, notes, voices, audio and exports. Projects can be archived, restored, or deleted for good (the project menu asks for the name typed first).
 - **Series and serials.**
   - Add the next book of a series to the same project. Its characters, voices and finished audio are reused.
   - For a web serial, "Check for updates" appends new chapters and refreshes chapters the author has edited. Only the changed parts are redone.

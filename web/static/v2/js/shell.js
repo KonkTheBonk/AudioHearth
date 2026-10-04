@@ -2,7 +2,7 @@
 // setup links) and top bar (GPU meters, service pills, notices, stop).
 // Everything shown is read from the server; nothing is assumed.
 
-import { $, I, api, app, applyReadOnly, closeMenus, closeModal, confirmDialog, emit, esc, log, on, openModal, toast } from "./core.js";
+import { $, I, api, app, applyReadOnly, busy, closeMenus, closeModal, confirmDialog, emit, esc, log, on, openModal, toast } from "./core.js";
 import { anyRunning, attach } from "./jobs.js";
 import { pickFolder } from "./shared.js";
 import { openSetup } from "./setup.js";
@@ -187,6 +187,8 @@ $("#backend-seg").addEventListener("click", async e => {
     confirm: "Switch",
   });
   if (!ok) return;
+  const done = busy(`Switching to ${to === "breeze" ? "Breeze TTS 2" : "Qwen3-TTS + seed-vc"}…`,
+    "Stopping one backend's servers and starting the other's.");
   try {
     const r = await api("/api/audio-backend", { json: { backend: to } });
     app.backend = r.backend;
@@ -198,7 +200,7 @@ $("#backend-seg").addEventListener("click", async e => {
   } catch (err) {
     toast(err.message);
     log(`Backend switch failed: ${err.message}`, "err");
-  }
+  } finally { done(); }
 });
 
 // Setup links show what is configured; each opens its panel (setup.js).
@@ -231,19 +233,25 @@ $("#project-menu").addEventListener("menu-open", () => {
     `<button data-load="${esc(p.path)}"${p.path === info.current ? ' disabled style="opacity:.6"' : ""}>📘 ${esc(p.name)}${p.path === info.current ? '<span class="spacer"></span><span class="tag">open</span>' : ""}</button>`).join("");
   $("#project-menu").innerHTML = `<div class="mh">Projects</div>${items || '<div class="empty-note">No projects yet.</div>'}
     <hr><button data-proj="new">＋ New project…</button><button data-proj="open">📂 Open from a folder…</button>
-    <hr><button data-proj="archive" ${info?.current ? "" : "disabled"}>🗄 Archive this project…</button><button data-proj="restore">↩ Restore an archived project…</button>`;
+    <hr><button data-proj="archive" ${info?.current ? "" : "disabled"}>🗄 Archive this project…</button><button data-proj="restore">↩ Restore an archived project…</button>
+    <hr><button data-proj="delete" class="danger" ${(info?.projects || []).some(p => p.path !== info.current) ? "" : "disabled"}>🗑 Delete a project…</button>`;
 });
+
+const SWITCH_TEXT = "Applying its LLM and TTS setup and restarting the model servers on its folders. This takes a few seconds.";
 
 // Every panel's data belongs to the project, so a switch reloads the page;
 // a note the server sends back survives the reload in sessionStorage.
 async function loadAndReload(path) {
   if (anyRunning()) { toast("Wait for the running job to finish before switching projects."); return; }
   log(`Loading ${path} -- the TTS containers are being rebound…`);
+  const name = app.projects?.projects?.find(p => p.path === path)?.name || path.split("/").pop();
+  const done = busy(`Opening ${name}…`, SWITCH_TEXT);
   try {
     const r = await api("/api/projects/load", { json: { path } });
     if (r.llm_setup) { try { sessionStorage.setItem("v2.notice", r.llm_setup); } catch { /* */ } }
-    location.reload();
+    location.reload();             // the overlay stays up until the page goes
   } catch (err) {
+    done();
     toast(err.message);
     log(`Could not load the project: ${err.message}`, "err");
   }
@@ -283,11 +291,55 @@ function newProjectModal(name, root) {
   el.querySelector("#np-go").addEventListener("click", async () => {
     const n = el.querySelector("#np-name").value.trim(), r = el.querySelector("#np-root").value.trim();
     if (!n || !r) { el.querySelector("#np-error").textContent = "A name and a place are both needed."; return; }
+    const done = busy(`Creating ${n}…`, SWITCH_TEXT);
     try {
       const created = await api("/api/projects", { json: { name: n, root: r } });
       if (created.note) { try { sessionStorage.setItem("v2.notice", created.note); } catch { /* */ } }
       location.reload();
-    } catch (err) { el.querySelector("#np-error").textContent = err.message; }
+    } catch (err) { done(); el.querySelector("#np-error").textContent = err.message; }
+  });
+}
+
+// Deleting is for good -- it is how a finished book gives its disk space
+// back -- so the name has to be typed, and the size is shown first. The
+// loaded project is not offered: its folders are mounted into the containers.
+function deleteProjectModal(chosen) {
+  const info = app.projects || {};
+  const others = (info.projects || []).filter(p => p.path !== info.current);
+  if (!others.length) return;
+  const pick = others.find(p => p.path === chosen) || others[0];
+  const el = openModal({ title: "Delete a project", lede: "Removes the project's folder from the disk: book text, notes, characters, scripts, voices, audio and exports. There is no undo.",
+    body: `<div class="field"><label>Project</label><select class="input" id="dp-path">${others.map(p =>
+        `<option value="${esc(p.path)}"${p === pick ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
+      <p class="note mono" id="dp-where">${esc(pick.path)}</p>
+      <p class="note warn" id="dp-size">Measuring…</p>
+      <div class="field" style="margin-top:12px"><label>Type the name to confirm: <b id="dp-name" style="text-transform:none">${esc(pick.name)}</b></label>
+        <input class="input" id="dp-confirm" autocomplete="off" spellcheck="false"></div>
+      <div class="note warn" id="dp-error"></div>
+      <p class="note">The loaded project is not listed -- open another one first to delete it.</p>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn danger" id="dp-go" disabled>Delete for good</button>` });
+  const go = el.querySelector("#dp-go"), typed = el.querySelector("#dp-confirm");
+  const arm = () => { go.disabled = typed.value.trim() !== pick.name; };
+  typed.addEventListener("input", arm);
+  el.querySelector("#dp-path").addEventListener("change", e => deleteProjectModal(e.target.value));
+  // The modal element is shared: a measurement that lands after the user
+  // picked another project must not label that one.
+  const say = text => { if (el.querySelector("#dp-where")?.textContent === pick.path) el.querySelector("#dp-size").textContent = text; };
+  api(`/api/projects/delete-info?path=${encodeURIComponent(pick.path)}`)
+    .then(r => say(`${(r.bytes / 1e9).toFixed(r.bytes < 1e9 ? 2 : 1)} GB in ${r.files.toLocaleString()} files will be deleted.`))
+    .catch(err => say(err.message));
+  typed.focus();
+  go.addEventListener("click", async () => {
+    go.disabled = true;
+    const done = busy(`Deleting ${pick.name}…`);
+    try {
+      const r = await api("/api/projects/delete", { json: { path: pick.path, confirm: typed.value.trim() } });
+      closeModal();
+      app.projects = await api("/api/projects");
+      log(`Deleted ${r.deleted} -- ${(r.bytes / 1e9).toFixed(2)} GB in ${r.files.toLocaleString()} files.`, "ok");
+      toast(`Deleted ${r.name}`);
+    } catch (err) { el.querySelector("#dp-error").textContent = err.message; arm(); }
+    finally { done(); }
   });
 }
 
@@ -305,6 +357,7 @@ $("#project-menu").addEventListener("click", async e => {
     return;
   }
   if (act.dataset.proj === "new") { newProjectModal("", info.root || ""); return; }
+  if (act.dataset.proj === "delete") { deleteProjectModal(); return; }
   if (act.dataset.proj === "archive") {
     // Outside the projects root by default would be better, but the default
     // mirrors the classic UI's; the server refuses a destination inside the project.

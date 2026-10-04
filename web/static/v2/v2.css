@@ -592,6 +592,13 @@ body.ro input[type=file] { opacity: .45; pointer-events: none; }
 .console .err { color: var(--danger); }
 .job .jd.idle { font-family: var(--sans); }
 .menu .empty-note { padding: 8px 10px; font-size: 12.5px; color: var(--muted); }
+.busy-scrim { z-index: 120; align-items: center; padding-top: 16px; }
+.modal.busy { max-width: 440px; }
+.modal.busy .modal-h { padding-bottom: 18px; align-items: center; }
+.busy-elapsed { color: var(--muted); font-size: 12px; min-height: 1em; }
+.spinner { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 2.5px solid var(--border-strong);
+  border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .modal-b .confirm-text { white-space: pre-line; color: var(--text-2); font-size: 13.5px; margin: 0; }
 .diff mark.del { background: rgba(240,106,106,.28); color: inherit; border-radius: 3px; padding: 0 2px; }
 .diff mark.add { background: rgba(76,195,138,.28); color: inherit; border-radius: 3px; padding: 0 2px; }
