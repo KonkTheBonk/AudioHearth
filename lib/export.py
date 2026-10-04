@@ -721,17 +721,14 @@ def write_metadata(output_dir: Path, book_name: str, volume: int, values: dict) 
     return stored
 
 
-# Appended to the comment of everything a Breeze project exports: Breeze TTS 2's
-# weights are under the BreezeBlue Research and Non-Commercial License, which
-# covers the audio they produce. Said in the file itself, because the file is
-# what gets passed around.
-BREEZE_NOTICE = ("Narrated with Breeze TTS 2 -- research and non-commercial use only "
-                 "(BreezeBlue Research and Non-Commercial License).")
-
-
 def tags_for(values: dict, fallback_title: str, backend: str = "qwen") -> dict:
-    """The ffmetadata global tags for one volume, from edited values. A Breeze
-    export always carries BREEZE_NOTICE in its comment, whatever was typed."""
+    """The ffmetadata global tags for one volume, from edited values.
+
+    `backend` is kept for callers, but no longer changes the tags: Breeze
+    exports used to have a non-commercial notice appended to their comment.
+    Dropped 2026-10-04 at the user's request -- the app is for personal use
+    and its user accepts Breeze's licence when choosing it, so the file
+    carries only what was typed."""
     title = (values.get("title") or "").strip() or fallback_title
     tags = {
         "title": title,
@@ -745,6 +742,4 @@ def tags_for(values: dict, fallback_title: str, backend: str = "qwen") -> dict:
     index = (values.get("series_index") or "").strip() if isinstance(values.get("series_index"), str) else values.get("series_index")
     if index:
         tags["track"] = str(index)
-    if backend == "breeze" and BREEZE_NOTICE not in tags["comment"]:
-        tags["comment"] = f"{tags['comment']} {BREEZE_NOTICE}".strip()
     return {k: v for k, v in tags.items() if v}

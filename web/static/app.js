@@ -222,8 +222,7 @@ const HELP = {
   export: { title: "Mastering & export", body: `
     <p>Each book is packaged as one .m4b, or as one file per chapter, with chapter marks, cover art and the metadata you
     enter below. Marks follow the book's own chapters, not the processing units.</p>
-    <p>Export only packages finished chapters; it never re-renders anything.</p>`,
-    breeze: `<p>A Breeze export always notes Breeze's non-commercial licence in its metadata.</p>` },
+    <p>Export only packages finished chapters; it never re-renders anything.</p>` },
 };
 
 let helpPop = null;

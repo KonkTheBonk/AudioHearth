@@ -213,7 +213,7 @@ Every value is a per-book setting (`pacing.json`), tuned by ear on one series. C
 - One **.m4b per book** (AAC, 64 kbps by default), or **one file per chapter** for a serial. Both carry the same marks, cover and metadata.
 - **Speed:** a narration speed (0.5–2×) is applied at export with pitch kept, and chapter marks are scaled to match.
 - **Preview:** the Export step plays any finished chapter at the chosen speed before you commit to an hour-long encode.
-- Export reads the finished chapter wavs and nothing else, so it can never be the reason the audio changed. A Breeze export always states Breeze's non-commercial licence in its metadata.
+- Export reads the finished chapter wavs and nothing else, so it can never be the reason the audio changed.
 - The MP4 timescale is pinned to 1000. At the default (the 24 kHz sample rate), some players divided every chapter position by 24. "It plays in VLC" is not enough of a check.
 
 ## Checking the work

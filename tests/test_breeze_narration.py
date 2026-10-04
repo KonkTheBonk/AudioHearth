@@ -265,11 +265,12 @@ def test_an_out_of_memory_batch_is_split():
         assert splits and all("split" in w["message"] and w["labels"] == ["1"] for w in splits), splits
 
 
-def test_a_breeze_export_says_it_is_non_commercial():
-    tags = export.tags_for({"title": "T", "comment": "Mine."}, "T", "breeze")
-    assert tags["comment"].startswith("Mine.") and export.BREEZE_NOTICE in tags["comment"]
-    assert "comment" not in export.tags_for({"title": "T"}, "T", "qwen")
-    assert export.tags_for({"title": "T", "comment": export.BREEZE_NOTICE}, "T", "breeze")["comment"] == export.BREEZE_NOTICE
+def test_a_breeze_export_carries_only_what_was_typed():
+    """No notice is appended to a Breeze export's tags any more (dropped at
+    the user's request, 2026-10-04): the comment is exactly what was typed."""
+    assert export.tags_for({"title": "T", "comment": "Mine."}, "T", "breeze")["comment"] == "Mine."
+    assert "comment" not in export.tags_for({"title": "T"}, "T", "breeze")
+    assert export.tags_for({"title": "T"}, "T", "breeze") == export.tags_for({"title": "T"}, "T", "qwen")
 
 
 def test_the_export_speed_is_remembered_per_backend():
