@@ -1,0 +1,335 @@
+// The Setup panels the sidebar opens: LLM, TTS (Qwen or Breeze), seed-vc,
+// model servers, LLM prompts and project paths. Same endpoints as the
+// classic modals; each Apply that restarts containers says so first.
+
+import { api, app, closeModal, confirmDialog, esc, log, openModal } from "./core.js";
+
+const gb = mib => (mib / 1024).toFixed(1);
+const shortHost = url => { try { const u = new URL(url); return u.port ? `${u.hostname}:${u.port}` : u.hostname; } catch { return url; } };
+const LEGEND = (mine = "this setup's estimate") => `<div class="legend" style="margin-bottom:10px">
+  <span><i style="background:var(--muted)"></i>already in use (desktop, other apps)</span><span><i style="background:var(--accent)"></i>${mine}</span>
+  <span><i style="background:var(--surface-3)"></i>left free</span></div>`;
+const bar = (svc, kind) => `<div style="height:10px;border-radius:6px;background:var(--surface-3);overflow:hidden;display:flex;margin-top:10px">
+  <div data-${kind}-others="${svc}" style="background:var(--muted)"></div><div data-${kind}-est="${svc}" style="background:var(--accent)"></div></div>
+  <div class="note" data-${kind}-text="${svc}"></div>`;
+
+// Every panel locks itself while a request is in flight and reports into #setup-result.
+async function busy(el, promise, text) {
+  el.dataset.busy = "1";
+  const controls = [...el.querySelectorAll("button, input, select")];
+  controls.forEach(b => { b.dataset.wasDisabled = b.disabled ? "1" : ""; b.disabled = true; });
+  const result = el.querySelector("#setup-result");
+  result.innerHTML = `<div class="callout info"><div class="body">${esc(text)}</div></div>`;
+  try {
+    return await promise();
+  } catch (e) {
+    result.innerHTML = `<div class="callout warn"><div class="body">${esc(e.message)}</div></div>`;
+    return null;
+  } finally {
+    delete el.dataset.busy;
+    controls.forEach(b => { b.disabled = b.dataset.wasDisabled === "1"; });
+  }
+}
+
+// -- LLM --------------------------------------------------------------------
+export async function llmSetup(onChange) {
+  let d;
+  try { d = await api("/api/llm/setup"); } catch (e) { openModal({ title: "LLM setup", lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
+  const lim = d.limits;
+  const running = Object.fromEntries(d.cards.map(c => [c.service, { workers: c.workers, ctx: d.ctx_per_worker }]));
+  const st = { ctx: d.ctx_per_worker, cards: Object.fromEntries(d.cards.map(c => [c.service, { enabled: c.enabled, workers: c.workers }])) };
+  const estimate = (c, workers, ctx) => Math.round(c.vram.fixed + c.vram.per_1k * workers * ctx / 1000 + c.vram.per_worker * workers);
+  const chips = [40000, 60000, 90000, 128000].filter(v => v >= lim.min_ctx && v <= lim.max_ctx);
+  const el = openModal({
+    title: "LLM setup", wide: true,
+    lede: `Which cards run <b>${esc(d.model || "the model")}</b>, and how many workers each -- every text stage runs that many calls at once. One context size for every worker: calls are budgeted against the smallest, so a bigger one on a single card would cost VRAM and never be used. Saved with this project.`,
+    body: `${d.model_error ? `<div class="callout warn" style="margin-bottom:10px"><div class="body">${esc(d.model_error)}</div></div>` : ""}
+      <div class="field"><label>Context per worker (tokens)</label>
+        <div class="row"><input class="input mono" id="llm-ctx" type="number" min="${lim.min_ctx}" max="${lim.max_ctx}" step="${lim.ctx_step}" value="${st.ctx}" style="width:130px">
+          ${chips.map(v => `<button class="chip-val" data-ctx="${v}">${v / 1000}k</button>`).join("")}</div>
+        <div class="note">${lim.min_ctx.toLocaleString()} to ${lim.max_ctx.toLocaleString()}. Below ${lim.min_ctx / 1000}k the largest calls (a long chapter in extraction, speaker resolution) no longer fit.</div></div>
+      <div style="margin-top:14px">${LEGEND("this setup's model (estimate)")}</div>
+      ${d.cards.map(c => `<div class="card-row" style="grid-template-columns:1fr auto">
+        <div><b>${esc(c.label)}</b><div class="small muted mono">${esc(c.service)}${c.reachable ? "" : ' · <span style="color:var(--danger)">not answering</span>'}</div></div>
+        <button class="switch ${c.enabled ? "on" : ""}" data-llm-on="${c.service}" title="Take this card out to keep it free for something else" aria-label="Use this card"></button>
+        <div style="grid-column:1/-1"><div class="field"><label>Workers</label><input class="input mono" type="number" min="1" max="${lim.max_workers}" value="${c.workers}" data-llm-workers="${c.service}" style="width:90px"></div>
+          ${bar(c.service, "llm")}
+          ${c.measured?.measured_mib ? `<div class="note">Last applied: measured ${gb(c.measured.measured_mib)} GB${c.measured.estimate_mib ? ` (estimated ${gb(c.measured.estimate_mib)} GB)` : ""}.</div>` : ""}</div>
+      </div>`).join("")}
+      <div id="llm-total" class="small" style="margin-top:12px"></div><div id="setup-result" style="margin-top:10px"></div>`,
+    footer: `${d.custom ? `<button class="btn ghost" id="llm-reset">Reset to the starting setup</button>` : ""}<span class="spacer"></span>
+      <button class="btn" data-close>Cancel</button><button class="btn primary" id="llm-apply">Apply</button>`,
+  });
+  const update = () => {
+    let workers = 0, over = false;
+    for (const c of d.cards) {
+      const mine = st.cards[c.service], total = c.total_mib || 1;
+      const own = c.llm_resident ? estimate(c, running[c.service].workers, running[c.service].ctx) : 0;
+      const others = Math.max(0, (c.used_mib || 0) - own), est = mine.enabled ? estimate(c, mine.workers, st.ctx) : 0;
+      const tooBig = others + est > total;
+      over = over || (mine.enabled && tooBig);
+      if (mine.enabled) workers += mine.workers;
+      const op = Math.min(100, (others / total) * 100);
+      el.querySelector(`[data-llm-others="${c.service}"]`).style.width = `${op}%`;
+      const e = el.querySelector(`[data-llm-est="${c.service}"]`);
+      e.style.width = `${Math.min(100 - op, (est / total) * 100)}%`;
+      e.style.background = tooBig ? "var(--danger)" : "var(--accent)";
+      el.querySelector(`[data-llm-workers="${c.service}"]`).disabled = !mine.enabled;
+      el.querySelector(`[data-llm-text="${c.service}"]`).innerHTML = c.total_mib == null ? "Card not found -- no VRAM reading."
+        : !mine.enabled ? `Not used -- left free (${gb(others)} of ${gb(total)} GB in use now).`
+        : `≈ <b>${gb(est)} GB</b> for the model · ${gb(others)} GB already in use · ${tooBig ? `<b style="color:var(--danger)">${gb(others + est - total)} GB over</b> its ${gb(total)} GB -- the load will most likely fail` : `${gb(total - others - est)} GB left of ${gb(total)} GB`}`;
+    }
+    el.querySelector("#llm-total").innerHTML = workers ? `<b>${workers} workers</b> × ${(st.ctx / 1000).toFixed(st.ctx % 1000 ? 1 : 0)}k tokens.${over ? ' <span style="color:var(--danger)">At least one card is estimated over its memory.</span>' : ""}`
+      : '<span style="color:var(--danger)">No card is running the model -- every text stage needs at least one.</span>';
+  };
+  el.addEventListener("input", e => {
+    if (e.target.id === "llm-ctx") st.ctx = parseInt(e.target.value, 10) || 0;
+    const w = e.target.closest("[data-llm-workers]");
+    if (w) st.cards[w.dataset.llmWorkers].workers = parseInt(w.value, 10) || 0;
+    update();
+  });
+  const report = r => {
+    el.querySelector("#setup-result").innerHTML = `<div class="callout info"><div class="body">${r.cards.map(c => !c.enabled ? `${esc(c.label)}: not used.`
+      : c.error ? `<span style="color:var(--danger)">${esc(c.label)}: ${esc(c.error)}</span>`
+      : `${esc(c.label)}: ${c.workers} workers, measured <b>${c.measured_mib != null ? gb(c.measured_mib) : "?"} GB</b> (estimated ${gb(c.estimate_mib)} GB)${c.restarted ? "" : " -- unchanged, not restarted"}.`).join("<br>")}</div></div>`;
+    onChange?.();
+  };
+  el.addEventListener("click", async e => {
+    const chip = e.target.closest("[data-ctx]");
+    if (chip) { st.ctx = Number(chip.dataset.ctx); el.querySelector("#llm-ctx").value = st.ctx; update(); return; }
+    const on = e.target.closest("[data-llm-on]");
+    if (on) { const m = st.cards[on.dataset.llmOn]; m.enabled = !m.enabled; on.classList.toggle("on", m.enabled); update(); return; }
+    if (e.target.closest("#llm-apply")) {
+      if (!(st.ctx >= lim.min_ctx && st.ctx <= lim.max_ctx)) { el.querySelector("#setup-result").innerHTML = `<div class="callout warn"><div class="body">Context per worker must be between ${lim.min_ctx.toLocaleString()} and ${lim.max_ctx.toLocaleString()}.</div></div>`; return; }
+      if (!Object.values(st.cards).some(c => c.enabled)) return;
+      const r = await busy(el, () => api("/api/llm/setup", { json: { ctx_per_worker: st.ctx, cards: st.cards } }),
+        "Applying -- restarting the LLM containers, then loading the model once per card to measure it (about a minute)…");
+      if (r) report(r);
+      return;
+    }
+    if (e.target.closest("#llm-reset")) {
+      const r = await busy(el, () => api("/api/llm/setup/reset", { method: "POST" }), "Restoring the starting setup…");
+      if (r) report(r);
+    }
+  });
+  update();
+}
+
+// -- TTS / Breeze / seed-vc ----------------------------------------------------
+export async function audioSetup(kind, onChange) {
+  const title = { tts: "TTS setup", breeze: "Breeze TTS setup", seed_vc: "seed-vc setup" }[kind];
+  let d, llm;
+  try { [d, llm] = await Promise.all([api(`/api/audio/setup/${kind}`), api("/api/llm/setup").catch(() => null)]); }
+  catch (e) { openModal({ title, lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
+  // A model the LLM has loaded on a card is not competition for it: every TTS
+  // stage unloads the LLM before it renders (resource_monitor), so counting
+  // it as "already in use" warned of an out-of-memory that never happens.
+  const llmOn = Object.fromEntries((llm?.cards || []).filter(c => c.llm_resident).map(c => [c.vendor,
+    c.measured?.measured_mib || Math.round(c.vram.fixed + c.vram.per_1k * c.workers * (llm.ctx_per_worker || 0) / 1000 + c.vram.per_worker * c.workers)]));
+  const tts = kind === "tts", lim = d.limits;
+  const st = Object.fromEntries(d.cards.map(c => [c.service, { enabled: c.enabled, lines: c.lines }]));
+  const estimate = (c, lines) => (tts ? Math.round(c.vram.fixed + c.vram.per_char * lines * lim.chars_per_line) : c.vram.fixed);
+  const lede = tts ? "Which cards narrate, and how many lines each renders per batch. Bigger batches render faster and need more VRAM (measured on the R9700: 1.0 lines/s at 12, 2.2 at 48). Voice design always runs on the primary."
+    : kind === "breeze" ? "Which cards run Breeze TTS 2. Voice design spreads over every card that is on; either card can be the only one. The same seed gives a different voice on each card, so a voice is regenerated on the card that made it while that card is on. While this project is on Breeze, the Qwen3-TTS and seed-vc servers stay stopped."
+    : "Which cards convert emotion packs. Each character's pack goes to whichever card is free (~50 s on the 4070, ~90 s on the R9700).";
+  const el = openModal({
+    title, wide: true, lede: `${lede} Switching a card off stops its container. Saved with this project.`,
+    body: `${LEGEND(tts ? "this setup's peak (estimate)" : "this server (estimate)")}
+      ${d.cards.map(c => `<div class="card-row" style="grid-template-columns:1fr auto">
+        <div><b>${esc(c.label)}</b>${c.primary ? ' <span class="small muted">· primary -- registers and designs voices</span>' : ""}<div class="small muted mono">${esc(c.service)}</div></div>
+        <button class="switch ${c.enabled ? "on" : ""}" data-au-on="${c.service}" ${c.primary ? 'disabled title="Registers and designs every voice -- always on"' : 'title="Off stops this card\'s container"'} aria-label="Use this card"></button>
+        <div style="grid-column:1/-1">${tts ? `<div class="field"><label>Lines per batch</label><input class="input mono" type="number" min="${lim.min_lines}" max="${lim.max_lines}" value="${c.lines}" data-au-lines="${c.service}" style="width:90px"></div>` : ""}
+          ${bar(c.service, "au")}
+          ${c.greedy ? `<div class="note">ROCm also takes spare memory for kernel workspaces while this card works, so real use can climb above the estimate.</div>` : ""}
+          ${c.measured?.error ? `<div class="note warn">Last applied: ${esc(c.measured.error)}</div>` : c.measured?.peak_mib != null ? `<div class="note">Last applied: peak ${gb(c.measured.peak_mib)} GB at ${c.measured.lines} lines per batch${c.measured.lines_per_second ? `, ${c.measured.lines_per_second} lines/s` : ""}.</div>` : ""}
+          ${c.enabled && !c.running ? `<div class="note warn">Its container is not running -- Apply starts it.</div>` : ""}</div>
+      </div>`).join("")}
+      ${kind === "breeze" ? `<div class="card-row" style="grid-template-columns:1fr"><div class="field"><label>Direction cfg</label>
+        <input class="input mono" type="number" id="au-cfg" step="0.5" min="${d.direction_cfg_range[0]}" max="${d.direction_cfg_range[1]}" value="${d.direction_cfg}" style="width:90px"></div>
+        <div class="note">How hard a directed line follows its direction (default ${d.direction_cfg_default}). Lower is gentler but may ignore the direction and vocal events; higher is more emphatic and can turn harsh. Changing it re-renders every directed line on the next run -- plain narration is unaffected.</div></div>` : ""}
+      <div id="setup-result" style="margin-top:10px"></div>`,
+    footer: `${d.custom ? `<button class="btn ghost" id="au-reset">Reset to default</button>` : ""}<span class="spacer"></span>
+      <button class="btn" data-close>Cancel</button><button class="btn primary" id="au-apply">Apply</button>`,
+  });
+  const update = () => {
+    for (const c of d.cards) {
+      const mine = st[c.service], total = c.total_mib || 1;
+      const llmMib = llmOn[c.vendor] || 0;
+      const others = Math.max(0, (c.used_mib || 0) - (c.resident ? c.vram.fixed : 0) - llmMib), est = mine.enabled ? estimate(c, mine.lines) : 0;
+      const tooBig = others + est > total, op = Math.min(100, (others / total) * 100);
+      el.querySelector(`[data-au-others="${c.service}"]`).style.width = `${op}%`;
+      const e = el.querySelector(`[data-au-est="${c.service}"]`);
+      e.style.width = `${Math.min(100 - op, (est / total) * 100)}%`;
+      e.style.background = tooBig ? "var(--danger)" : "var(--accent)";
+      const li = el.querySelector(`[data-au-lines="${c.service}"]`);
+      if (li) li.disabled = !mine.enabled;
+      el.querySelector(`[data-au-text="${c.service}"]`).innerHTML = c.total_mib == null ? "Card not found -- no VRAM reading."
+        : !mine.enabled ? `Off -- container stopped, card left free (${gb(others)} of ${gb(total)} GB in use now).`
+        : `≈ <b>${gb(est)} GB</b> at peak · ${gb(others)} GB already in use · ${tooBig ? `<b style="color:var(--danger)">${gb(others + est - total)} GB over</b> its ${gb(total)} GB -- expect out-of-memory retries` : `${gb(total - others - est)} GB left of ${gb(total)} GB`}`
+          + (llmMib ? `<br>The LLM is loaded on this card now (${gb(llmMib)} GB) and is not counted: every TTS stage unloads it before rendering.` : "");
+    }
+  };
+  const report = r => {
+    el.querySelector("#setup-result").innerHTML = `<div class="callout info"><div class="body">${r.cards.map(c => c.error ? `<span style="color:var(--danger)">${esc(c.label)}: ${esc(c.error)}</span>`
+      : tts && c.enabled && c.peak_mib != null ? `${esc(c.label)}: ${c.lines} lines per batch, peak <b>${gb(c.peak_mib)} GB</b> (estimated ${gb(c.estimate_mib)} GB), ${c.lines_per_second} lines/s.`
+      : `${esc(c.label)}: ${c.stopped ? "off, container stopped" : c.started ? "on, container started" : c.enabled ? "on" : "off"}${c.note ? ` -- ${esc(c.note)}` : ""}.`).join("<br>")}</div></div>`;
+    onChange?.();
+  };
+  el.addEventListener("input", e => { const li = e.target.closest("[data-au-lines]"); if (li) { st[li.dataset.auLines].lines = parseInt(li.value, 10) || 0; update(); } });
+  el.addEventListener("click", async e => {
+    const on = e.target.closest("[data-au-on]");
+    if (on) { const m = st[on.dataset.auOn]; m.enabled = !m.enabled; on.classList.toggle("on", m.enabled); update(); return; }
+    const fail = msg => { el.querySelector("#setup-result").innerHTML = `<div class="callout warn"><div class="body">${esc(msg)}</div></div>`; };
+    if (e.target.closest("#au-apply")) {
+      if (tts && Object.values(st).some(c => c.enabled && !(c.lines >= lim.min_lines && c.lines <= lim.max_lines))) { fail(`Lines per batch must be between ${lim.min_lines} and ${lim.max_lines}.`); return; }
+      if (!Object.values(st).some(c => c.enabled)) { fail("At least one card has to stay on."); return; }
+      const body = { cards: st };
+      if (kind === "breeze") {
+        const cfg = parseFloat(el.querySelector("#au-cfg").value), [lo, hi] = d.direction_cfg_range;
+        if (!(cfg >= lo && cfg <= hi)) { fail(`The direction cfg must be between ${lo} and ${hi}.`); return; }
+        body.direction_cfg = cfg;
+      }
+      const r = await busy(el, () => api(`/api/audio/setup/${kind}`, { json: body }),
+        tts ? "Applying -- starting/stopping containers and rendering one worst-case batch per card to measure it…" : "Applying -- starting/stopping containers…");
+      if (r) report(r);
+      return;
+    }
+    if (e.target.closest("#au-reset")) {
+      const r = await busy(el, () => api(`/api/audio/setup/${kind}/reset`, { method: "POST" }), "Restoring the default setup…");
+      if (r) report(r);
+    }
+  });
+  update();
+}
+
+// -- model servers ----------------------------------------------------------------
+export async function endpointsSetup() {
+  let services;
+  try { ({ services } = await api("/api/endpoints")); } catch (e) { openModal({ title: "Model servers", lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
+  const el = openModal({
+    title: "Model servers", wide: true,
+    lede: "Where each service runs. Takes effect on the next request -- no restart; a job already running keeps the address it started with.",
+    body: Object.entries(services).map(([key, s]) => {
+      const extras = (s.backends || []).slice(1);
+      return `<div class="card-row" style="grid-template-columns:1fr">
+        <div class="row"><b>${esc(s.label)}</b><span class="spacer"></span><span class="small muted mono">default ${esc(s.default)}</span></div>
+        <div class="small muted">${esc(s.help)}</div>
+        <div class="row" style="flex-wrap:nowrap"><input class="input mono" data-ep="${key}" value="${esc(s.active)}" ${s.locked_by_env ? "disabled" : ""}>
+          <button class="btn sm" data-ep-test="${key}">Test</button></div>
+        <div class="small" data-ep-result="${key}"></div>
+        ${s.locked_by_env ? `<div class="note">Pinned by <code>${esc(s.env_var)}</code> in the environment -- edit that, not this.</div>` : ""}
+        ${extras.length ? `<div class="note">+${extras.length} more configured (${extras.map(b => esc(shortHost(b.base_url))).join(", ")})${key === "llm" ? " -- all in use: calls spread over every enabled LLM backend. Test checks only the first."
+          : key === "tts" ? " -- narration renders on every enabled server that is up; the first alone registers and designs voices."
+          : key === "breeze" ? " -- every enabled Breeze server designs and narrates." : " -- not used: this service uses only its first address."}</div>` : ""}
+      </div>`;
+    }).join("") + `<div class="note warn" id="ep-error"></div>`,
+    footer: `<button class="btn" data-close>Close</button><button class="btn primary" id="ep-save">Save</button>`,
+  });
+  el.addEventListener("click", async e => {
+    const t = e.target.closest("[data-ep-test]");
+    if (t) {
+      const key = t.dataset.epTest, out = el.querySelector(`[data-ep-result="${key}"]`);
+      out.textContent = "Testing…";
+      try {
+        const r = await api(`/api/endpoints/${key}/test`, { json: { base_url: el.querySelector(`[data-ep="${key}"]`).value } });
+        out.innerHTML = `<span style="color:${r.ok ? "var(--ok)" : "var(--warn)"}">${r.ok ? "✓" : r.reachable ? "⚠" : "✕"} ${esc(r.detail)}</span>`;
+      } catch (err) { out.innerHTML = `<span style="color:var(--danger)">✕ ${esc(err.message)}</span>`; }
+      return;
+    }
+    if (e.target.closest("#ep-save")) {
+      try {
+        for (const [key, s] of Object.entries(services)) {
+          if (s.locked_by_env) continue;
+          const value = el.querySelector(`[data-ep="${key}"]`).value.trim();
+          if (value === s.active && (s.backends || []).length) continue;
+          // Replace the first backend; keep the extras rather than dropping them.
+          await api(`/api/endpoints/${key}`, { method: "PATCH", json: { backends: [{ base_url: value, enabled: true, label: "" }, ...(s.backends || []).slice(1)] } });
+        }
+      } catch (err) { el.querySelector("#ep-error").textContent = err.message; return; }
+      closeModal();
+      log("Model server addresses updated.", "ok");
+    }
+  });
+}
+
+// -- LLM prompts (read-only view) --------------------------------------------------
+export async function promptsView() {
+  let data;
+  try { data = await api("/api/prompts"); } catch (e) { openModal({ title: "LLM prompts", lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
+  const el = openModal({
+    title: "LLM prompts", wide: true, lede: esc(data.note),
+    body: `<div class="row" style="align-items:flex-start;flex-wrap:nowrap;gap:12px">
+      <div class="list" style="width:230px;flex:none;border:1px solid var(--border);border-radius:10px;overflow:hidden;max-height:56vh;overflow-y:auto">
+        ${data.prompts.map((p, i) => `<div class="li" data-prompt="${i}" style="grid-template-columns:1fr;padding:8px 12px;font-size:13px">${esc(p.stage)}${p.live ? "" : ' <span class="muted">(unused)</span>'}</div>`).join("")}</div>
+      <div style="flex:1;min-width:0"><div class="small muted" id="prompt-meta" style="margin-bottom:6px"></div>
+        <pre id="prompt-body" class="mono" style="margin:0;max-height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12px"></pre></div></div>`,
+    footer: `<button class="btn" data-close>Close</button>`,
+  });
+  const show = i => {
+    const p = data.prompts[i];
+    el.querySelector("#prompt-meta").innerHTML = `<b>${esc(p.name)}</b> -- ${p.chars.toLocaleString()} characters, read by ${esc(p.used_by)}`
+      + (p.placeholders.length ? `<br>fills in: ${p.placeholders.map(x => `<code>{${esc(x)}}</code>`).join(", ")}` : "")
+      + (p.splits ? "<br>split into a system and a user prompt on <code>---SEPARATOR---</code>" : "")
+      + (p.inert_marker ? "<br>⚠ contains <code>---SEPARATOR---</code> but this loader doesn't split on it -- the marker reaches the model as a literal line" : "");
+    el.querySelector("#prompt-body").textContent = p.text;
+    el.querySelectorAll("[data-prompt]").forEach(r => r.classList.toggle("sel", Number(r.dataset.prompt) === i));
+  };
+  el.addEventListener("click", e => { const r = e.target.closest("[data-prompt]"); if (r) show(Number(r.dataset.prompt)); });
+  if (data.prompts.length) show(0);
+}
+
+// -- project paths -------------------------------------------------------------------
+export async function pathsView(onChange) {
+  const [settings, config] = await Promise.all([api("/api/projects/settings").catch(() => null), api("/api/config").catch(() => null)]);
+  const projects = app.projects || {};
+  const legacyNotes = projects.legacy_notes;
+  if (settings?.project) {
+    const rows = (settings.paths || []).map(p => [p.what, p.path]).concat([["settings", settings.manifest || `${settings.project}/`]]);
+    const expected = projects.current ? `${projects.current}/qwen/voices` : null;
+    const mountOff = expected && projects.mounts && projects.mounts.voices !== expected;
+    const el = openModal({
+      title: "Project paths", wide: true, lede: "This project supplies its own paths. Everything lives inside its folder.",
+      body: `${settings.legacy_layout ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">This project's audio is still on the layout from before the two audio backends. Loading it moves it into <code>qwen/</code> -- a rename; nothing re-renders -- and sets up the Breeze folders. Until then the Breeze voice and narration steps cannot run.</div><button class="btn sm primary" id="pp-move">Move it now</button></div>` : ""}
+        ${legacyNotes ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">This project keeps its notes at the project root, from before the book named its own folder. Moving them down puts every note where the steps look for it.</div><button class="btn sm primary" id="pp-notes">Move the notes</button></div>` : ""}
+        ${mountOff ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">The TTS voices mount points at <code>${esc(projects.mounts.voices)}</code>, not this project. Load the project again to rebind it.</div></div>` : ""}
+        <dl class="kv mono small" style="grid-template-columns:260px 1fr">${rows.map(([k, v]) => `<dt style="font-family:var(--sans)">${esc(k)}</dt><dd style="overflow-wrap:anywhere">${esc(v)}</dd>`).join("")}</dl>
+        <div id="setup-result" style="margin-top:10px"></div>`,
+      footer: `<button class="btn" data-close>Close</button>`,
+    });
+    el.addEventListener("click", async e => {
+      if (e.target.closest("#pp-move")) {
+        const r = await busy(el, () => api("/api/projects/load", { json: { path: settings.project } }), "Moving -- the TTS containers are being rebound…");
+        if (r) { location.reload(); }
+      }
+      if (e.target.closest("#pp-notes")) {
+        const r = await busy(el, () => api("/api/projects/relocate-notes", { method: "POST" }), "Moving the notes…");
+        if (r) { log("Notes moved into the book folder.", "ok"); closeModal(); onChange?.(); }
+      }
+    });
+    return;
+  }
+  // No project loaded: the pre-project paths an un-migrated install still uses.
+  const el = openModal({
+    title: "Paths", lede: "Where this install kept its data before projects existed. Still used to find the book when migrating, and by an install that has not migrated yet.",
+    body: `<div class="field"><label>Output directory</label><input class="input mono" id="pp-output" value="${esc(config?.output_dir || "")}"></div>
+      <div class="field" style="margin-top:10px"><label>Obsidian vault path</label><input class="input mono" id="pp-vault" value="${esc(config?.vault_path || "")}"></div>
+      <div id="setup-result" style="margin-top:10px"></div>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="pp-save">Save paths</button>`,
+  });
+  el.addEventListener("click", async e => {
+    if (!e.target.closest("#pp-save")) return;
+    const r = await busy(el, () => api("/api/config", { method: "PATCH", json: { output_dir: el.querySelector("#pp-output").value.trim(), vault_path: el.querySelector("#pp-vault").value.trim() } }), "Saving…");
+    if (r) { closeModal(); log("Paths saved.", "ok"); onChange?.(); }
+  });
+}
+
+// What a sidebar link opens.
+export function openSetup(id, onChange) {
+  if (id === "llm") return llmSetup(onChange);
+  if (id === "tts") return audioSetup(app.backend === "breeze" ? "breeze" : "tts", onChange);
+  if (id === "seedvc") return audioSetup("seed_vc", onChange);
+  if (id === "servers") return endpointsSetup();
+  if (id === "prompts") return promptsView();
+  if (id === "paths") return pathsView(onChange);
+  return confirmDialog({ title: "Unknown panel", text: id });
+}

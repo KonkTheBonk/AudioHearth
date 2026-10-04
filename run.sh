@@ -42,14 +42,25 @@ export PYTHONPATH="$ROOT/lib:$ROOT/web${PYTHONPATH:+:$PYTHONPATH}"
 # "cross_origin_blocked" while GETs keep working -- which looks like a broken
 # UI, not a misconfigured port. Warn rather than refuse: a non-browser client
 # sends no Origin header and is unaffected.
+host="127.0.0.1"
+port="8000"
 prev_arg=""
 for arg in "$@"; do
     if [[ "$prev_arg" == "--port" && "$arg" != "8000" ]]; then
         echo "run.sh: warning -- serving on port $arg, but the browser origin" >&2
         echo "  guard only accepts port 8000; the UI will 403 on every save." >&2
     fi
+    [[ "$prev_arg" == "--port" ]] && port="$arg"
+    [[ "$prev_arg" == "--host" ]] && host="$arg"
     prev_arg="$arg"
 done
+
+# Both interfaces, before uvicorn's own startup lines. 0.0.0.0 is where the
+# server listens, not an address a browser can open.
+shown="$host"
+[[ "$host" == "0.0.0.0" ]] && shown="localhost"
+echo "Audiobook Studio:  http://$shown:$port/"
+echo "Classic interface: http://$shown:$port/v2"
 
 # A browser holding a chapter wav for an audio player (a paused player stops
 # reading a ~80 MB file) or a job's progress stream keeps a connection open,

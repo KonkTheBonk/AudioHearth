@@ -1397,6 +1397,10 @@ def export_status(name: str = None):
             "chapter_files": [{"label": c["label"], "title": c["title"]} for c in rendered],
             "exported": {"path": str(target), "bytes": target.stat().st_size,
                          "modified": target.stat().st_mtime} if target.is_file() else None,
+            # The one-file-per-chapter export, which sits beside the .m4b and
+            # is just as finished a product -- reporting only the .m4b read a
+            # book exported that way as never exported.
+            "chapters_exported": _chapter_export_state(out_dir / chapter_export_dirname(values, entry, name, number)),
         })
     return {"book_name": name, "volumes": volumes, "default_dir": str(out_dir),
             "bitrate": export.DEFAULT_BITRATE, "speed": _export_speed(), "speed_range": export.SPEED_RANGE}
@@ -1436,6 +1440,14 @@ def _export_stem(values: dict, volume_entry: dict, book_name: str, number: int) 
 
 def export_filename(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
     return f"{_export_stem(values, volume_entry, book_name, number)}.m4b"
+
+
+def _chapter_export_state(folder: Path) -> dict | None:
+    files = [f for f in folder.iterdir() if f.is_file() and export._CHAPTER_FILE.match(f.name)] if folder.is_dir() else []
+    if not files:
+        return None
+    return {"path": str(folder), "files": len(files), "bytes": sum(f.stat().st_size for f in files),
+            "modified": max(f.stat().st_mtime for f in files)}
 
 
 def chapter_export_dirname(values: dict, volume_entry: dict, book_name: str, number: int) -> str:
@@ -3155,7 +3167,15 @@ def _is_thin_character(c: dict) -> bool:
 def _character_stats(characters: list, book_name: str) -> dict:
     text_path = _book_text_path(book_name)
     word_count = len(text_path.read_text(encoding="utf-8").split()) if text_path.is_file() else None
-    thin = sum(1 for c in characters if _is_thin_character(c))
+    # Main cast only. A supporting character (voice_mode "archetype") is thin
+    # by definition -- it was demoted for appearing too little -- so counting
+    # it turned an expected outcome of tiering into a "suspicious cast"
+    # warning (43 of Zenith's 84 walk-ons). Before tiering every character
+    # counts, which is when this catches an extraction flooded with
+    # "Unknown" stand-ins.
+    thin_indices = [i for i, c in enumerate(characters)
+                    if c.get("voice_mode") != "archetype" and _is_thin_character(c)]
+    thin = len(thin_indices)
     words_per_character = round(word_count / len(characters)) if word_count and characters else None
     disagreements = [
         {
@@ -3169,6 +3189,7 @@ def _character_stats(characters: list, book_name: str) -> dict:
     return {
         "total": len(characters),
         "thin": thin,
+        "thin_indices": thin_indices,     # positions in characters.json, for a per-character filter
         "word_count": word_count,
         "words_per_character": words_per_character,
         "low_words_per_character": words_per_character is not None and words_per_character < WORDS_PER_CHARACTER_WARNING_THRESHOLD,
@@ -3928,8 +3949,11 @@ def narration_doubled(label: str):
         lines = narration._read_script(vault, book, label)
     except narration.ChapterNotReadyError as e:
         raise HTTPException(400, str(e))
+    # The active backend's registry: asking qwen3-tts directly 502'd every
+    # Breeze project, whose Qwen servers are stopped (and whose voices are
+    # read from the Breeze tree on disk anyway).
     try:
-        registered = {v["name"] for v in tts.list_voices()}
+        registered = narration._registered_voices()
     except tts.TTSError as e:
         raise HTTPException(502, str(e))
 
@@ -5334,21 +5358,40 @@ async def job_events(job_id: str, since: int = 0):
 # -- static frontend -----------------------------------------------------
 
 
+class _RevalidatedStatic(StaticFiles):
+    """Static files every browser must revalidate before reuse.
+
+    The UI is ES modules, and an import cannot carry a ?v= stamp: without
+    this, a browser's heuristic cache would keep running an old module beside
+    a new one. no-cache still answers from cache on a 304, so a reload costs
+    one round trip per file on localhost.
+    """
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 @app.get("/")
 def index():
-    """Serve index.html with a cache-busting version on its own asset links.
+    """The UI (web/static/v2/, from local/mockups/audiobook-studio-redesign.html).
+    Its files are served from /ui/; the page itself is no-store so a reload
+    always gets the current one."""
+    html = (STATIC_DIR / "v2" / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
-    The links on disk stay clean ("/static/app.js"); the version is stamped
-    in per request from the assets' mtimes, so editing app.js/style.css is
-    enough to invalidate a browser's copy. index.html itself is sent
-    no-store -- caching it would pin the OLD version string and defeat the
-    whole mechanism.
 
-    Added after a real hour-long confusion: a restart shipped new JS, the
-    browser kept serving the cached file, and the UI silently behaved like
-    the previous build (a stale line-count panel, and a button whose new
-    enable/disable logic never ran). A hard refresh fixed it, which is not
-    something a user should have to know to do.
+@app.get("/v2")
+def index_classic():
+    """The classic UI, kept at /v2 since the redesign became the default
+    (2026-10-04). Same endpoints, same access rules.
+
+    Served with a cache-busting version on its own asset links: the links on
+    disk stay clean ("/static/app.js"), and the version is stamped in per
+    request from the assets' mtimes, so editing app.js/style.css is enough to
+    invalidate a browser's copy. The page itself is sent no-store -- caching
+    it would pin the OLD version string. Added after a restart shipped new JS
+    while the browser kept running the cached file.
     """
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     version = 0
@@ -5362,4 +5405,5 @@ def index():
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
+app.mount("/ui", _RevalidatedStatic(directory=STATIC_DIR / "v2"), name="ui")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

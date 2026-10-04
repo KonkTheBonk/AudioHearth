@@ -1,0 +1,1140 @@
+// Step 2 -- Text processing. One step, several stages, each a tab:
+// Cast (extract, enrich, review, merge), Script (scene chunking), Speakers,
+// Tiering, Vocal events (Breeze only) and Rewrites. Same endpoints as the
+// classic Step 2. Tabs not built yet say so and link to the classic UI.
+
+import { I, api, app, avatar, closeModal, confirmDialog, esc, log, on, openModal, thinkingDefault, tip, toast } from "../core.js";
+import { start } from "../jobs.js";
+import { confirmRechunk, showScript } from "../shared.js";
+import { loadSummary } from "../shell.js";
+
+let root = null;
+let tab = "cast";
+const TABS = () => [
+  ["cast", "Cast"], ["script", "Script"], ["speakers", "Speakers"], ["tiering", "Tiering"],
+  ...(app.backend === "breeze" ? [["vocal", "Vocal events"]] : []), ["rewrites", "Rewrites"],
+];
+const BUILT = {};      // tab id -> {draw, refresh}; filled below
+
+export async function render(container) {
+  root = container;
+  try { tab = localStorage.getItem("v2.text.tab") || tab; } catch { /* private window */ }
+  if (!TABS().some(([id]) => id === tab)) tab = "cast";
+  await (BUILT[tab]?.refresh || (() => {}))();
+  draw();
+}
+
+function draw() {
+  if (!root?.isConnected) return;
+  const body = BUILT[tab] ? BUILT[tab].draw() : notBuilt();
+  root.innerHTML = `
+  <div class="page-head"><div><div class="kicker">Step 2</div><h1>Text processing</h1>
+    <p class="lede">Find the cast, write the script, and get it ready for narration.</p></div>
+    <div class="head-actions"><button class="btn danger" id="step-fresh" title="Delete this step's work for the book -- cast, notes, scripts -- and start it again">Start fresh…</button></div></div>
+  ${breezeCallout()}
+  <div class="tabs">${TABS().map(([id, label]) => `<button class="tab ${tab === id ? "on" : ""}" data-ro-ok data-tab="${id}">${label}</button>`).join("")}</div>
+  ${body}`;
+}
+
+const notBuilt = () => `<div class="card placeholder"><span class="tag accent">Not in the new UI yet</span>
+  <p>This part of Step 2 still lives in the classic UI. It works on the same project, so anything done there shows up here.</p>
+  <a class="btn primary" href="/v2" target="_blank" rel="noopener">Open the classic UI</a></div>`;
+
+// -- Extend to Breeze ----------------------------------------------------------
+// Text data made before Breeze lacks its fields: a design per character, a
+// direction per script line. Only in Breeze mode, only while something is
+// missing; extending writes those fields and nothing else.
+let readiness = null;
+function breezeCallout() {
+  if (app.backend !== "breeze" || !readiness) return "";
+  const cast = readiness.cast?.missing_design || 0, lines = readiness.scripts?.lines_missing || 0;
+  if (!cast && !lines) return "";
+  return `<div class="callout accent" style="margin-bottom:16px">${I.info}<div class="body"><b>Extend to Breeze.</b>
+    ${cast ? `${cast} of ${readiness.cast.enriched} enriched characters have no Breeze voice design. ` : ""}
+    ${lines ? `${lines} of ${readiness.scripts.lines_total} script lines, in ${readiness.scripts.chapters_missing} chapters, have no direction. ` : ""}
+    This book was processed before Breeze; extending fills only those fields -- drafted from what Qwen already has, then checked by the LLM -- and changes no text, speaker or Qwen field.</div>
+    ${cast ? `<button class="btn sm" id="extend-cast">Extend cast</button>` : ""}${lines ? `<button class="btn sm" id="extend-scripts">Extend scripts</button>` : ""}</div>`;
+}
+async function loadReadiness() {
+  readiness = app.backend === "breeze" ? await api("/api/breeze/readiness").catch(() => null) : null;
+}
+
+// =============================================================================
+// Cast
+// =============================================================================
+const cast = {
+  characters: [], stats: null, book: null,
+  query: "", filter: "all", selected: null, checked: new Set(), closed: new Set(["supporting"]),
+  drafts: {},            // index -> {field: value}: unsaved inspector edits survive redraws
+  think: null, lastRun: null,
+};
+
+async function castRefresh() {
+  const [chars, book] = await Promise.all([
+    api("/api/characters").catch(() => ({ characters: [], stats: null })),
+    api("/api/book/status").catch(() => null),
+    loadReadiness(),
+  ]);
+  cast.characters = chars.characters || [];
+  cast.stats = chars.stats;
+  cast.book = book;
+  if (cast.selected != null && !cast.characters[cast.selected]) cast.selected = null;
+  cast.checked = new Set([...cast.checked].filter(i => cast.characters[i]));
+  if (!cast.think) cast.think = { cook: thinkingDefault("cook", true), enrich: thinkingDefault("enrich", true) };
+}
+
+const isMain = c => c.voice_mode !== "archetype";
+const enriched = c => c.pitch !== undefined && c.characteristics !== undefined;
+const hasBreeze = c => !!c.breeze?.design;
+const disagree = c => c.age_disagreement || c.sex_disagreement;
+
+function castDraw() {
+  const b = cast.book, chars = cast.characters, st = cast.stats || {};
+  const a = b?.phase_a || [], aDone = a.filter(u => u.status === "done").length;
+  const pb = b?.phase_b?.characters || [], bDone = pb.filter(x => x.status === "done").length;
+  const extracted = a.length && aDone === a.length && b?.phase_b?.b1 === "done";
+  const notEnriched = chars.filter(c => !(app.backend === "breeze" ? hasBreeze(c) : enriched(c))).length;
+  const thinSet = new Set(st.thin_indices || []);
+  return `
+  <div class="stages">
+    ${stageCard("cook", "Extract characters",
+      "Read every chapter for who speaks and who is described, cluster each character's aliases, and write one page per character. Resumes where it stopped.",
+      "Extract characters", extracted ? `<span class="tag ok">done · ${chars.length} characters</span>`
+        : aDone ? `<span class="tag accent">${aDone}/${a.length} chapters read${pb.length ? ` · ${bDone}/${pb.length} pages` : ""}</span>` : "")}
+    ${stageCard("enrich", "Enrich voice profiles",
+      "Turn each description into voice fields for both backends: Qwen's pitch, traits and seed; Breeze's design and accent.",
+      "Enrich voice profiles", chars.length ? (notEnriched ? `<span class="tag accent">${notEnriched} not enriched</span>` : `<span class="tag ok">all enriched</span>`) : "")}
+  </div>
+  ${cast.lastRun ? `<div class="callout ${cast.lastRun.failed ? "warn" : "info"}" style="margin-bottom:16px">${cast.lastRun.failed ? I.warn : I.info}<div class="body">${esc(cast.lastRun.text)}</div>
+    <button class="btn sm ghost" data-ro-ok id="lastrun-dismiss">Dismiss</button></div>` : ""}
+  ${(b?.cast_issues || []).length ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast and its notes disagree in ${b.cast_issues.length} way${b.cast_issues.length === 1 ? "" : "s"}.</b>
+    This is leftover state from an earlier run, not something the model got wrong.<ul style="margin:6px 0 0 18px;padding:0">${b.cast_issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul></div></div>` : ""}
+  ${st.low_words_per_character || st.thin >= 5 ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast looks suspicious.</b>
+    ${st.low_words_per_character ? `Only ~${st.words_per_character} words per character (${(st.word_count || 0).toLocaleString()} words / ${st.total} characters) -- unusually many for this length. ` : ""}
+    ${st.thin >= 5 ? `${st.thin} characters have almost no identifying information (no description, ≤1 alias, seen in ≤1 chapter).` : ""}</div>
+    ${st.thin ? `<button class="btn sm" data-ro-ok data-cfilter="thin">Show them</button>` : ""}</div>` : ""}
+  ${(st.disagreements || []).length ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${st.disagreements.length} character${st.disagreements.length === 1 ? "" : "s"}</b>
+    with an age or sex that disagrees between chapters. Consolidation keeps the value seen most, not the best-evidenced one.</div>
+    <button class="btn sm" id="agesex-open">Review</button></div>` : ""}
+  ${chars.length ? castList(thinSet) : `<div class="card empty">No cast yet -- run <b>Extract characters</b> once chapters are detected (Step 1).</div>`}`;
+}
+
+// Every stage card has the same shape (the approved design): what it does,
+// then one footer row -- its thinking switch, and its button at the right.
+function stageCard(key, title, desc, button, status) {
+  return `<div class="card stage"><div class="row"><h3>${title}</h3>${status}</div><p>${desc}</p>
+    <div class="stage-foot"><label class="think"><button class="switch ${cast.think[key] ? "on" : ""}" data-ro-ok data-think="${key}" aria-label="Thinking"></button>
+      <span>Thinking</span></label>${tip("Lets the model reason before it answers. Off is faster, and was found more reliable for this kind of structured task; on can help a hard book.")}<span class="spacer"></span>
+      <button class="btn ${key === "cook" ? "primary" : ""}" data-stage="${key}">${button}</button></div></div>`;
+}
+
+function castList(thinSet) {
+  const q = cast.query.toLowerCase();
+  const chars = cast.characters;
+  const missing = c => !(app.backend === "breeze" ? hasBreeze(c) : enriched(c));
+  const match = (c, i) => (!q || (c.name || "").toLowerCase().includes(q) || (c.aliases || []).some(a => a.toLowerCase().includes(q)))
+    && (cast.filter === "all" || (cast.filter === "thin" && thinSet.has(i)) || (cast.filter === "agesex" && disagree(c)) || (cast.filter === "missing" && missing(c)));
+  // Narrator first, then the file's own order: positions are identities
+  // (names are not unique), so every control addresses a character by index.
+  const order = chars.map((c, i) => i).sort((x, y) => (chars[y].name === "Narrator") - (chars[x].name === "Narrator") || x - y);
+  const main = order.filter(i => isMain(chars[i])), sup = order.filter(i => !isMain(chars[i]));
+  const chip = (key, label, n) => `<button class="chip ${cast.filter === key ? "on" : ""}" data-ro-ok data-cfilter="${key}">${label} <span class="n">${n}</span></button>`;
+  const row = i => {
+    const c = chars[i];
+    return `<div class="li char-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${esc(c.name)}">
+      <input type="checkbox" class="cb" data-check="${i}" ${cast.checked.has(i) ? "checked" : ""} aria-label="Select ${esc(c.name)}">
+      ${avatar(c.name)}
+      <div style="min-width:0"><div class="name-line">${esc(c.name)} ${disagree(c) ? '<span class="tag warn">⚠ age/sex</span>' : ""} ${thinSet.has(i) ? '<span class="tag">thin</span>' : ""}</div>
+        <div class="aliases">${esc((c.aliases || []).filter(a => a !== c.name).slice(0, 5).join(", ") || "no aliases")}</div></div>
+      <div class="chips hide-sm">${enriched(c) ? '<span class="tag">qwen</span>' : ""}${hasBreeze(c) ? '<span class="tag">breeze</span>' : ""}</div>
+      <div class="small muted mono hide-sm" style="text-align:right">${(c.chapters_present || []).length} ch</div>
+      <div class="small hide-sm" style="text-align:right">${isMain(c) ? '<span class="tag accent">own voice</span>' : `<span class="tag" title="${esc(c.archetype || "")}">archetype</span>`}</div>
+      <span class="muted">${I.right}</span></div>`;
+  };
+  const group = (key, label, list, total) => {
+    const shown = list.filter(i => match(chars[i], i));
+    return `<div class="group-h ${cast.closed.has(key) ? "closed" : ""}" data-group="${key}">${label} <span class="mono muted">${shown.length}${shown.length !== total ? ` / ${total}` : ""}</span><span class="chev">${I.chev}</span></div>
+      ${cast.closed.has(key) && !q && cast.filter === "all" ? "" : (shown.length ? shown.map(row).join("") : `<div class="empty">No matches</div>`)}`;
+  };
+  const sel = cast.selected != null ? cast.selected : null;
+  return `<div class="split ${sel != null ? "with-detail" : ""}">
+    <div class="card" style="overflow:hidden">
+      <div class="card-head" style="gap:12px">
+        <div class="search" style="flex:1;min-width:200px">${I.search}<input class="input" id="char-search" value="${esc(cast.query)}" placeholder="Search by name or alias (e.g. “unknown”)"></div>
+        <div class="chips">${chip("all", "All", chars.length)}${chip("thin", "Thin", thinSet.size)}${chip("agesex", "⚠ age/sex", chars.filter(disagree).length)}
+          ${chip("missing", app.backend === "breeze" ? "No Breeze design" : "Not enriched", chars.filter(missing).length)}</div>
+      </div>
+      ${cast.checked.size ? `<div class="sel-bar"><b>${cast.checked.size} selected</b><span class="spacer"></span>
+        <button class="btn sm primary" id="merge-open" ${cast.checked.size < 2 ? 'disabled title="Select at least two"' : ""}>🔗 Merge into one character</button>
+        <button class="btn sm ghost" data-ro-ok id="check-clear">Clear</button></div>` : ""}
+      <div class="list-head char-li"><span></span><span></span><span>Character</span><span>Fields</span><span style="text-align:right">Seen in</span><span style="text-align:right">Voice</span><span></span></div>
+      ${group("main", "Main cast", main, main.length)}
+      ${group("supporting", "Supporting cast", sup, sup.length)}
+    </div>
+    ${sel != null ? inspector(sel) : ""}
+  </div>`;
+}
+
+function inspector(i) {
+  const c = cast.characters[i];
+  const d = cast.drafts[i] || {};
+  const val = f => esc(d[f] ?? c[f] ?? "");
+  const dirty = Object.keys(d).length > 0;
+  const ro = app.readOnly ? "readonly" : "";
+  const br = c.breeze || {}, inv = br.invented;
+  const qwen = enriched(c) ? `<dl class="kv"><dt>age</dt><dd>${esc(c.age_number ?? "")} (${esc(c.age_bucket ?? "")})</dd>
+      <dt>pitch</dt><dd>${esc(c.pitch ?? "")}${c.pitch_source ? ` <span class="muted small">(${esc(c.pitch_source)})</span>` : ""}</dd>
+      <dt>traits</dt><dd>${esc((c.characteristics || []).join(", "))}</dd><dt>vocal trait</dt><dd>${esc(c.vocal_trait ?? "(none)")}</dd>
+      <dt>seed</dt><dd class="mono">${esc(c.voice_seed ?? "chosen when the voice is designed")}</dd></dl>`
+    : `<div class="small muted">Not resolved yet -- run Enrich.</div>`;
+  const breeze = hasBreeze(c) || c.accent ? `<dl class="kv"><dt>accent</dt><dd>${c.accent ? esc(c.accent) : '<span class="muted">(none in the text)</span>'}</dd>
+      <dt>design</dt><dd>${esc(br.design ?? "")}</dd>
+      ${inv ? `<dt>invented</dt><dd>${esc([inv.accent, inv.texture].filter(Boolean).join("; ") || "(nothing)")}${(inv.among || []).length ? ` <span class="muted small">-- to tell apart from ${esc(inv.among.slice(0, 5).join(", "))}${inv.among.length > 5 ? ` and ${inv.among.length - 5} more` : ""}</span>` : ""}</dd>
+        ${inv.same_origin_as ? `<dt>same origin as</dt><dd>${esc(inv.same_origin_as)}</dd>` : ""}<dt>design used</dt><dd>${esc(inv.design ?? "")}</dd>` : ""}
+      <dt>seed</dt><dd class="mono">${esc(br.seed ?? "chosen when the voice is designed")}</dd></dl>`
+    : `<div class="small muted">No Breeze design yet -- run Enrich${app.backend === "breeze" ? " or Extend to Breeze" : ""}.</div>`;
+  const block = (backend, title, html) => `<div class="insp-sec"><h4>${title}${app.backend === backend ? ' <span class="tag accent">active</span>' : ""}</h4>${html}</div>`;
+  return `<aside class="card inspector" data-insp="${i}">
+    <div class="insp-head">${avatar(c.name, true)}<div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="aliases">${esc((c.aliases || []).join(", ") || "no aliases")}</div></div>
+      <button class="btn sm icon ghost" data-ro-ok id="insp-close" title="Close">✕</button></div>
+    <div class="insp-sec"><div class="row" style="gap:6px">
+      <span class="tag ${isMain(c) ? "accent" : ""}">${isMain(c) ? "Main · own voice" : `Supporting · ${esc(c.archetype || "archetype")}`}</span>
+      <span class="tag">${(c.chapters_present || []).length} chapters</span>${disagree(c) ? '<span class="tag warn">age/sex disagree</span>' : ""}</div></div>
+    <div class="insp-sec"><h4>Identity</h4>
+      <div class="grid-2" style="gap:10px"><div class="field"><label>Age</label><input class="input" data-draft="age" value="${val("age")}" ${ro}></div>
+        <div class="field"><label>Sex</label><input class="input" data-draft="sex" value="${val("sex")}" ${ro}></div></div>
+      ${disagree(c) ? `<div class="note warn">Seen as ${[c.age_disagreement && `age ${(c.age_values || []).map(esc).join(" / ")}`, c.sex_disagreement && `sex ${(c.sex_values || []).map(esc).join(" / ")}`].filter(Boolean).join("; ")} across chapters.</div>` : ""}
+      <div class="field" style="margin-top:10px"><label>Voice description</label><textarea class="input" rows="3" data-draft="voice_description" ${ro}>${val("voice_description")}</textarea></div>
+      <div class="field" style="margin-top:10px"><label>Character arc</label><textarea class="input" rows="3" data-draft="character_arc" ${ro}>${val("character_arc")}</textarea></div>
+      <div class="small muted" style="margin-top:8px">Appears in: <span class="mono">${esc((c.chapters_present || []).join(", ") || "--")}</span></div>
+    </div>
+    ${block("qwen", "Qwen3-TTS + seed-vc", qwen)}
+    ${block("breeze", "Breeze TTS 2", breeze)}
+    <div class="insp-sec row"><button class="btn primary" id="insp-save" ${dirty ? "" : "disabled"}>Save changes</button>
+      ${dirty ? `<button class="btn ghost" data-ro-ok id="insp-discard">Discard</button>` : ""}<span class="spacer"></span>
+      ${isMain(c) ? `<button class="btn ghost" data-ro-ok data-goto="voices">Open voice →</button>` : ""}</div>
+  </aside>`;
+}
+
+// -- cast modals ---------------------------------------------------------------
+// Start fresh resets the whole step, not just extraction: notes, the cast
+// and its enrichment, and (unless kept) the scripts with the rewrites,
+// speaker fixes and vocal events stored beside them.
+function startFreshModal() {
+  const scripts = (cast.book?.phase_4 || []).filter(u => u.status === "done").length;
+  return new Promise(resolve => {
+    const el = openModal({
+      title: "Start Step 2 fresh?",
+      lede: "Deletes this step's work for the book so it can be run again from Extract characters. The book's text and chapters are kept, and no voice or audio is touched.",
+      body: `<ul style="margin:0 0 12px 18px;padding:0;color:var(--text-2)">
+          <li>every character note, the consolidated cast and its enrichment (voice fields, Breeze designs)</li>
+          <li id="fresh-scripts-item">${scripts ? `the scene-chunking scripts (${scripts} units), with their accepted rewrites, speaker fixes and vocal events` : "the scene-chunking scripts (none yet)"}</li></ul>
+        ${scripts ? `<label class="row" style="align-items:flex-start;flex-wrap:nowrap;gap:10px;cursor:pointer">
+          <input type="checkbox" class="cb" id="fresh-keep" style="margin-top:3px">
+          <span>Keep the scripts <span class="small muted" style="display:block">Only when re-clustering the same cast. Scripts outliving their cast name speakers that may no longer exist.</span></span></label>` : ""}`,
+      footer: `<button class="btn" data-close>Cancel</button><button class="btn danger" id="fresh-go">Delete and start fresh</button>`,
+    });
+    closeModal._pending = resolve;
+    el.querySelector("#fresh-keep")?.addEventListener("change", e => {
+      el.querySelector("#fresh-scripts-item").style.textDecoration = e.target.checked ? "line-through" : "";
+    });
+    el.querySelector("#fresh-go").addEventListener("click", () => {
+      const choice = { scripts: !el.querySelector("#fresh-keep")?.checked };
+      closeModal._pending = null;
+      closeModal();
+      resolve(choice);
+    });
+  });
+}
+
+function ageSexModal() {
+  const flagged = cast.stats?.disagreements || [];
+  const picks = new Map();   // "index:field" -> value
+  const chip = (index, field, value) => `<button class="chip-val" data-pick="${index}:${field}" data-value="${esc(value)}">${esc(value)}</button>`;
+  const el = openModal({
+    title: `${flagged.length} character${flagged.length === 1 ? "" : "s"} with an age/sex disagreement`, wide: true,
+    lede: "Each chapter's notes gave a different raw value, and consolidation kept the one seen most -- a nickname like “kid” repeated a few times can outvote one correct observation. Pick a value, or Suggest to re-run consolidation for just that character with the evidence-aware prompt.",
+    body: flagged.map(f => `<div class="card-row" data-flag="${f.index}" style="grid-template-columns:1fr auto">
+        <div><b>${esc(f.name)}</b>
+          ${f.age_disagreement ? `<div class="row" style="gap:6px;margin-top:6px"><span class="small muted" style="width:30px">age</span>${f.age_values.map(v => chip(f.index, "age", v)).join("")}</div>` : ""}
+          ${f.sex_disagreement ? `<div class="row" style="gap:6px;margin-top:6px"><span class="small muted" style="width:30px">sex</span>${f.sex_values.map(v => chip(f.index, "sex", v)).join("")}</div>` : ""}
+          <div class="sugg hidden" style="margin-top:8px"></div></div>
+        <div class="row" style="gap:6px"><button class="btn sm" data-suggest="${f.index}">✨ Suggest</button>
+          <button class="btn sm ghost" data-ro-ok data-jump="${f.index}">Open</button></div></div>`).join(""),
+    footer: `<span class="spacer"></span><button class="btn" data-close>Close</button><button class="btn primary hidden" id="agesex-submit"></button>`,
+  });
+  const submit = el.querySelector("#agesex-submit");
+  const refresh = () => { submit.classList.toggle("hidden", !picks.size); submit.textContent = `Save ${picks.size} change${picks.size === 1 ? "" : "s"}`; };
+  el.addEventListener("click", async e => {
+    const c = e.target.closest("[data-pick]");
+    if (c) {
+      const key = c.dataset.pick, same = picks.get(key) === c.dataset.value;
+      el.querySelectorAll(`[data-pick="${key}"]`).forEach(x => x.classList.remove("on"));
+      if (same) picks.delete(key); else { picks.set(key, c.dataset.value); c.classList.add("on"); }
+      refresh();
+      return;
+    }
+    const j = e.target.closest("[data-jump]");
+    if (j) { closeModal(); cast.selected = Number(j.dataset.jump); cast.closed.delete(isMain(cast.characters[cast.selected]) ? "main" : "supporting"); draw(); return; }
+    const s = e.target.closest("[data-suggest]");
+    if (s) {
+      const index = Number(s.dataset.suggest);
+      s.disabled = true; s.textContent = "Thinking…";
+      try {
+        const payload = await start(`/api/characters/${index}/suggest`, undefined, "reconsolidate", `Suggesting age/sex for ${cast.characters[index]?.name}`);
+        if (payload.status !== "done") throw new Error(payload.error || "no suggestion");
+        const box = el.querySelector(`[data-flag="${index}"] .sugg`);
+        box.classList.remove("hidden");
+        box.innerHTML = `Suggested: <span class="small muted">age</span> ${chip(index, "age", payload.result.age)} <span class="small muted">sex</span> ${chip(index, "sex", payload.result.sex)}`;
+      } catch (err) { toast(`Suggest failed: ${err.message}`); }
+      s.disabled = false; s.textContent = "✨ Suggest";
+      return;
+    }
+    if (e.target.closest("#agesex-submit")) {
+      submit.disabled = true;
+      // One PATCH per character: the chosen value AND clearing that field's
+      // disagreement flag, which is what drops it from the warning list.
+      const byIndex = new Map();
+      for (const [key, value] of picks) {
+        const [index, field] = key.split(":");
+        byIndex.set(index, { ...(byIndex.get(index) || {}), [field]: value, [`${field}_disagreement`]: false });
+      }
+      const failed = [];
+      for (const [index, patch] of byIndex) {
+        try { await api(`/api/characters/${index}`, { method: "PATCH", json: patch }); } catch (err) { failed.push(`${index}: ${err.message}`); }
+      }
+      closeModal();
+      if (failed.length) toast(`Some changes failed: ${failed.join("; ")}`);
+      log(`Age/sex review: ${picks.size - failed.length} change(s) across ${byIndex.size} character(s).`, "ok");
+      await castRefresh(); draw();
+    }
+  });
+}
+
+// Merge: adopt everyone into one existing character (it survives verbatim,
+// voice included; the rest become its aliases) or build a new one field by
+// field. Ported from the classic openMergeModal; see its comments for why
+// adopting is the only safe way to merge a character that owns a voice.
+const MERGE_FIELDS = [
+  ["name", "Name"], ["age", "Age"], ["sex", "Sex"], ["voice_description", "Voice description", "text"],
+  ["character_arc", "Character arc", "text"], ["is_human", "Is human"], ["age_bucket", "Age bucket"], ["age_number", "Age number"],
+  ["pitch", "Pitch"], ["pitch_source", "Pitch source"], ["characteristics", "Characteristics"], ["vocal_trait", "Vocal trait"],
+];
+function fmt(v, keepUnknown) {
+  if (v === null || v === undefined) return null;
+  if (Array.isArray(v)) return v.length ? v.join(", ") : null;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  const s = String(v).trim();
+  return !s || (!keepUnknown && s.toLowerCase() === "unknown") ? null : s;
+}
+function mergeModal() {
+  const indices = [...cast.checked].sort((a, b) => a - b);
+  const members = indices.map(i => cast.characters[i]);
+  const aliases = [...new Set(members.flatMap(m => m.aliases || []))];
+  const chapters = [...new Set(members.flatMap(m => m.chapters_present || []))].sort();
+  const used = MERGE_FIELDS.filter(([key]) => members.some(m => fmt(m[key], key === "name") !== null));
+  let parent = null;
+  const picked = {};
+  const el = openModal({
+    title: `Merge ${members.length} characters`, wide: true,
+    lede: "Either <b>adopt into one character</b> -- it survives exactly as it is, including its voice, and the others become its aliases -- or pick which value to keep per field; unpicked fields are dropped, never guessed. Aliases and chapters are combined either way.",
+    body: `<div class="card-row" style="grid-template-columns:1fr"><div class="small"><b>Combined:</b> aliases ${esc(aliases.join(", ") || "(none)")} · chapters ${esc(chapters.join(", ") || "(none)")}</div></div>
+      <div class="card-row" style="grid-template-columns:120px 1fr"><b>Adopt into</b><div class="row" style="gap:6px">${members.map((m, k) =>
+        `<button class="chip-val" data-parent="${k}">${esc(m.name || "(unnamed)")}</button>`).join("")}</div></div>
+      <div id="merge-fields">
+        <div class="card-row" style="grid-template-columns:120px 1fr"><b>Or a new name</b><input class="input" id="merge-name" placeholder="Leave blank to pick a name below"></div>
+        ${used.map(([key, label, type]) => {
+          const seen = new Set();
+          return `<div class="card-row" style="grid-template-columns:120px 1fr"><b>${label}${type ? ' <span class="small muted">(several)</span>' : ""}</b><div class="row" style="gap:6px">${members.map((m, k) => {
+            const v = fmt(m[key], key === "name");
+            if (v === null || seen.has(v)) return "";
+            seen.add(v);
+            return `<button class="chip-val" data-field="${key}" data-member="${k}">${esc(v.length > 120 ? `${v.slice(0, 120)}…` : v)}</button>`;
+          }).join("")}</div></div>`;
+        }).join("")}
+      </div>
+      <div class="note" id="merge-note"></div>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="merge-go" disabled>Merge</button>`,
+  });
+  const go = el.querySelector("#merge-go"), note = el.querySelector("#merge-note"), nameIn = el.querySelector("#merge-name");
+  const childAliases = () => {
+    const p = members[parent];
+    const out = aliases.slice();
+    for (const m of members) if (m !== p && m.name && m.name !== p.name && !out.includes(m.name)) out.push(m.name);
+    return out.filter(a => a !== p.name);
+  };
+  const update = () => {
+    el.querySelector("#merge-fields").classList.toggle("hidden", parent !== null);
+    if (parent !== null) {
+      go.disabled = false; go.textContent = `Adopt into ${members[parent].name}`;
+      note.textContent = `${members[parent].name} is kept as it is. Becoming aliases: ${members.filter((m, k) => k !== parent).map(m => m.name).join(", ")}.`;
+    } else {
+      const named = nameIn.value.trim() || picked.name !== undefined;
+      go.disabled = !named; go.textContent = nameIn.value.trim() ? `Merge as “${nameIn.value.trim()}”` : "Merge";
+      note.textContent = named ? "" : "Pick a name (or type a new one) to merge field by field.";
+    }
+  };
+  el.addEventListener("click", async e => {
+    const p = e.target.closest("[data-parent]");
+    if (p) {
+      const k = Number(p.dataset.parent);
+      el.querySelectorAll("[data-parent]").forEach(x => x.classList.remove("on"));
+      parent = parent === k ? null : k;
+      if (parent !== null) p.classList.add("on");
+      update(); return;
+    }
+    const f = e.target.closest("[data-field]");
+    if (f) {
+      const key = f.dataset.field, k = Number(f.dataset.member);
+      const text = MERGE_FIELDS.find(x => x[0] === key)[2] === "text";
+      if (text) {
+        picked[key] = picked[key] || new Set();
+        picked[key].has(k) ? picked[key].delete(k) : picked[key].add(k);
+        f.classList.toggle("on", picked[key].has(k));
+      } else {
+        const same = picked[key] === k;
+        el.querySelectorAll(`[data-field="${key}"]`).forEach(x => x.classList.remove("on"));
+        if (same) delete picked[key]; else { picked[key] = k; f.classList.add("on"); }
+      }
+      update(); return;
+    }
+    if (e.target.closest("#merge-go")) {
+      let merged;
+      if (parent !== null) merged = { ...members[parent], aliases: childAliases(), chapters_present: chapters };
+      else {
+        merged = { aliases, chapters_present: chapters };
+        for (const [key, , type] of used) {
+          if (type === "text") {
+            const chosen = [...(picked[key] || [])].sort((a, b) => a - b).map(k => members[k][key]);
+            if (chosen.length) merged[key] = chosen.join(" ");
+          } else if (picked[key] !== undefined) merged[key] = members[picked[key]][key];
+        }
+        if (nameIn.value.trim()) merged.name = nameIn.value.trim();
+      }
+      go.disabled = true;
+      try {
+        await api("/api/characters/merge", { json: { indices, merged } });
+        closeModal();
+        log(`Merged ${members.map(m => m.name).join(", ")} into ${merged.name}.`, "ok");
+        cast.checked.clear(); cast.selected = null; cast.drafts = {};
+        await castRefresh(); draw(); loadSummary();
+      } catch (err) { note.textContent = err.message; go.disabled = false; }
+    }
+  });
+  nameIn.addEventListener("input", update);
+  update();
+}
+
+// -- cast events -----------------------------------------------------------------
+async function castClick(e) {
+  const hit = sel => e.target.closest(sel);
+  let b;
+  if ((b = hit("[data-think]"))) { cast.think[b.dataset.think] = !cast.think[b.dataset.think]; draw(); return true; }
+  if ((b = hit("[data-stage]"))) {
+    const key = b.dataset.stage, effort = cast.think[key] ? "low" : "none";
+    b.disabled = true;
+    const payload = key === "cook"
+      ? await start("/api/characters/extract", { force: false, reasoning_effort: effort }, "extract").catch(err => ({ status: "failed", error: err.message }))
+      : await start(`/api/characters/enrich?reasoning_effort=${effort}`, undefined, "enrich").catch(err => ({ status: "failed", error: err.message }));
+    cast.lastRun = payload.status === "failed" ? { failed: true, text: `${key === "cook" ? "Extraction" : "Enrichment"} failed: ${payload.error}` }
+      : payload.summaries?.length ? { text: payload.summaries.map(s => s.message).join(" ") } : null;
+    await castRefresh(); draw(); loadSummary();
+    return true;
+  }
+  if (hit("#lastrun-dismiss")) { cast.lastRun = null; draw(); return true; }
+  if ((b = hit("[data-cfilter]"))) { cast.filter = cast.filter === b.dataset.cfilter && b.dataset.cfilter !== "all" ? "all" : b.dataset.cfilter; draw(); return true; }
+  if ((b = hit("[data-group]"))) { const g = b.dataset.group; cast.closed.has(g) ? cast.closed.delete(g) : cast.closed.add(g); draw(); return true; }
+  if ((b = hit("[data-check]"))) { const i = Number(b.dataset.check); b.checked ? cast.checked.add(i) : cast.checked.delete(i); draw(); return true; }
+  if (hit("#check-clear")) { cast.checked.clear(); draw(); return true; }
+  if (hit("#merge-open")) { mergeModal(); return true; }
+  if (hit("#agesex-open")) { ageSexModal(); return true; }
+  if (hit("#insp-close")) { cast.selected = null; draw(); return true; }
+  if (hit("#insp-discard")) { delete cast.drafts[cast.selected]; draw(); return true; }
+  if ((b = hit("#insp-save"))) {
+    const i = cast.selected;
+    b.disabled = true;
+    try {
+      await api(`/api/characters/${i}`, { method: "PATCH", json: cast.drafts[i] || {} });
+      delete cast.drafts[i];
+      toast(`Saved ${cast.characters[i].name}`);
+      await castRefresh(); draw();
+    } catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  if ((b = hit("[data-char]")) && !hit("input, button")) {
+    const i = Number(b.dataset.char);
+    cast.selected = cast.selected === i ? null : i;
+    draw();
+    return true;
+  }
+  return false;
+}
+
+BUILT.cast = { draw: castDraw, refresh: castRefresh, click: castClick };
+
+// =============================================================================
+// Script -- scene chunking
+// =============================================================================
+const script = { units: [], think: null, picked: null, live: null };
+
+async function scriptRefresh() {
+  const book = await api("/api/book/status").catch(() => null);
+  script.units = book?.phase_4 || [];
+  script.live = null;
+  if (script.think === null) script.think = thinkingDefault("chunk", false);
+}
+
+function scriptDraw() {
+  const units = script.units, done = units.filter(u => u.status === "done");
+  const shownDone = script.live ? script.live.done : done.length, total = script.live ? script.live.total : units.length;
+  const pct = total ? Math.round((shownDone / total) * 100) : 0;
+  const lines = done.reduce((n, u) => n + (u.line_count || 0), 0);
+  const picked = units.find(u => u.unit === script.picked);
+  const books = new Map();
+  for (const u of units) {
+    const m = /^Book (\d+) /.exec(u.unit), key = m ? `Book ${m[1]}` : "";
+    if (!books.has(key)) books.set(key, []);
+    books.get(key).push(u);
+  }
+  return `
+  <div class="card hero" style="margin-bottom:16px">
+    <div class="ring" style="--p:${pct}"><div><b>${pct}%</b><small>${shownDone}/${total} units</small></div></div>
+    <div class="txt"><h2>Scene chunking</h2>
+      <div class="small muted" style="margin-top:4px">Turn each unit's prose into a script of speaker-tagged lines. Units already chunked are skipped; editing a script never re-chunks it.</div>
+      <div class="small" style="margin-top:6px">${units.length ? `${done.length} of ${units.length} units on disk · ${lines.toLocaleString()} lines` : "Needs chapters and a cast first."}</div>
+      <div style="margin-top:12px"><label class="think"><button class="switch ${script.think ? "on" : ""}" data-ro-ok id="chunk-think" aria-label="Thinking"></button>
+        <span>Thinking <span class="n">· off by default: faster, and more reliable for this task</span></span></label></div></div>
+    <div class="row"><button class="btn primary lg" id="chunk-run" ${units.length && done.length < units.length ? "" : "disabled"}>Run scene chunking</button></div>
+  </div>
+  <div class="card card-pad">
+    <div class="row" style="margin-bottom:14px"><h3>Units on disk</h3><span class="small muted">click one to read or redo it</span><span class="spacer"></span>
+      <div class="legend"><span><i style="background:var(--ok)"></i>chunked</span><span><i style="background:var(--surface-3)"></i>not yet</span></div></div>
+    ${[...books].map(([book, list]) => `<div style="margin-bottom:14px">${book ? `<div class="small muted" style="margin-bottom:6px">${esc(book)}</div>` : ""}
+      <div class="heat" style="grid-template-columns:repeat(auto-fill,minmax(34px,1fr))">${list.map(u =>
+        `<button class="cell ${u.status === "done" ? "done" : ""}" data-ro-ok data-unit="${esc(u.unit)}" title="${esc(u.unit)} · ${u.status === "done" ? `${u.line_count ?? "?"} lines` : "not chunked"}"
+          style="border:0;${u.unit === script.picked ? "outline:2px solid var(--accent);outline-offset:1px;" : ""}font-size:9.5px;color:${u.status === "done" ? "#0d2618" : "var(--muted)"};font-family:var(--mono);overflow:hidden">${esc(u.unit.replace(/^Book \d+ /, ""))}</button>`).join("")}</div></div>`).join("")
+      || `<div class="empty">No units yet.</div>`}
+    ${picked ? `<div class="qc-sec" style="margin-top:6px"><div class="row"><b>Unit ${esc(picked.unit)}</b>
+        <span class="tag ${picked.status === "done" ? "ok" : ""}">${picked.status === "done" ? `${picked.line_count ?? "?"} lines` : "not chunked yet"}</span><span class="spacer"></span>
+        ${picked.status === "done" ? `<button class="btn sm" data-ro-ok data-script="${esc(picked.unit)}">Open script</button>
+          <button class="btn sm danger" data-rechunk-unit="${esc(picked.unit)}" data-lines="${picked.line_count ?? "?"}">Re-chunk this unit…</button>` : ""}</div></div>` : ""}
+  </div>
+  <div class="row" style="margin-top:16px"><span class="spacer"></span>
+    <button class="btn sm danger" id="chunk-reset" ${done.length ? "" : "disabled"}>Reset scene chunking…</button></div>`;
+}
+
+async function scriptClick(e) {
+  const hit = sel => e.target.closest(sel);
+  let b;
+  if (hit("#chunk-think")) { script.think = !script.think; draw(); return; }
+  if ((b = hit("[data-unit]"))) { script.picked = script.picked === b.dataset.unit ? null : b.dataset.unit; draw(); return; }
+  if ((b = hit("[data-script]"))) { showScript(b.dataset.script); return; }
+  if ((b = hit("#chunk-run"))) {
+    b.disabled = true;
+    const payload = await start(`/api/chunking/run?reasoning_effort=${script.think ? "low" : "none"}`, undefined, "chunk").catch(err => { toast(err.message); return null; });
+    if (payload?.summaries?.length) log(payload.summaries.map(x => x.message).join(" "), "ok");
+    await scriptRefresh(); draw(); loadSummary();
+    return;
+  }
+  if ((b = hit("[data-rechunk-unit]"))) {
+    const label = b.dataset.rechunkUnit;
+    if (!(await confirmRechunk(label, `Its current script (${b.dataset.lines} lines) is deleted and regenerated on the next scene-chunking run.`))) return;
+    try {
+      const r = await api("/api/chunking/reset-chapter", { json: { label } });
+      log(`Unit ${label}: chunking reset (${r.removed.join(", ")}). Run scene chunking to redo it.`, "warn");
+      await scriptRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  if (hit("#chunk-reset")) {
+    if (!(await confirmDialog({ title: "Reset scene chunking?", danger: true, confirm: "Delete every script",
+      text: "Permanently deletes every generated script for this book, with the speaker fixes and accepted rewrites tied to them. Characters and chapters are kept; audio is kept, but chapters re-render where lines change." }))) return;
+    try {
+      await api("/api/chunking/reset", { method: "POST" });
+      log("Every scene-chunking script deleted for this book.", "warn");
+      await scriptRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); }
+  }
+}
+
+BUILT.script = { draw: scriptDraw, refresh: scriptRefresh, click: scriptClick };
+
+// =============================================================================
+// Speakers -- unattributed lines and unmatched labels
+// =============================================================================
+const speakers = { summary: null, identity: null, proposal: null, think: null, chunk: null };
+
+async function speakersRefresh() {
+  const [summary, identity, book] = await Promise.all([
+    api("/api/speakers/unresolved").catch(e => ({ error: e.message })),
+    api("/api/characters/unresolved-speakers").catch(e => ({ error: e.message })),
+    api("/api/book/status").catch(() => null),
+  ]);
+  speakers.summary = summary;
+  speakers.identity = identity;
+  const units = book?.phase_4 || [];
+  speakers.chunk = { done: units.filter(u => u.status === "done").length, total: units.length };
+  if (speakers.think === null) speakers.think = thinkingDefault("resolve", true);
+}
+
+function speakersDraw() {
+  const d = speakers.summary || {}, id = speakers.identity || {}, ch = speakers.chunk || { done: 0, total: 0 };
+  // Neither panel can say anything true before there are scripts to read:
+  // "every speaker resolves" over zero scripts is a clear-looking wrong answer.
+  if (!ch.done) return `<div class="card empty">Needs scene chunking first -- 0 of ${ch.total} units have a script to read.</div>`;
+  const partial = ch.done < ch.total ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">Scene chunking is not finished (${ch.done} of ${ch.total} units). These counts cover the chunked units only.</div></div>` : "";
+  const summaryText = d.error ? esc(d.error) : !d.label_count
+    ? `Every speaker in ${d.chunked_units} chunked units resolves to a cast member. Nothing to ask about.`
+    : `<b>${d.label_count} labels</b> covering ${d.line_count} of ${d.total_lines} lines (${d.total_lines ? ((d.line_count / d.total_lines) * 100).toFixed(1) : "?"}%), in ${d.passage_count} passages -- one call each. Commonest: ${d.labels.slice(0, 5).map(l => `${esc(l.speaker)} (${l.count})`).join(", ")}.`;
+  const rows = id.error ? [] : [
+    ...(id.unresolved || []).map(r => ({ kind: "unresolved", label: r.speaker, sub: `${r.line_count} lines, unmatched`, samples: r.samples, suggestions: r.suggestions || [] })),
+    ...(id.auto_assigned || []).map(a => ({ kind: "auto", label: a.name, sub: `auto-assigned → ${a.archetype || "?"}`, samples: a.samples, suggestions: [] })),
+  ];
+  return `${partial}
+  <div class="card hero" style="margin-bottom:16px">
+    <div class="ring" style="--p:${d.total_lines ? Math.round(100 - (d.line_count / d.total_lines) * 100) : 100}"><div><b>${d.line_count ?? 0}</b><small>unattributed</small></div></div>
+    <div class="txt"><h2>Second pass ${tip("One call per unattributed line, with the full cast and the passage around it. A dry run proposes; nothing is written until you apply. A wrong speaker is silent -- it renders cleanly in the wrong voice -- so declining is always preferred to guessing.")}</h2>
+      <div class="small muted" style="margin-top:4px">${summaryText}</div>
+      <div style="margin-top:12px"><label class="think"><button class="switch ${speakers.think ? "on" : ""}" data-ro-ok id="resolve-think" aria-label="Thinking"></button>
+        <span>Thinking <span class="n">· worth it here: these are the lines the first pass could not place</span></span></label></div></div>
+    <div class="row"><button class="btn primary" id="resolve-run" ${d.label_count ? "" : "disabled"}>Propose identities</button></div>
+  </div>
+  ${proposalCard()}
+  <div class="card">
+    <div class="card-head"><h2>Unmatched speaker labels</h2>
+      ${tip("Labels the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice. Attach a label to a real character or pick a better archetype; auto-assign in the Recording booth handles whatever is left.")}
+      <span class="sub">${rows.length ? `${(id.unresolved || []).length} unmatched · ${(id.auto_assigned || []).length} auto-assigned` : ""}</span></div>
+    ${rows.length ? rows.map((r, n) => `<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default" data-row="${n}">
+        <div class="row" style="gap:8px"><b>${esc(r.label)}</b><span class="tag ${r.kind === "unresolved" ? "warn" : ""}">${esc(r.sub)}</span></div>
+        ${(r.samples || []).slice(0, 3).map(t => `<div class="small muted">“${esc(t)}”</div>`).join("")}
+        <div class="row" style="gap:8px;margin-top:4px">
+          <select class="input" data-assign-char="${n}" style="width:240px"><option value="">Attach to character…</option>
+            ${r.suggestions.map(x => `<option value="${esc(x)}">${esc(x)} (suggested)</option>`).join("")}${(id.characters || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select>
+          <select class="input" data-assign-arch="${n}" style="width:240px"><option value="">…or an archetype</option>${(id.archetypes || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select>
+          <button class="btn sm" data-assign="${n}">Apply</button>
+          <button class="btn sm ghost" data-assign-narrator="${n}" title="Treat these lines as narration rather than a character">→ Narrator</button>
+        </div></div>`).join("")
+      : `<div class="empty">${id.error ? esc(id.error) : "Nothing to review -- every speaker resolves to a character."}</div>`}
+  </div>`;
+}
+
+function proposalCard() {
+  const r = speakers.proposal;
+  if (!r) return "";
+  const rows = r.resolved_keys || [], choices = r.choices || [], open = r.unresolved || [];
+  if (!rows.length && !choices.length) {
+    return `<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">Nothing could be identified with confidence. ${open.length} labels stay on the generic-voice path -- the intended outcome when a passage doesn't say who is speaking.</div></div>`;
+  }
+  return `<div class="card" style="margin-bottom:16px">
+    <div class="card-head"><h2>Proposal</h2><span class="sub">dry run · ${rows.length} identified${choices.length ? `, ${choices.length} narrowed to a shortlist` : ""}, ${open.length} left as they are -- nothing is written yet</span><span class="spacer"></span>
+      <button class="btn sm ghost" data-ro-ok id="resolve-none">Untick all</button><button class="btn sm primary" id="resolve-apply">Apply selected</button></div>
+    <table class="t"><thead><tr><th style="width:40px"></th><th style="width:120px">Unit</th><th style="width:70px">Line</th><th>Label</th><th>Proposed</th></tr></thead>
+      <tbody>${rows.map(([unit, line, name, label]) => `<tr><td><input type="checkbox" class="cb" data-pick-unit="${esc(unit)}" data-pick-line="${line}" data-pick-name="${esc(name)}" checked></td>
+        <td class="mono small muted">${esc(unit)}</td><td class="mono small muted">#${line}</td><td class="muted">${esc(label)}</td><td><b>${esc(name)}</b></td></tr>`).join("")}</tbody></table>
+    ${choices.length ? `<div class="card-pad" style="border-top:1px solid var(--border)"><b>Undecided</b> <span class="small muted">-- pick one, or leave all unpicked to keep the generic voice</span>
+      ${choices.map((c, n) => `<div class="qc-row" style="margin-top:6px"><b>${esc(c.label)}</b><span class="small muted">line #${c.index} of ${esc(c.unit)}</span>
+        ${c.options.map(o => `<button class="chip-val" data-choice="${n}" data-pick-unit="${esc(c.unit)}" data-pick-line="${c.index}" data-pick-name="${esc(o.name)}">${esc(o.name)}${o.confidence != null ? ` ${o.confidence}%` : ""}</button>`).join("")}
+        ${c.why ? `<span class="small muted" style="flex-basis:100%">${esc(c.why)}</span>` : ""}</div>`).join("")}</div>` : ""}
+  </div>`;
+}
+
+async function speakersClick(e) {
+  const hit = sel => e.target.closest(sel);
+  let b;
+  if (hit("#resolve-think")) { speakers.think = !speakers.think; draw(); return; }
+  if ((b = hit("#resolve-run"))) {
+    b.disabled = true;
+    const payload = await start(`/api/speakers/resolve?reasoning_effort=${speakers.think ? "low" : "none"}&dry_run=true`, undefined, "resolve_speakers", "Proposing speaker identities").catch(err => { toast(err.message); return null; });
+    if (payload?.status === "done") speakers.proposal = payload.result || {};
+    draw();
+    return;
+  }
+  if (hit("#resolve-none")) { root.querySelectorAll("[data-pick-unit][type=checkbox]").forEach(x => { x.checked = false; }); return; }
+  if ((b = hit("[data-choice]"))) {
+    const on = b.classList.contains("on");
+    root.querySelectorAll(`[data-choice="${b.dataset.choice}"]`).forEach(x => x.classList.remove("on"));
+    if (!on) b.classList.add("on");
+    return;
+  }
+  if ((b = hit("#resolve-apply"))) {
+    const pick = x => [x.dataset.pickUnit, Number(x.dataset.pickLine), x.dataset.pickName];
+    const resolutions = [...root.querySelectorAll("input[data-pick-unit]:checked")].map(pick)
+      .concat([...root.querySelectorAll("[data-choice].on")].map(pick));
+    if (!resolutions.length) { toast("Nothing selected."); return; }
+    b.disabled = true;
+    try {
+      const r = await api("/api/speakers/apply", { json: { resolutions } });
+      log(`Applied ${r.applied} resolutions: ${r.changed.lines} lines reassigned across ${r.changed.units.length} units. Rendered chapters re-render exactly those lines.`, "ok");
+      speakers.proposal = null;
+      await speakersRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); b.disabled = false; }
+    return;
+  }
+  const n = (b = hit("[data-assign]")) ? b.dataset.assign : (b = hit("[data-assign-narrator]")) ? b.dataset.assignNarrator : null;
+  if (n !== null && b) {
+    const id = speakers.identity;
+    const rows = [...(id.unresolved || []).map(r => ({ kind: "unresolved", label: r.speaker })), ...(id.auto_assigned || []).map(a => ({ kind: "auto", label: a.name }))];
+    const row = rows[Number(n)];
+    const character = root.querySelector(`[data-assign-char="${n}"]`)?.value, archetype = root.querySelector(`[data-assign-arch="${n}"]`)?.value;
+    const narrator = b.hasAttribute("data-assign-narrator");
+    const mode = narrator ? "narrator" : character ? "alias" : archetype ? "archetype" : null;
+    if (!mode) { toast("Pick a character or an archetype first."); return; }
+    // The raw script label is what gets attached: an auto-assigned stub is
+    // named "Man In Coveralls" while the script says "MAN IN COVERALLS".
+    const speaker = row.kind === "unresolved" ? row.label : row.label.toUpperCase();
+    b.disabled = true;
+    try {
+      await api("/api/characters/assign-speaker", { json: { speaker, target: mode === "alias" ? character : mode === "archetype" ? archetype : "", mode } });
+      log(`${row.label} → ${mode === "narrator" ? "Narrator" : mode === "alias" ? character : archetype}.`, "ok");
+      await speakersRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); b.disabled = false; }
+  }
+}
+
+BUILT.speakers = { draw: speakersDraw, refresh: speakersRefresh, click: speakersClick };
+
+// =============================================================================
+// Tiering -- who gets their own voice
+// =============================================================================
+const tier = { minChars: null, minChapters: null, tally: null, characters: [], note: "" };
+
+async function tierRefresh() {
+  const t = app.settings?.cast_tiering || {};
+  if (tier.minChars === null) { tier.minChars = t.min_chars ?? 3000; tier.minChapters = t.min_chapters ?? 2; }
+  tier.characters = (await api("/api/characters").catch(() => ({ characters: [] }))).characters || [];
+}
+
+function tierDraw() {
+  const t = tier.tally;
+  let preview = `<div class="small muted">Compute the cast to see who would change tier at these numbers.</div>`;
+  if (t) {
+    // The same rule classify-cast applies, recomputed here so its effect is
+    // visible BEFORE anyone is demoted: failing EITHER number demotes.
+    const walkOn = n => (t.chars[n] || 0) < tier.minChars || (t.chapters[n] || 0) < tier.minChapters;
+    const names = Object.keys(t.counts).filter(n => n !== "Narrator");
+    const demoted = names.filter(walkOn);
+    const individual = new Set(tier.characters.filter(c => c.voice_mode === "individual").map(c => c.name));
+    const losing = demoted.filter(n => individual.has(n)).sort((a, b) => (t.chars[b] || 0) - (t.chars[a] || 0));
+    const gaining = names.filter(n => !walkOn(n) && !individual.has(n)).sort((a, b) => (t.chars[b] || 0) - (t.chars[a] || 0));
+    const row = n => `<div class="qc-row"><b>${esc(n)}</b><span class="mono small">${(t.chars[n] || 0).toLocaleString()} chars · ${t.chapters[n] || 0} ch · ${t.counts[n]} lines</span></div>`;
+    preview = `<div class="stats" style="grid-template-columns:repeat(3,1fr)">
+        <div class="stat"><div class="v">${names.length - demoted.length}</div><div class="k">main cast</div></div>
+        <div class="stat"><div class="v">${demoted.length}</div><div class="k">supporting</div></div>
+        <div class="stat"><div class="v" ${losing.length ? 'style="color:var(--warn)"' : ""}>${losing.length}</div><div class="k">would lose a voice</div></div></div>
+      ${t.note ? `<div class="note ${t.chunking.complete ? "" : "warn"}">${esc(t.note)}</div>` : ""}
+      ${losing.length ? `<div class="qc-sec" style="margin-top:12px"><b style="color:var(--warn)">Would lose an already-generated voice</b> <span class="small muted">-- they will sound different from any chapter already rendered</span>${losing.map(row).join("")}</div>` : ""}
+      ${gaining.length ? `<div class="qc-sec" style="margin-top:12px"><b>Would be promoted</b> <span class="small muted">-- and need a voice generated</span>${gaining.map(row).join("")}</div>` : ""}
+      ${!losing.length && !gaining.length ? `<div class="note">No character changes tier at these numbers.</div>` : ""}`;
+  }
+  const field = (id, label, value, step, hint) => `<div class="field" style="margin-top:12px"><label>${label}</label>
+    <div class="row" style="flex-wrap:nowrap"><input type="range" class="range" data-tier="${id}" min="0" max="${id === "minChars" ? 20000 : 30}" step="${step}" value="${value}">
+      <input class="input mono" data-tier="${id}" style="width:96px" value="${value}"></div><div class="note">${hint}</div></div>`;
+  return `<div class="grid-2">
+    <div class="card card-pad">
+      <h2>Who gets their own voice ${tip("A main-cast character gets an individual voice (and, in Qwen, an emotion pack); supporting characters share one of the 13 archetype voices.")}</h2>
+      <p class="small muted" style="margin:6px 0 0">Stay main cast only if both are true -- failing either one demotes.</p>
+      ${field("minChars", "Minimum spoken characters", tier.minChars, 100, "Below this a character is demoted, however many chapters it appears in.")}
+      ${field("minChapters", "Minimum chapters", tier.minChapters, 1, "Must appear in at least this many, however much it says there.")}
+      <div class="row" style="margin-top:18px"><button class="btn" id="tier-compute">Compute cast</button>
+        <button class="btn primary" id="tier-apply" ${t?.chunking?.complete ? "" : `disabled title="${t ? "Finish scene chunking first, or characters in the unchunked chapters count as zero lines" : "Compute the cast first"}"`}>Apply split</button></div>
+    </div>
+    <div class="card card-pad"><h3 style="margin-bottom:12px">Preview of the split</h3>${preview}</div>
+  </div>
+  <div class="row" style="margin-top:16px"><span class="spacer"></span>
+    <button class="btn sm danger" id="tier-discard" title="Deletes the individual voices of characters now in the supporting cast; their seeds are kept">Discard individual voices of the supporting cast…</button></div>`;
+}
+
+async function tierClick(e) {
+  const hit = sel => e.target.closest(sel);
+  let b;
+  if ((b = hit("#tier-compute"))) {
+    b.disabled = true;
+    try {
+      const r = await api("/api/characters/line-counts");
+      const unmatched = Object.keys(r.unmatched || {}).length;
+      const chunking = r.chunking || { complete: true };
+      tier.tally = { counts: r.counts, chars: r.chars || {}, chapters: r.chapters || {}, chunking,
+        note: `Tallied ${Object.keys(r.counts).length} characters${unmatched ? ` (${unmatched} unmatched speaker labels -- see Speakers)` : ""}.`
+          + (chunking.complete ? "" : ` Scene chunking is only ${chunking.done}/${chunking.total}: Apply is off until it finishes, or characters in the unchunked chapters would be demoted.`) };
+    } catch (err) { toast(err.message); }
+    draw();
+    return;
+  }
+  if (hit("#tier-apply")) {
+    if (!(await confirmDialog({ title: "Apply this split?", confirm: "Apply split",
+      text: `Every character is reclassified: staying main cast needs at least ${tier.minChars} spoken characters AND at least ${tier.minChapters} chapters -- failing either means a shared archetype voice.` }))) return;
+    try {
+      const r = await api("/api/characters/classify-cast", { json: { min_chars: tier.minChars, min_chapters: tier.minChapters } });
+      const sup = r.applied.filter(a => a.voice_mode === "archetype").length;
+      log(`Split applied: ${r.applied.length - sup} main cast, ${sup} supporting.${(r.walk_ons || []).length ? ` Demoted as walk-ons: ${r.walk_ons.join(", ")}.` : ""}`, "ok");
+      app.settings = await api("/api/projects/settings").catch(() => app.settings);
+      await tierRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  if (hit("#tier-discard")) {
+    const n = tier.characters.filter(c => c.voice_mode === "archetype").length;
+    if (!n) { toast("No supporting cast yet -- apply a split first."); return; }
+    if (!(await confirmDialog({ title: "Discard the supporting cast's own voices?", danger: true, confirm: "Discard voices",
+      text: `Deletes the individually generated voice files (neutral clip and emotion pack) of all ${n} supporting characters. Their seeds are kept, so a voice can be regenerated later.` }))) return;
+    const payload = await start("/api/characters/discard-unused-voices", undefined, "discard_voices").catch(err => { toast(err.message); return null; });
+    if (payload?.status === "done") log(`Discarded voices for ${payload.result.discarded.length} characters; ${payload.result.untouched.length} had nothing to remove.`, "ok");
+    loadSummary();
+  }
+}
+
+BUILT.tiering = { draw: tierDraw, refresh: tierRefresh, click: tierClick };
+
+// =============================================================================
+// Vocal events (Breeze only)
+// =============================================================================
+const vocal = { think: null };
+
+async function vocalRefresh() {
+  await loadReadiness();
+  if (vocal.think === null) vocal.think = thinkingDefault("chunk", false);
+}
+
+function vocalDraw() {
+  const v = readiness?.vocal_events;
+  if (!v) return `<div class="card empty">Vocal events are a Breeze feature, and need scripts first.</div>`;
+  const total = v.done + v.stale + v.missing, todo = v.stale + v.missing;
+  const pct = total ? Math.round((v.done / total) * 100) : 0;
+  return `<div class="card hero">
+    <div class="ring" style="--p:${pct}"><div><b>${pct}%</b><small>${v.done}/${total} ch</small></div></div>
+    <div class="txt"><h2>Vocal events <span class="tag">Breeze only</span> ${tip("The model names a sound and where it goes; code inserts it into the speaker's own line, on a layer of its own above the Breeze rewrites. Qwen never reads it -- it would say the word aloud.")}</h2>
+      <div class="small muted" style="margin-top:4px">Add sounds like <code>(laughing)</code> or <code>(sighs)</code> to the speakers' own lines.</div>
+      <div class="small" style="margin-top:6px">${v.events} events, ${v.implied} of them implied${v.stale ? ` · <b>${v.stale}</b> chapters changed since and will be redone` : ""}${v.missing ? ` · ${v.missing} not done yet` : ""}.</div>
+      <div style="margin-top:12px"><label class="think"><button class="switch ${vocal.think ? "on" : ""}" data-ro-ok id="vocal-think" aria-label="Thinking"></button><span>Thinking</span></label></div></div>
+    <div class="row"><button class="btn lg primary" id="vocal-run" ${todo ? "" : "disabled"}>Add vocal events</button>
+      <button class="btn" id="vocal-redo" ${total ? "" : "disabled"} title="Recompute every chapter, including the ones already done">Redo all chapters</button></div>
+  </div>`;
+}
+
+async function vocalClick(e) {
+  const hit = sel => e.target.closest(sel);
+  if (hit("#vocal-think")) { vocal.think = !vocal.think; draw(); return; }
+  const redo = !!hit("#vocal-redo");
+  if (!redo && !hit("#vocal-run")) return;
+  if (redo && !(await confirmDialog({ title: "Redo vocal events for every chapter?", confirm: "Redo all",
+    text: "The current events are replaced. Chapters whose events change re-render those lines." }))) return;
+  e.target.closest("button").disabled = true;
+  await start(`/api/breeze/vocal-events?reasoning_effort=${vocal.think ? "low" : "none"}&force=${redo}`, undefined, "vocal_events").catch(err => toast(err.message));
+  await vocalRefresh(); draw(); loadSummary();
+}
+
+BUILT.vocal = { draw: vocalDraw, refresh: vocalRefresh, click: vocalClick };
+
+// =============================================================================
+// Rewrites -- plain-English edits, reviewed as a diff before they count
+// =============================================================================
+const rw = { data: null, scope: "both", open: new Set(), think: null, outcome: null };
+const rwScope = () => (app.backend === "breeze" ? rw.scope : "both");
+
+async function rwRefresh() {
+  rw.data = await api("/api/enhancements").catch(e => ({ error: e.message }));
+  if (rw.think === null) rw.think = thinkingDefault("enhance", false);
+}
+
+function rwDraw() {
+  const d = rw.data || {};
+  if (d.error) return `<div class="card empty">${esc(d.error)}</div>`;
+  const scope = rwScope();
+  const layer = scope === "breeze" ? (d.breeze || {}) : d;
+  const prompts = (d.prompts || []).filter(x => (x.scope || "both") === scope);
+  const pending = layer.pending || { chapters: [], lines: 0 }, accepted = layer.accepted || { chapters: [], lines: 0 };
+  const complete = (d.chunking || {}).complete !== false;
+  const active = prompts.filter(x => x.enabled !== false);
+  const refused = prompts.map((x, i) => (x.check && x.check.ok === false ? i + 1 : 0)).filter(Boolean);
+  const runBlock = !active.length ? "Enable at least one prompt first"
+    : !complete ? "Finish scene chunking first -- unchunked chapters would silently be skipped"
+    : pending.lines ? `${pending.lines} rewritten lines are waiting for review. Accept or Reject them first -- running again would discard them.` : "";
+  const chapters = d.chapters || [];
+  const card = (x, i) => {
+    const on = x.enabled !== false, open = rw.open.has(x.id), span = x.span || {};
+    const chk = x.check;
+    const verdict = chk?.ok === true ? `<span class="tag ok" title="The model said it will apply this">pre-flight ok</span>`
+      : chk?.ok === false ? `<span class="tag danger" title="${esc(chk.reason)}">refused</span>` : chk ? `<span class="tag" title="${esc(chk.reason)}">unclear</span>` : `<span class="tag">not checked</span>`;
+    const range = x.stale_span ? `<span class="tag danger" title="This range names a chapter that no longer exists, so the prompt covers nothing. Pick it again.">range is stale -- covers 0 chapters</span>`
+      : (span.from || span.to) ? `<span class="tag">${esc(span.from || "start")} → ${esc(span.to || "end")} · ${x.covers_chapters} chapters</span>` : "";
+    return `<div class="card card-pad" style="${on ? "" : "opacity:.55"}">
+      <div class="row" style="flex-wrap:nowrap;align-items:flex-start">
+        <span class="mono muted small" style="padding-top:2px;width:18px">${i + 1}</span>
+        <div style="flex:1;min-width:0"><div style="white-space:pre-wrap">${esc(x.text)}</div>
+          <div class="row" style="gap:6px;margin-top:8px">${verdict}${range}${on ? "" : '<span class="tag">disabled</span>'}</div></div>
+        <button class="btn sm ghost" data-ro-ok data-rw-open="${esc(x.id)}" title="Edit, reorder or limit to a range of chapters">${open ? "Close" : "Edit"}</button>
+        <button class="switch ${on ? "on" : ""}" data-rw-toggle="${esc(x.id)}" title="${on ? "Disable this pass without deleting it" : "Enable this pass"}" aria-label="Enabled"></button>
+        <button class="btn sm icon ghost" data-rw-del="${esc(x.id)}" title="Remove">✕</button></div>
+      ${open ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px">
+        <textarea class="input" rows="3" data-rw-text="${esc(x.id)}">${esc(x.text)}</textarea>
+        <div class="row"><span class="small muted">Apply from</span>
+          <select class="input" style="width:200px" data-rw-from="${esc(x.id)}"><option value="">the book's start</option>${chapters.map(c => `<option ${c === span.from ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+          <span class="small muted">to</span>
+          <select class="input" style="width:200px" data-rw-to="${esc(x.id)}"><option value="">the book's end</option>${chapters.map(c => `<option ${c === span.to ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+        <div class="note">Leave both open for the whole book. A range means the pass reads only those chapters, so a spot fix costs a handful of calls instead of hundreds.</div>
+        <div class="row"><button class="btn sm primary" data-rw-save="${esc(x.id)}" title="Editing the text clears its pre-flight verdict, which was taken against the old wording">Save</button>
+          <button class="btn sm" data-rw-move="-1" data-rw-id="${esc(x.id)}" ${i ? "" : "disabled"}>↑ Earlier</button>
+          <button class="btn sm" data-rw-move="1" data-rw-id="${esc(x.id)}" ${i < prompts.length - 1 ? "" : "disabled"}>↓ Later</button>
+          <span class="small muted">Order is priority inside one combined instruction; moving a prompt invalidates nothing.</span></div></div>` : ""}
+    </div>`;
+  };
+  const status = [
+    pending.lines ? `<b>${pending.lines}</b> lines rewritten across ${pending.chapters.length} chapters, waiting for review -- narration is unaffected until you Accept.` : "",
+    accepted.lines ? `Live: ${accepted.lines} lines across ${accepted.chapters.length} chapters narrate from rewritten text.` : "",
+    !pending.lines && !accepted.lines && prompts.length ? "Saved, but not applied yet -- narration reads the original script." : "",
+  ].filter(Boolean);
+  return `
+  <div class="card">
+    <div class="card-head"><h2>Rewrite passes</h2><span class="sub">Plain-English edits to the script, reviewed as a diff before they count.</span>
+      ${tip("Every enabled prompt is applied together, as one instruction, over every chapter in its range. Only a line's text can change -- never its speaker, emotion or position -- and an edit that drops words or answers for the wrong line is refused (#46).")}
+      <span class="spacer"></span>
+      ${app.backend === "breeze" ? `<div class="seg" style="width:260px"><button data-ro-ok data-rw-scope="both" class="${scope === "both" ? "on" : ""}">All narration</button><button data-ro-ok data-rw-scope="breeze" class="${scope === "breeze" ? "on" : ""}">Breeze only</button></div>` : ""}</div>
+    <div class="card-pad stack">
+      ${scope === "breeze" ? `<div class="small muted">A second layer for edits only Breeze can perform -- inline vocal events like “(laughing) Yes!”, which Qwen would read aloud. It applies on top of the shared layer.</div>` : ""}
+      ${prompts.map(card).join("") || `<div class="empty">${scope === "breeze" ? "No Breeze-only passes yet. Breeze narrates the same text as every backend." : "No rewrite passes yet. Narration uses the chunked script as it is."}</div>`}
+      <div class="row">
+        <button class="btn sm" id="rw-add">＋ Add prompt</button>
+        ${scope === "breeze" && d.vocal_events_prompt && !prompts.some(x => x.text === d.vocal_events_prompt) ? `<button class="btn sm" id="rw-add-events" title="A ready-made prompt: narration like “he said, laughing” becomes “(laugh)” on the speaker's own line">＋ Add vocal-events prompt</button>` : ""}
+        <span class="spacer"></span>
+        <label class="think"><button class="switch ${rw.think ? "on" : ""}" data-ro-ok id="rw-think" aria-label="Thinking"></button><span>Thinking</span></label>
+        <button class="btn" id="rw-check" ${prompts.length ? "" : "disabled"} title="Ask the model up front whether it will apply each prompt">Check prompts</button>
+        <button class="btn primary" id="rw-run" ${runBlock ? `disabled title="${esc(runBlock)}"` : ""} data-refused="${refused.join(",")}">${pending.lines ? "Apply prompts (review pending first)" : "Apply prompts"}</button>
+      </div>
+      ${status.length ? `<div class="small">${status.join("<br>")}</div>` : ""}
+      ${rw.outcome ? `<div class="callout ${rw.outcome.warn ? "warn" : "info"}">${rw.outcome.warn ? I.warn : I.info}<div class="body">${rw.outcome.html}</div></div>` : ""}
+      ${pending.lines || accepted.lines ? `<div class="row">
+        <button class="btn" data-ro-ok id="rw-diff" data-state="${pending.lines ? "pending" : "accepted"}">Review ${pending.lines ? "the pending" : "the accepted"} changes</button>
+        ${pending.lines ? `<button class="btn primary" id="rw-accept">Accept</button><button class="btn" id="rw-reject">Reject</button>` : ""}</div>` : ""}
+    </div>
+  </div>
+  <div class="row" style="margin-top:16px"><span class="spacer"></span>
+    <button class="btn sm danger" id="rw-discard" ${prompts.length || pending.lines || accepted.lines ? "" : "disabled"}>Discard every prompt and rewritten script…</button></div>`;
+}
+
+// Word-level diff, so a one-word edit in a 300-character line is visible.
+function wordDiff(before, after) {
+  const A = before.split(/(\s+)/), B = after.split(/(\s+)/), n = A.length, m = B.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  let i = 0, j = 0, a = "", b = "";
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { a += esc(A[i]); b += esc(B[j]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) a += `<mark class="del">${esc(A[i++])}</mark>`;
+    else b += `<mark class="add">${esc(B[j++])}</mark>`;
+  }
+  while (i < n) a += `<mark class="del">${esc(A[i++])}</mark>`;
+  while (j < m) b += `<mark class="add">${esc(B[j++])}</mark>`;
+  return [a, b];
+}
+
+async function rwDiff(stateName) {
+  let r;
+  try { r = await api(`/api/enhancements/diff?state=${stateName}&scope=${rwScope()}`); } catch (e) { toast(e.message); return; }
+  openModal({
+    title: `${r.total} rewritten line${r.total === 1 ? "" : "s"} — ${stateName}`, wide: true,
+    lede: `Original on the left, rewritten on the right. Only the text changes; speaker, emotion and line order are never touched.${r.total > r.rows.length ? ` Showing the first ${r.rows.length}.` : ""}`,
+    body: `<div class="diff">${r.rows.map(x => {
+      const [b, a] = wordDiff(x.before || "", x.after || "");
+      return `<div class="dl h">${esc(x.label)} · line ${x.index} · ${esc(x.speaker)}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr"><div class="dl">${b}</div><div class="dl" style="border-left:1px solid var(--border)">${a}</div></div>`;
+    }).join("")}</div>`,
+    footer: `<button class="btn" data-close>Close</button>`,
+  });
+}
+
+function rwAddModal() {
+  const el = openModal({
+    title: "Add a rewrite pass",
+    lede: "Describe the edit in plain English, as you would to a copy editor. Every prompt is applied together in one pass, so scope it in the sentence itself -- “for Orin's lines, …” -- and the model works it out.",
+    body: `<textarea class="input" id="rw-new" rows="5" placeholder="e.g. Replace abbreviations with spoken forms: m'lord becomes My lord, STR. becomes Strength, 1/10 becomes one out of ten."></textarea>`,
+    footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="rw-new-save" disabled>Save prompt</button>`,
+  });
+  const text = el.querySelector("#rw-new"), save = el.querySelector("#rw-new-save");
+  text.addEventListener("input", () => { save.disabled = !text.value.trim(); });
+  text.focus();
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      await api("/api/enhancements", { json: { text: text.value.trim(), scope: rwScope() } });
+      closeModal();
+      await rwRefresh(); draw();
+    } catch (e) { toast(e.message); save.disabled = false; }
+  });
+}
+
+async function rwClick(e) {
+  const hit = sel => e.target.closest(sel);
+  let b;
+  const patch = async (id, payload) => {
+    try { await api(`/api/enhancements/${encodeURIComponent(id)}`, { method: "PATCH", json: payload }); await rwRefresh(); draw(); }
+    catch (err) { toast(err.message); }
+  };
+  if ((b = hit("[data-rw-scope]"))) { rw.scope = b.dataset.rwScope; draw(); return; }
+  if ((b = hit("[data-rw-open]"))) { const id = b.dataset.rwOpen; rw.open.has(id) ? rw.open.delete(id) : rw.open.add(id); draw(); return; }
+  if ((b = hit("[data-rw-toggle]"))) {
+    const x = (rw.data.prompts || []).find(y => y.id === b.dataset.rwToggle);
+    patch(x.id, { enabled: x.enabled === false }); return;
+  }
+  if ((b = hit("[data-rw-del]"))) {
+    if (!(await confirmDialog({ title: "Remove this rewrite pass?", confirm: "Remove", text: "Accepted changes stay in the scripts until a new pass replaces them." }))) return;
+    try { await api(`/api/enhancements/${encodeURIComponent(b.dataset.rwDel)}`, { method: "DELETE" }); await rwRefresh(); draw(); } catch (err) { toast(err.message); }
+    return;
+  }
+  if ((b = hit("[data-rw-save]"))) {
+    const id = b.dataset.rwSave, q = sel => root.querySelector(`[${sel}="${CSS.escape(id)}"]`);
+    patch(id, { text: q("data-rw-text").value.trim(), span: { from: q("data-rw-from").value || null, to: q("data-rw-to").value || null } });
+    return;
+  }
+  if ((b = hit("[data-rw-move]"))) { patch(b.dataset.rwId, { move: Number(b.dataset.rwMove) }); return; }
+  if (hit("#rw-add")) { rwAddModal(); return; }
+  if (hit("#rw-add-events")) {
+    try { await api("/api/enhancements", { json: { text: rw.data.vocal_events_prompt, scope: "breeze" } }); await rwRefresh(); draw(); } catch (err) { toast(err.message); }
+    return;
+  }
+  if (hit("#rw-think")) { rw.think = !rw.think; draw(); return; }
+  if ((b = hit("#rw-check"))) {
+    b.disabled = true; b.textContent = "Asking the model…";
+    try { await api("/api/enhancements/check", { json: { reasoning_effort: rw.think ? "low" : "none", scope: rwScope() } }); } catch (err) { toast(err.message); }
+    await rwRefresh(); draw();
+    return;
+  }
+  if ((b = hit("#rw-run"))) {
+    const refused = b.dataset.refused;
+    if (!(await confirmDialog({ title: "Apply every enabled prompt?", confirm: "Apply prompts",
+      text: (refused ? `Pre-flight: prompt ${refused} was refused by the model; running anyway may leave that edit unapplied.\n\n` : "")
+          + "One combined pass over every chapter in range. It uses the LLM, which shares the GPUs with the TTS servers -- run it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept." }))) return;
+    b.disabled = true;
+    const payload = await start("/api/enhancements/run", { reasoning_effort: rw.think ? "low" : "none", scope: rwScope() }, "enhance").catch(err => { toast(err.message); return null; });
+    const r = payload?.result || {};
+    rw.outcome = r.refused ? { warn: true, html: `<b>The model refused this instruction.</b> Nothing was changed. It said: <i>${esc(r.refusal_text || "")}</i><br>Reword the prompt -- how strictly a request like this is refused depends on its wording.` }
+      : payload?.status === "done" ? { warn: !!(r.refused_batches || (r.incomplete || []).length || r.rejected), html: [
+          `${r.total_changes} lines rewritten across ${(r.chapters || []).length} chapters.`,
+          r.refused_batches ? `<b>Partly refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, so parts of the book were left unchanged -- the diff will look fine, it will just be incomplete.` : "",
+          (r.incomplete || []).length ? `<b>${r.incomplete.length} chapters were left as they were</b> because part of them failed: ${esc(r.incomplete.slice(0, 10).join(", "))}. Run the pass again for them.` : "",
+          r.rejected ? `${r.rejected} rewrites were refused because they dropped words or answered for the wrong line; those lines keep their text.` : "",
+        ].filter(Boolean).join("<br>") } : null;
+    await rwRefresh(); draw();
+    return;
+  }
+  if ((b = hit("#rw-diff"))) { rwDiff(b.dataset.state); return; }
+  if (hit("#rw-accept")) {
+    if (!(await confirmDialog({ title: "Accept the rewrite?", confirm: "Accept",
+      text: "Narration reads the rewritten text from now on. Chapters already rendered re-render the lines whose text changed." }))) return;
+    try { const r = await api(`/api/enhancements/accept?scope=${rwScope()}`, { method: "POST" }); log(`Accepted ${r.accepted} chapter patches.`, "ok"); rw.outcome = null; }
+    catch (err) { toast(err.message); }
+    await rwRefresh(); draw(); loadSummary();
+    return;
+  }
+  if (hit("#rw-reject")) {
+    if (!(await confirmDialog({ title: "Throw this rewrite away?", confirm: "Reject", danger: true, text: "The prompts stay, so you can edit them and run again." }))) return;
+    try { await api(`/api/enhancements/reject?scope=${rwScope()}`, { method: "POST" }); rw.outcome = null; } catch (err) { toast(err.message); }
+    await rwRefresh(); draw();
+    return;
+  }
+  if (hit("#rw-discard")) {
+    if (!(await confirmDialog({ title: "Discard every prompt and rewritten script?", confirm: "Discard all", danger: true,
+      text: "Narration goes back to the original chunked text. The original scripts are untouched either way." }))) return;
+    try { const r = await api("/api/enhancements/discard-all", { method: "POST" }); log(`Discarded every prompt and ${r.enhanced_files_removed} rewritten scripts.`, "warn"); rw.outcome = null; }
+    catch (err) { toast(err.message); }
+    await rwRefresh(); draw(); loadSummary();
+  }
+}
+
+BUILT.rewrites = { draw: rwDraw, refresh: rwRefresh, click: rwClick };
+
+// =============================================================================
+// shared events
+// =============================================================================
+document.addEventListener("click", async e => {
+  if (!root?.isConnected || !root.contains(e.target)) return;
+  const hit = sel => e.target.closest(sel);
+  let b;
+  if ((b = hit("[data-tab]"))) {
+    tab = b.dataset.tab;
+    try { localStorage.setItem("v2.text.tab", tab); } catch { /* private window */ }
+    await (BUILT[tab]?.refresh || (() => {}))();
+    draw();
+    return;
+  }
+  if ((b = hit("[data-goto]"))) { location.hash = `#/${b.dataset.goto}`; return; }
+  if (hit("#step-fresh")) {
+    if (!cast.book) await castRefresh();
+    const choice = await startFreshModal();
+    if (!choice) return;
+    try {
+      await api(`/api/characters/reset?scripts=${choice.scripts}`, { method: "POST" });
+      log(`Step 2 reset: character data deleted${choice.scripts ? ", and the scene-chunking scripts" : "; the scripts were kept"}. Run Extract characters to start again.`, "warn");
+      cast.selected = null; cast.checked.clear(); cast.drafts = {};
+      tab = "cast";
+      await castRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  if ((b = hit("#extend-cast"))) {
+    b.disabled = true;
+    await start(`/api/characters/enrich?reasoning_effort=${thinkingDefault("enrich", true) ? "low" : "none"}&extend_only=true`, undefined, "enrich", "Extending the cast to Breeze").catch(err => toast(err.message));
+    await loadReadiness(); await (BUILT[tab]?.refresh || (() => {}))(); draw();
+    return;
+  }
+  if ((b = hit("#extend-scripts"))) {
+    b.disabled = true;
+    await start(`/api/breeze/extend-scripts?reasoning_effort=${thinkingDefault("chunk", false) ? "low" : "none"}`, undefined, "extend_directions").catch(err => toast(err.message));
+    await loadReadiness(); draw();
+    return;
+  }
+  if (BUILT[tab]?.click) await BUILT[tab].click(e);
+});
+
+document.addEventListener("keydown", e => {
+  if (!root?.isConnected || !root.contains(e.target)) return;
+  // Rows are keyboard-operable: Enter or Space opens the inspector.
+  const row = e.target.closest?.("[data-char]");
+  if (row && e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); }
+});
+
+document.addEventListener("input", e => {
+  if (!root?.isConnected || !root.contains(e.target)) return;
+  if (e.target.id === "char-search") {
+    cast.query = e.target.value;
+    const caret = e.target.selectionStart;
+    draw();
+    const s = root.querySelector("#char-search");
+    s.focus(); s.setSelectionRange(caret, caret);
+    return;
+  }
+  const tf = e.target.closest?.("[data-tier]");
+  if (tf) {
+    const v = Math.max(0, Number(tf.value) || 0);
+    tier[tf.dataset.tier] = v;
+    root.querySelectorAll(`[data-tier="${tf.dataset.tier}"]`).forEach(x => { if (x !== tf) x.value = v; });
+    if (tier.tally) {   // live preview; keep the focused field where it is
+      const caret = tf.selectionStart, focused = tf.type !== "range";
+      draw();
+      if (focused) { const f = root.querySelector(`input.input[data-tier="${tf.dataset.tier}"]`); f.focus(); f.setSelectionRange(caret, caret); }
+    }
+    return;
+  }
+  const d = e.target.closest?.("[data-draft]");
+  if (d && cast.selected != null) {
+    const i = cast.selected, field = d.dataset.draft, c = cast.characters[i];
+    cast.drafts[i] = cast.drafts[i] || {};
+    if ((c[field] ?? "") === d.value) delete cast.drafts[i][field]; else cast.drafts[i][field] = d.value;
+    if (!Object.keys(cast.drafts[i]).length) delete cast.drafts[i];
+    const save = root.querySelector("#insp-save");
+    if (save) save.disabled = !cast.drafts[i];
+  }
+});
+
+on("job-done", async ({ kind }) => {
+  if (!root?.isConnected) return;
+  if (["extract", "enrich", "extend_directions", "reconsolidate", "vocal_events", "chunk", "resolve_speakers", "orphan_speakers"].includes(kind) && BUILT[tab]?.refresh) {
+    await BUILT[tab].refresh(); draw();
+  }
+});
+on("backend", () => { if (root?.isConnected) render(root); });
+// Live unit count during a chunking run: per-unit events carry no `unit` key.
+on("job-event", ({ kind, event }) => {
+  if (kind !== "chunk" || event.unit || !event.total || !root?.isConnected || tab !== "script") return;
+  script.live = { done: event.current || 0, total: event.total };
+  draw();
+});

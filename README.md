@@ -31,7 +31,7 @@ The backend is chosen per project, on the Import step. A project can hold work f
 - **Qwen3-TTS + seed-vc.** Voices are designed with Qwen VoiceDesign. Emotion comes from seed-vc emotion packs, and each line is cloned from the right emotion clip.
 - **Breeze TTS 2.** Voices are designed from a free-text description, accents included. Each line is cloned with its delivery direction ("clipped and tense, softening at the end"). Short vocal events such as "(laughing)" or "(sigh)" can be written into the text and are performed rather than read aloud. No emotion packs are needed.
 
-**Breeze's licence covers its outputs:** anything it renders is for research and non-commercial use only (BreezeBlue Research and Non-Commercial License). Every Breeze export says so in its metadata.
+**Breeze's licence covers its outputs:** anything it renders is for research and non-commercial use only (BreezeBlue Research and Non-Commercial License). Choosing Breeze means accepting that licence; the app is for personal use.
 
 ### Alongside the steps
 
@@ -65,7 +65,7 @@ python -m venv .venv && .venv/bin/pip install -e .
 ./run.sh
 ```
 
-Open <http://localhost:8000> and click **New project**. Projects go under `~/AudioBookProjects` unless you choose another folder there (or set `AUDIOBOOK_PROJECTS_ROOT`). Then drop a book on Step 1, or paste a serial's address, and work down the steps. Every step reports progress live and can be resumed after a restart; a long run is expected to be interrupted.
+Open <http://localhost:8000> and click **New project** in the project menu at the top left. (The previous interface is still at <http://localhost:8000/v2>; both work on the same projects.) Projects go under `~/AudioBookProjects` unless you choose another folder there (or set `AUDIOBOOK_PROJECTS_ROOT`). Then drop a book on Step 1, or paste a serial's address, and work down the steps. Every step reports progress live and can be resumed after a restart; a long run is expected to be interrupted.
 
 `run.sh` works from any directory and passes extra flags to uvicorn: `./run.sh --reload` while developing, `./run.sh --host 0.0.0.0` to reach it from another machine on the LAN. Keep the port at 8000, because the browser origin guard accepts that port only.
 

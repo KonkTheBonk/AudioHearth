@@ -1,0 +1,435 @@
+// Step 3 -- Voices: each main character's own voice, the shared archetype
+// voices for the supporting cast, and (Qwen only) the generic emotion pool.
+// Same endpoints as the classic Step 3. A voice is a clip plus the fields it
+// was made from: Qwen designs from an instruct at a temperature, Breeze from
+// its design text at a cfg.
+
+import { I, api, app, avatar, closeModal, esc, log, on, openModal, tip, toast } from "../core.js";
+import { attach, start } from "../jobs.js";
+import { pickFolder } from "../shared.js";
+import { loadSummary } from "../shell.js";
+
+const SIMILARITY_DEFAULT = 0.7;
+let root = null;
+let tab = "main";
+const st = {
+  characters: [], statuses: [], archetypes: [], pool: [],
+  selected: null,          // "c<index>" | "a<name>"
+  query: "", threshold: SIMILARITY_DEFAULT, similarity: null,
+  edits: {},               // key -> {text, seed, param, instruct}: unsaved fields survive redraws
+};
+const breeze = () => app.backend === "breeze";
+const TABS = () => [["main", "Main cast voices"], ...(breeze() ? [] : [["pool", "Emotion pool"]]), ["arch", "Archetypes"]];
+
+// One player for the page: starting a clip stops the last.
+const player = new Audio();
+let playing = null;
+function play(url, key) {
+  if (playing === key && !player.paused) { player.pause(); playing = null; draw(); return; }
+  player.src = `${url}&t=${Date.now()}`;
+  player.play().catch(e => toast(`Couldn't play it: ${e.message}`));
+  playing = key;
+  draw();
+}
+player.addEventListener("ended", () => { playing = null; draw(); });
+
+export async function render(container) {
+  root = container;
+  try { tab = localStorage.getItem("v2.voices.tab") || tab; } catch { /* private window */ }
+  if (!TABS().some(([id]) => id === tab)) tab = "main";
+  await refresh();
+}
+
+async function refresh() {
+  const [chars, neutral, arch, pool] = await Promise.all([
+    api("/api/characters").catch(() => ({ characters: [] })),
+    api("/api/voices/neutral/status").catch(() => ({ statuses: [] })),
+    api("/api/voices/archetypes/status").catch(() => ({ archetypes: [] })),
+    breeze() ? null : api("/api/voices/pool/clips").catch(() => ({ clips: [] })),
+  ]);
+  st.characters = chars.characters || [];
+  st.statuses = neutral.statuses || [];
+  st.archetypes = arch.archetypes || [];
+  st.pool = pool?.clips || [];
+  draw();
+}
+
+function draw() {
+  if (!root?.isConnected) return;
+  const body = tab === "main" ? mainTab() : tab === "pool" ? poolTab() : archTab();
+  root.innerHTML = `
+  <div class="page-head"><div><div class="kicker">Step 3</div><h1>Voices</h1>
+    <p class="lede">${breeze() ? "Design each main character's Breeze voice from its description. A seed sounds different on each card, so the card is recorded with it."
+      : "Generate each main character's neutral voice -- the acoustic identity every later step clones from."}</p></div></div>
+  <div class="tabs">${TABS().map(([id, label]) => `<button class="tab ${tab === id ? "on" : ""}" data-ro-ok data-vtab="${id}">${label}</button>`).join("")}</div>
+  ${body}`;
+}
+
+const prettyArch = name => name.replace(/^generic_/, "").replace(/_/g, " ");
+// The similarity check names archetype voices by their registry path
+// ("<book>/generic_voices/generic_young_male_2/neutral").
+const voiceName = n => { const m = /\/generic_voices\/([^/]+)\//.exec(n); return m ? prettyArch(m[1]) : n; };
+
+// -- shared voice editor ------------------------------------------------------
+// Builds the fields for a character (key "c<index>") or an archetype ("a<name>").
+function voiceOf(key) {
+  if (key[0] === "c") {
+    const i = Number(key.slice(1)), c = st.characters[i], s = st.statuses[i] || {};
+    return { key, kind: "character", index: i, name: c.name, status: s, meta: s.metadata || {}, exists: !!s.exists,
+      seedOwn: breeze() ? c.breeze?.seed : c.voice_seed, audio: `/api/voices/neutral/audio?character=${encodeURIComponent(c.name)}` };
+  }
+  const a = st.archetypes.find(x => x.name === key.slice(1));
+  return { key, kind: "archetype", name: a.name, status: a.neutral || {}, meta: (a.neutral || {}).metadata || {}, exists: !!a.neutral?.exists,
+    seedOwn: a.voice_seed, pack: a.emotion_pack, archetype: a, audio: `/api/voices/neutral/audio?character=${encodeURIComponent(a.name)}` };
+}
+
+function fieldValues(v) {
+  const e = st.edits[v.key] || {};
+  const paramDefault = breeze() ? (v.meta.cfg_scale ?? v.status.cfg_default ?? 4) : (v.meta.temperature ?? v.status.temperature_default ?? 0.72);
+  return {
+    text: e.text ?? v.meta.text ?? v.status.reference_text_default ?? "",
+    seed: e.seed ?? (v.kind === "archetype" ? (v.seedOwn ?? "") : (v.meta.seed ?? "")),
+    param: e.param ?? paramDefault,
+    instruct: e.instruct ?? v.meta.instruct ?? v.status.instruct_preview ?? "",
+  };
+}
+
+function seedNote(v, seed) {
+  if (seed === "" || seed === null || seed === undefined) {
+    return ["", v.kind === "archetype" && v.exists ? "Empty = a fresh random seed on Regenerate (the same seed always gives the same voice)." : "Empty = a seed is picked on generate."];
+  }
+  const n = Number(seed);
+  const seedOf = o => (breeze() ? o.breeze?.seed : o.voice_seed);
+  const clash = st.characters.filter((o, j) => !(v.kind === "character" && j === v.index) && seedOf(o) === n);
+  if (clash.length) return ["warn", `Seed ${n} is also ${clash.map(o => o.name).join(", ")}'s voice -- the two would start from the same voice. You can proceed anyway.`];
+  return ["", breeze() ? "A seed is a different voice on each card; the card is recorded with it." : "Same seed + same instruct = the same voice again."];
+}
+
+function inspector(key) {
+  const v = voiceOf(key);
+  const f = fieldValues(v);
+  const [noteCls, note] = seedNote(v, f.seed);
+  const p = breeze() ? { label: "Design cfg", min: 1, max: 8, step: 0.1, lo: "gentler", hi: "follows the design harder" }
+                     : { label: "Temperature", min: 0.3, max: 1.2, step: 0.01, lo: "steadier", hi: "more varied" };
+  const server = v.meta.server ? v.meta.server.replace(/^https?:\/\/[^:]+/, "") : "";
+  const close = v.kind === "character" && st.similarity ? st.similarity.flagged.filter(x => x.a === v.name || x.b === v.name) : [];
+  const enriched = v.status.is_enriched !== false;
+  const ro = app.readOnly ? "readonly" : "";
+  return `<aside class="card inspector" data-insp="${esc(key)}">
+    <div class="insp-head">${avatar(v.name, true)}<div style="flex:1;min-width:0"><h2>${esc(v.kind === "archetype" ? prettyArch(v.name) : v.name)}</h2>
+      <div class="aliases">${v.kind === "archetype" ? `shared archetype · ${esc(v.archetype.sex)} / ${esc(v.archetype.age_bucket)}` : "neutral reference voice"}</div></div>
+      <button class="btn sm icon ghost" data-ro-ok id="vi-close" title="Close">✕</button></div>
+    <div class="insp-sec"><h4>Current clip ${v.exists ? '<span class="tag ok">ready</span>' : '<span class="tag">none yet</span>'}</h4>
+      ${v.exists ? `<div class="row"><button class="play" data-ro-ok data-play="${esc(key)}">${playing === key ? I.pause : I.play}</button>
+        <span class="tag mono">seed ${esc(v.meta.seed ?? v.seedOwn ?? "?")}</span><span class="tag mono">${breeze() ? `cfg ${esc(v.meta.cfg_scale ?? "?")}` : `temp ${esc(v.meta.temperature ?? "?")}`}</span>
+        ${server ? `<span class="tag mono" title="${esc(v.meta.server)}">${esc(server)}</span>` : ""}</div>` : `<div class="small muted">Set the fields below, then generate.</div>`}
+      ${close.length ? `<div class="note warn">Sounds like ${close.map(x => `<b>${esc(voiceName(x.a === v.name ? x.b : x.a))}</b> (${x.score.toFixed(2)})`).join(", ")} -- at or above the ${st.similarity.threshold.toFixed(2)} threshold.</div>` : ""}
+      ${v.pack ? `<div class="row" style="margin-top:10px;gap:6px">${(v.pack.clips || []).filter(c => c.exists).map(c =>
+        `<button class="chip-val" data-ro-ok data-play-emo="${esc(c.emotion)}">${playing === `${key}:${c.emotion}` ? "❚❚" : "▶"} ${esc(c.emotion)}</button>`).join("") || '<span class="small muted">no emotion pack yet</span>'}</div>` : ""}
+    </div>
+    <div class="insp-sec"><h4>${breeze() ? "Voice design" : "Instruct"} ${tip(breeze() ? "What Breeze designs the voice from: written by Enrich (the design, plus any invented accent). Edits here apply to this voice's next generation only." : "The instruction Qwen3-TTS voice design reads, built by Enrich from pitch, traits and vocal trait. Edits here apply to this voice's next generation only.")}</h4>
+      <textarea class="input" rows="4" data-vf="instruct" ${ro} placeholder="${!enriched ? (breeze() ? "No Breeze design yet -- run Enrich or Extend to Breeze (Step 2), or write one here" : "Not enriched yet -- enrich this character first (Step 2)") : ""}">${esc(f.instruct)}</textarea>
+      <div class="note">One fixed sound -- conditions like “when angry” are ignored by every engine.</div></div>
+    <div class="insp-sec"><h4>Reference text ${tip("What the clip says. Later stages clone from the clip AND this transcript, so for an uploaded clip it must match exactly.")}</h4>
+      <textarea class="input" rows="3" data-vf="text" ${ro}>${esc(f.text)}</textarea></div>
+    <div class="insp-sec"><h4>Generation</h4>
+      <div class="field"><label>Seed</label><div class="seed-row"><input class="input" data-vf="seed" value="${esc(f.seed)}" placeholder="auto" inputmode="numeric" ${ro}></div>
+        <div class="note ${noteCls}" id="vi-seed-note">${esc(note)}</div></div>
+      <div class="field" style="margin-top:14px"><label>${p.label}</label>
+        <div class="param"><input type="range" class="range" data-vf="param" min="${p.min}" max="${p.max}" step="${p.step}" value="${esc(f.param)}"><span class="val" id="vi-param">${esc(f.param)}</span></div>
+        <div class="param-foot"><span>${p.min} ${p.lo}</span><span>${p.hi} ${p.max}</span></div>
+        ${breeze() ? `<div class="note">Temperature is fixed per Breeze server; cfg is the dial.</div>` : ""}</div>
+      <div class="row" style="margin-top:16px">
+        <button class="btn primary" id="vi-generate" ${enriched || (breeze() && f.instruct.trim()) ? "" : 'disabled title="Enrich this character first (Step 2)"'}>${v.exists ? "Regenerate" : "Generate"}</button>
+        ${v.kind === "archetype" && v.pack ? `<button class="btn" id="vi-pack" ${v.exists ? "" : 'disabled title="Generate the neutral voice first"'}>${v.pack.count ? "Regenerate" : "Generate"} emotion pack</button>` : ""}
+        ${st.edits[key] ? `<button class="btn ghost" data-ro-ok id="vi-reset">Reset fields</button>` : ""}</div>
+      ${v.kind === "character" && v.exists && !breeze() ? `<div class="note">Regenerating replaces the clip; its emotion pack will need redoing in Step 4.</div>` : ""}
+    </div>
+    ${v.kind === "character" ? `<div class="insp-sec"><h4>Use your own clip</h4>
+      <div class="file-drop"><input type="file" accept="audio/*" id="vi-file" style="flex:1;min-width:0"><button class="btn sm" id="vi-upload">Upload &amp; use</button></div>
+      <div class="note">The reference text above must be its exact transcript -- cloning conditions on it. Overwrites the current clip.</div></div>
+    <div class="insp-sec row"><button class="btn sm" id="vi-import" title="${breeze() ? "Adopt a finished Breeze voice (clip + transcript) from this project or another" : "Adopt a finished voice pack (neutral + 16 emotions) from this project or another"}">Import pack…</button></div>` : ""}
+  </aside>`;
+}
+
+// -- main cast ----------------------------------------------------------------
+function mainTab() {
+  const main = st.characters.map((c, i) => i).filter(i => st.characters[i].voice_mode !== "archetype")
+    .sort((x, y) => (st.characters[y].name === "Narrator") - (st.characters[x].name === "Narrator") || x - y);
+  const ready = main.filter(i => st.statuses[i]?.exists).length;
+  const missing = main.length - ready;
+  const q = st.query.toLowerCase();
+  const shown = main.filter(i => { const c = st.characters[i]; return !q || c.name.toLowerCase().includes(q) || (c.aliases || []).some(a => a.toLowerCase().includes(q)); });
+  const flaggedNames = new Set((st.similarity?.flagged || []).flatMap(x => [x.a, x.b]));
+  const sel = st.selected?.[0] === "c" ? st.selected : null;
+  const sim = st.similarity;
+  return `
+  <div class="card card-pad" style="margin-bottom:16px"><div class="row">
+    <div class="prog ok" style="width:180px"><i style="width:${main.length ? (ready / main.length) * 100 : 0}%"></i></div>
+    <span class="small muted mono">${ready}/${main.length} ready</span><span class="spacer"></span>
+    <div class="search" style="width:220px">${I.search}<input class="input" id="v-search" value="${esc(st.query)}" placeholder="Search voices"></div>
+    <label class="think" title="Pairs at or above this CAMPPlus similarity are flagged as sounding alike">Threshold <input class="input mono" id="v-threshold" value="${st.threshold}"></label>
+    <button class="btn" data-ro-ok id="v-similarity" ${ready < 2 ? 'disabled title="Generate at least two voices first"' : ""}>Check similarity</button>
+    <button class="btn primary" id="v-gen-all" ${missing ? "" : 'disabled title="Every main-cast character already has a voice"'}>Generate ${missing || "all"} missing</button>
+  </div></div>
+  ${sim ? (sim.flagged.length
+    ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${sim.flagged.length} pair${sim.flagged.length === 1 ? "" : "s"} sound alike</b> at or above ${sim.threshold.toFixed(2)}: ${sim.flagged.slice(0, 6).map(x => `${esc(voiceName(x.a))} ↔ ${esc(voiceName(x.b))} (${x.score.toFixed(2)})`).join(", ")}${sim.flagged.length > 6 ? ", …" : ""}. Regenerate one of each pair with a new seed.</div></div>`
+    : `<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">No similar voices at ${sim.threshold.toFixed(2)} (${sim.checked.length} clips compared).</div></div>`) : ""}
+  <div class="split ${sel ? "with-detail" : ""}"><div class="voice-grid">${shown.map(i => {
+    const c = st.characters[i], s = st.statuses[i] || {}, key = `c${i}`, m = s.metadata || {};
+    return s.exists ? `<div class="vcard ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
+        <div class="vtop">${avatar(c.name)}<div style="flex:1;min-width:0"><div class="nm">${esc(c.name)}</div><div class="ds">${esc(c.sex || "?")} · ${esc(c.age || "?")}</div></div></div>
+        <div class="row" style="flex-wrap:nowrap"><button class="play" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>
+          <span class="small muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.instruct || "")}</span></div>
+        <div class="vfoot"><span class="mono">seed ${esc(m.seed ?? "?")}</span>${m.server ? `<span class="tag mono">${esc(m.server.replace(/^https?:\/\/[^:]+/, ""))}</span>` : ""}<span class="spacer"></span>
+          ${flaggedNames.has(c.name) ? '<span class="tag warn">similar</span>' : '<span class="tag ok">ready</span>'}</div></div>`
+      : `<div class="vcard missing ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
+        <div class="vtop">${avatar(c.name)}<div style="flex:1"><div class="nm">${esc(c.name)}</div><div class="ds">no voice yet${s.is_enriched === false ? " · not enriched" : ""}</div></div></div>
+        <div class="small muted">Click to tune before generating</div></div>`;
+  }).join("") || `<div class="empty">${main.length ? "No voices match." : "No main cast yet -- extract characters and apply the tiering in Step 2."}</div>`}</div>
+  ${sel ? inspector(sel) : ""}</div>`;
+}
+
+// -- archetypes -----------------------------------------------------------------
+function archTab() {
+  const list = st.archetypes;
+  const neutralMissing = list.filter(a => !a.neutral?.exists).length;
+  const packMissing = list.filter(a => a.emotion_pack && a.emotion_pack.count < a.emotion_pack.total).length;
+  const sel = st.selected?.[0] === "a" ? st.selected : null;
+  return `
+  <div class="card card-pad" style="margin-bottom:16px"><div class="row">
+    <div><h3>Archetype voices ${tip("13 shared voices -- young, middle-aged and elderly, male and female, plus a child -- for the supporting cast. Each supporting character is matched to one by sex and age.")}</h3>
+      <div class="small muted">${list.length} shared voices for the supporting cast${breeze() ? "" : ", each with its own emotion pack"}</div></div><span class="spacer"></span>
+    <button class="btn" id="a-import" title="Copy another project's finished archetype voices (and shared emotion references) into this book">Import from another project</button>
+    <button class="btn ${packMissing && !breeze() ? "" : "primary"}" id="a-gen-neutral" ${neutralMissing ? "" : "disabled"}>Generate ${neutralMissing || "all"} missing voices</button>
+    ${breeze() ? "" : `<button class="btn primary" id="a-gen-packs" ${packMissing ? "" : "disabled"}>Generate ${packMissing || "all"} missing packs</button>`}
+  </div></div>
+  <div class="split ${sel ? "with-detail" : ""}"><div class="voice-grid">${list.map(a => {
+    const key = `a${a.name}`, ok = a.neutral?.exists;
+    return `<div class="vcard ${ok ? "" : "missing"} ${sel === key ? "sel" : ""}" data-voice="${esc(key)}" tabindex="0" role="button">
+      <div class="vtop"><div style="flex:1;min-width:0"><div class="nm">${esc(prettyArch(a.name))}</div><div class="ds">${esc(a.sex)} · ${esc(a.age_bucket)}</div></div></div>
+      <div class="row" style="flex-wrap:nowrap">${ok ? `<button class="play ghost" data-ro-ok data-play="${esc(key)}">${playing === key ? I.pause : I.play}</button>` : '<span class="small muted">no voice yet</span>'}<span class="spacer"></span>
+        ${a.emotion_pack ? `<div class="pips" title="emotion pack ${a.emotion_pack.count}/${a.emotion_pack.total}">${Array.from({ length: a.emotion_pack.total }, (_, k) => `<i class="${k < a.emotion_pack.count ? "on" : ""}"></i>`).join("")}</div>` : ""}</div>
+    </div>`;
+  }).join("") || `<div class="empty">No archetypes yet.</div>`}</div>
+  ${sel ? inspector(sel) : ""}</div>`;
+}
+
+// -- emotion pool (Qwen) -----------------------------------------------------------
+function poolTab() {
+  const clips = st.pool;
+  const missing = clips.filter(c => !c.exists).length;
+  const groups = new Map();
+  for (const c of clips) { if (!groups.has(c.identity)) groups.set(c.identity, []); groups.get(c.identity).push(c); }
+  return `
+  <div class="card card-pad" style="margin-bottom:16px"><div class="row">
+    <div><h3>Generic emotion pool ${tip("Two shared performers in every emotion. Step 4 converts them onto each main character's own voice. Not book-specific, so importing them from another project saves generating them again.")}</h3>
+      <div class="small muted">${clips.length} clips · converted onto each main character in Step 4</div></div><span class="spacer"></span>
+    <button class="btn" id="p-import">Import from another project</button>
+    <button class="btn primary" id="p-gen-all" ${missing ? "" : "disabled"}>${missing ? `Generate ${missing} missing` : `All ${clips.length} generated`}</button>
+  </div></div>
+  ${[...groups].map(([identity, list]) => `<div class="card card-pad" style="margin-bottom:16px">
+    <div class="row" style="margin-bottom:12px"><h3>${esc(identity)}</h3><span class="tag ${list.every(c => c.exists) ? "ok" : "warn"}">${list.filter(c => c.exists).length}/${list.length}</span></div>
+    <div class="emo-grid">${list.map(c => `<div class="emo" data-pool="${esc(identity)}|${esc(c.emotion)}" title="${c.exists ? "Click to play; right side to regenerate" : "Not generated yet"}">
+      ${c.exists ? `<span>${playing === `p:${identity}:${c.emotion}` ? "❚❚" : "▶"}</span>` : '<span class="muted">·</span>'}${esc(c.emotion)}<span class="spacer"></span>
+      <button class="btn sm ghost" data-pool-gen="${esc(identity)}|${esc(c.emotion)}" title="${c.exists ? "Regenerate" : "Generate"}">${c.exists ? "↻" : "＋"}</button></div>`).join("")}</div>
+  </div>`).join("") || `<div class="card empty">No pool clips listed.</div>`}`;
+}
+
+// -- actions ------------------------------------------------------------------------
+async function job(path, body, kind, label, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const payload = await start(path, body, kind, label);
+    if (payload.status === "failed") toast(`${label}: ${payload.error}`);
+    return payload;
+  } catch (e) {
+    toast(e.message);
+    if (btn) btn.disabled = false;
+    return null;
+  }
+}
+
+async function poolImport(categories, title) {
+  const chosen = await pickFolder({ title, hint: "Pick the project to copy from. Its voices folder is found automatically." });
+  if (!chosen) return;
+  let info;
+  try { info = await api(`/api/voices/pool-source?path=${encodeURIComponent(chosen)}`); } catch (e) { toast(e.message); return; }
+  // Say what is there before copying, and refuse a source without what this
+  // button imports rather than starting a job that can only come back empty.
+  const usable = info.books.filter(b => !categories || categories.some(c => (b.counts[c] || 0) > 0));
+  if (!usable.length) { toast(`Nothing to import from ${chosen}.`); return; }
+  const book = usable.length === 1 ? usable[0] : await new Promise(resolve => {
+    const el = openModal({ title: "Which book?", lede: "That folder holds more than one book.",
+      body: usable.map((b, k) => `<button class="card-row" data-book="${k}" style="width:100%;text-align:left;cursor:pointer"><b>${esc(b.book)}</b><span class="small muted">${esc(Object.entries(b.counts).map(([c, n]) => `${n} ${c.replace("_", " ")}`).join(", "))}</span></button>`).join(""),
+      footer: `<button class="btn" data-close>Cancel</button>` });
+    closeModal._pending = () => resolve(null);
+    el.addEventListener("click", e => { const b = e.target.closest("[data-book]"); if (b) { closeModal._pending = null; closeModal(); resolve(usable[Number(b.dataset.book)]); } });
+  });
+  if (!book) return;
+  const payload = await job("/api/voices/archetypes/import-pool", { root: info.root, book: book.book, categories }, "voice_import", title);
+  if (payload?.status === "done") {
+    const r = payload.result || {};
+    log(r.failed?.length ? `Imported ${r.imported?.length || 0} packs; ${r.failed.length} failed -- see the console above.` : `Imported ${r.imported?.length || 0} packs.`, r.failed?.length ? "warn" : "ok");
+  }
+  await refresh();
+}
+
+// The folder picker shares the one modal, so browsing elsewhere reopens this
+// with the chosen root rather than returning into it.
+async function importPackModal(index, browseRoot = "") {
+  const name = st.characters[index].name;
+  let selected = null, data = null;
+  const el = openModal({ title: `Import a voice pack → ${esc(name)}`, wide: true, lede: "Loading…", body: `<div id="pk-body"></div>`,
+    footer: `<button class="btn" id="pk-browse" data-ro-ok>${browseRoot ? "Another folder…" : "Another project…"}</button>${browseRoot ? `<button class="btn ghost" data-ro-ok id="pk-here">This project</button>` : ""}<span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="pk-go" disabled>Import pack</button>` });
+  const paint = () => {
+    el.querySelector(".modal-h p").innerHTML = data.scope === "book"
+      ? `Packs in this project that no current cast member is using -- where a renamed character leaves its finished pack behind. Importing copies every clip under ${esc(name)}'s name and adopts the pack's seed.`
+      : `Packs found under ${esc(data.root)}.`;
+    el.querySelector("#pk-body").innerHTML = data.packs.map((pk, k) => `<button class="card-row" data-pack="${k}" style="width:100%;text-align:left;cursor:pointer;${selected === k ? "border-color:var(--accent)" : ""}">
+        <div><b>${esc(pk.name)}</b>${pk.instruct ? `<div class="small muted">${esc(pk.instruct)}</div>` : ""}${browseRoot ? `<div class="small muted">${esc(pk.book)}</div>` : ""}</div>
+        <div class="row" style="gap:6px"><span class="tag ${pk.complete ? "ok" : "warn"}">${pk.clips}/${pk.total}</span>${pk.seed != null ? `<span class="tag mono">seed ${pk.seed}</span>` : ""}</div></button>`).join("")
+      || `<div class="empty">No unused packs found${browseRoot ? " there" : " in this project"}.</div>`;
+    el.querySelector("#pk-go").disabled = selected === null;
+  };
+  const load = async () => {
+    try { data = await api(`/api/voices/packs/available${browseRoot ? `?path=${encodeURIComponent(browseRoot)}` : ""}`); }
+    catch (e) { el.querySelector(".modal-h p").textContent = e.message; return; }
+    selected = null; paint();
+  };
+  el.addEventListener("click", async e => {
+    const pk = e.target.closest("[data-pack]");
+    if (pk) { selected = Number(pk.dataset.pack); paint(); return; }
+    if (e.target.closest("#pk-here")) { importPackModal(index); return; }
+    if (e.target.closest("#pk-browse")) {
+      const chosen = await pickFolder({ title: "Browse for voice packs", hint: "Pick a project; its voices folder is used automatically.", start: browseRoot || null });
+      importPackModal(index, chosen ? (chosen.endsWith("/voices") ? chosen : `${chosen}/voices`) : browseRoot);
+      return;
+    }
+    if (e.target.closest("#pk-go")) {
+      const pack = data.packs[selected];
+      closeModal();
+      const payload = await job("/api/voices/packs/import", { index, root: pack.root, book: pack.book, category: pack.category, name: pack.name }, "voice_import", `Importing a pack for ${name}`);
+      if (payload?.status === "done") log(`${name} adopted the ${pack.name} pack.`, "ok");
+      await refresh(); loadSummary();
+    }
+  });
+  await load();
+}
+
+async function generate(key, btn) {
+  const v = voiceOf(key), f = fieldValues(v);
+  const paramKey = breeze() ? "cfg_scale" : "temperature";
+  const num = x => (x === "" || x === null || x === undefined ? undefined : Number(x));
+  btn.disabled = true;
+  btn.textContent = "Generating…";
+  const payload = v.kind === "character"
+    ? await job("/api/voices/neutral/generate", { index: v.index, text: f.text || undefined, seed: num(f.seed), [paramKey]: num(f.param), instruct: f.instruct || undefined }, "voice_gen", `${v.exists ? "Regenerating" : "Generating"} ${v.name}`)
+    : await job("/api/voices/archetypes/generate", { name: v.name, stage: "neutral", seed: num(f.seed), text: f.text || undefined, [paramKey]: num(f.param), instruct: f.instruct || undefined }, "archetype_single", `${v.exists ? "Regenerating" : "Generating"} ${v.name}`);
+  if (payload?.status === "done") { delete st.edits[key]; st.similarity = null; }
+  await refresh(); loadSummary();
+}
+
+document.addEventListener("click", async e => {
+  if (!root?.isConnected || !root.contains(e.target)) return;
+  const hit = sel => e.target.closest(sel);
+  let b;
+  if ((b = hit("[data-vtab]"))) { tab = b.dataset.vtab; st.selected = null; try { localStorage.setItem("v2.voices.tab", tab); } catch { /* */ } draw(); return; }
+  if ((b = hit("[data-play]"))) { e.stopPropagation(); play(voiceOf(b.dataset.play).audio, b.dataset.play); return; }
+  if ((b = hit("[data-play-emo]"))) {
+    const v = voiceOf(st.selected);
+    play(`/api/voice-samples/audio?character=${encodeURIComponent(v.name)}&emotion=${encodeURIComponent(b.dataset.playEmo)}`, `${st.selected}:${b.dataset.playEmo}`);
+    return;
+  }
+  if ((b = hit("[data-pool-gen]"))) {
+    e.stopPropagation();
+    const [identity, emotion] = b.dataset.poolGen.split("|");
+    await job("/api/voices/pool/generate", { identity, emotion }, "pool_clip", `Generating ${identity} · ${emotion}`, b);
+    await refresh();
+    return;
+  }
+  if ((b = hit("[data-pool]"))) {
+    const [identity, emotion] = b.dataset.pool.split("|");
+    if (st.pool.find(c => c.identity === identity && c.emotion === emotion)?.exists) {
+      play(`/api/voices/pool/audio?identity=${encodeURIComponent(identity)}&emotion=${encodeURIComponent(emotion)}`, `p:${identity}:${emotion}`);
+    }
+    return;
+  }
+  if ((b = hit("[data-voice]"))) { st.selected = st.selected === b.dataset.voice ? null : b.dataset.voice; draw(); return; }
+  if (hit("#vi-close")) { st.selected = null; draw(); return; }
+  if (hit("#vi-reset")) { delete st.edits[st.selected]; draw(); return; }
+  if ((b = hit("#vi-generate"))) { generate(st.selected, b); return; }
+  if ((b = hit("#vi-pack"))) {
+    const v = voiceOf(st.selected);
+    await job("/api/voices/archetypes/generate", { name: v.name, stage: "emotion_pack" }, "archetype_single", `Emotion pack for ${v.name}`, b);
+    await refresh();
+    return;
+  }
+  if ((b = hit("#vi-upload"))) {
+    const v = voiceOf(st.selected), f = fieldValues(v), file = root.querySelector("#vi-file").files[0];
+    if (!file) { toast("Choose an audio file first."); return; }
+    if (!f.text.trim()) { toast("The reference text is required -- it must be the clip's exact transcript."); return; }
+    const form = new FormData();
+    form.append("index", v.index);
+    form.append("reference_text", f.text.trim());
+    if (f.seed !== "") form.append("seed", f.seed);
+    form.append("file", file);
+    b.disabled = true;
+    try {
+      const { job_id } = await api("/api/voices/neutral/upload", { method: "POST", body: form });
+      await attach(job_id, "voice_gen", `Uploading a clip for ${v.name}`);
+      delete st.edits[st.selected]; st.similarity = null;
+    } catch (err) { toast(err.message); }
+    await refresh(); loadSummary();
+    return;
+  }
+  if (hit("#vi-import")) { importPackModal(voiceOf(st.selected).index); return; }
+  if ((b = hit("#v-similarity"))) {
+    b.disabled = true; b.textContent = "Checking…";
+    try { st.similarity = await api("/api/voices/neutral/similarity", { json: { threshold: Number(st.threshold) || SIMILARITY_DEFAULT } }); }
+    catch (err) { toast(err.message); }
+    draw();
+    return;
+  }
+  if ((b = hit("#v-gen-all"))) { await job("/api/voices/neutral/generate-all", undefined, "voice_gen_batch", "Generating every missing voice", b); st.similarity = null; await refresh(); loadSummary(); return; }
+  if ((b = hit("#a-gen-neutral"))) { await job("/api/voices/archetypes/generate-all", { stage: "neutral" }, "archetype_pool_batch", "Generating archetype voices", b); await refresh(); return; }
+  if ((b = hit("#a-gen-packs"))) { await job("/api/voices/archetypes/generate-all", { stage: "emotion_pack" }, "archetype_pool_batch", "Generating archetype emotion packs", b); await refresh(); return; }
+  if ((b = hit("#p-gen-all"))) { await job("/api/voices/pool/generate-all", undefined, "pool_clip_batch", "Generating the emotion pool", b); await refresh(); return; }
+  if (hit("#a-import")) { poolImport(null, "Import the archetype pool"); return; }
+  if (hit("#p-import")) { poolImport(["emotion_references"], "Import the generic emotion pool"); }
+});
+
+document.addEventListener("keydown", e => {
+  const card = e.target.closest?.("[data-voice]");
+  if (card && root?.contains(card) && e.target === card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); card.click(); }
+});
+
+document.addEventListener("input", e => {
+  if (!root?.isConnected || !root.contains(e.target)) return;
+  if (e.target.id === "v-search") {
+    st.query = e.target.value;
+    const caret = e.target.selectionStart;
+    draw();
+    const s = root.querySelector("#v-search"); s.focus(); s.setSelectionRange(caret, caret);
+    return;
+  }
+  if (e.target.id === "v-threshold") { st.threshold = e.target.value; return; }
+  const f = e.target.closest?.("[data-vf]");
+  if (f && st.selected) {
+    st.edits[st.selected] = { ...(st.edits[st.selected] || {}), [f.dataset.vf]: f.value };
+    if (f.dataset.vf === "param") root.querySelector("#vi-param").textContent = f.value;
+    if (f.dataset.vf === "seed") {
+      const [cls, note] = seedNote(voiceOf(st.selected), f.value.trim());
+      const el = root.querySelector("#vi-seed-note"); el.className = `note ${cls}`; el.textContent = note;
+    }
+    if (f.dataset.vf === "instruct" && breeze()) {
+      const g = root.querySelector("#vi-generate");
+      if (g && voiceOf(st.selected).status.is_enriched === false) g.disabled = !f.value.trim();
+    }
+  }
+});
+
+on("job-done", ({ kind }) => {
+  if (root?.isConnected && ["voice_gen", "voice_gen_batch", "voice_import", "archetype_single", "archetype_pool_batch", "pool_clip", "pool_clip_batch", "enrich", "discard_voices"].includes(kind)) refresh();
+});
+on("backend", () => { if (root?.isConnected) { st.selected = null; render(root); } });
