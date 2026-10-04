@@ -128,6 +128,34 @@ def test_lossy_rewrites_are_refused_at_generation():
     assert sorted(r["index"] for r in rejected) == [0, 1], rejected
 
 
+def test_a_batch_with_no_usable_answer_counts_as_failed():
+    """chat_with_retry returns None when every attempt failed (a 400, a dead
+    server, prose instead of JSON). That came back as {} -- "nothing to
+    change" -- so a pass where every call failed reported 0 lines rewritten
+    and counted every chapter done. Found live: requests were sent with no
+    model at all and every one was refused."""
+    lines = [{"speaker": "NARRATOR", "text": f"Line {i}.", "emotion": "neutral"} for i in range(5)]
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda prompt, *a, **kw: None
+    try:
+        result = se.enhance_lines(lines, "Do something.")
+    finally:
+        llm.chat_with_retry = saved
+    assert result["failed_batches"] == result["batches"] >= 1, result
+    assert result["changes"] == {}
+
+
+def test_an_empty_answer_is_still_no_changes():
+    lines = [{"speaker": "NARRATOR", "text": f"Line {i}.", "emotion": "neutral"} for i in range(5)]
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda prompt, *a, **kw: []
+    try:
+        result = se.enhance_lines(lines, "Do something.")
+    finally:
+        llm.chat_with_retry = saved
+    assert result["failed_batches"] == 0 and result["changes"] == {}, result
+
+
 def test_an_already_accepted_lossy_rewrite_is_not_applied():
     lines = [dict(line) for line in LINES]
     patch = {"changes": {

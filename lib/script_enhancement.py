@@ -699,6 +699,10 @@ def _unknown_events(before: str, after: str) -> list:
             if tag not in existing and tag.lower() not in VOCAL_EVENTS]
 
 
+class BatchFailed(RuntimeError):
+    """A rewrite batch got no usable answer from the LLM."""
+
+
 def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = "both"):
     """One LLM call for one batch. Returns (changes, refusal_text_or_None,
     rejected) -- `rejected` the edits dropped as lossy (issue #46).
@@ -722,6 +726,12 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
     )
     if edits is None and looks_like_refusal(raw.get("text")):
         return {}, (raw.get("text") or "").strip()[:300], []
+    if edits is None:
+        # Every attempt failed or came back unreadable. That is not "nothing
+        # to change": returned as {} it counted the chapter as done with no
+        # edits and recorded it in _covered.json (#71's failure again).
+        # enhance_lines counts the exception as a failed batch.
+        raise BatchFailed(f"no usable answer for lines {batch[0]}-{batch[-1]}")
     if not edits:
         return {}, None, []
 

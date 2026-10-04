@@ -91,6 +91,24 @@ def test_a_context_exceeded_error_is_not_retried():
     _stubbed(run)
 
 
+def test_an_explicit_none_model_asks_for_the_default():
+    """Stages pass their request's `model` through, which is None since LLM
+    Setup replaced the per-stage dropdowns. Sent as-is, the request had no
+    model and the server answered 400 "model name is missing"."""
+    asked = []
+
+    class Capture(_Client):
+        def create(self, **kwargs):
+            asked.append(kwargs.get("model"))
+            raise APIConnectionError(request=httpx.Request("POST", "http://x"))
+
+    def run(sleeps):
+        llm.OpenAI = Capture
+        llm.chat_with_retry("p", 100, 1, "probe", lambda r: r, model=None)
+        assert asked == [llm.DEFAULT_MODEL], asked
+    _stubbed(run)
+
+
 def test_a_retry_failure_is_reported_to_the_job_not_just_the_terminal():
     def run(sleeps):
         events = []

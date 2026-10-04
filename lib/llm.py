@@ -602,6 +602,12 @@ def chat(
     just double-reports every call, once to its own terminal and once to
     the browser's console panel that already renders this same event.
     """
+    # An explicit None means "the default", same as leaving it out. Stages
+    # pass their request's `model` straight through, and since LLM Setup
+    # replaced the per-stage preset dropdowns that is None: the rewrite pass
+    # sent requests with no model at all, every one answered 400 "model name
+    # is missing", and the pass reported 0 lines changed.
+    model = model or DEFAULT_MODEL
     # A pinned base_url bypasses the pool (benchmarks, scratch servers).
     # Otherwise: the least-busy backend serving this model, cleared for it.
     url = _resolve(base_url) if base_url else _acquire_backend(model)
