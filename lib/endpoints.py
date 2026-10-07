@@ -36,9 +36,11 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
+import app_paths
+
 CONFIG_PATH = Path(os.environ.get(
     "AUDIOBOOK_ENDPOINTS",
-    Path(__file__).resolve().parent.parent / "endpoints.json",
+    app_paths.state("endpoints.json"),
 ))
 
 # label/help are here rather than in the frontend so the CLI and the web UI

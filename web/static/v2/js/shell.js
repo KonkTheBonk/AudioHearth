@@ -507,12 +507,19 @@ $("#emergency-btn").addEventListener("click", async () => {
   const ok = await confirmDialog({
     title: "Emergency stop",
     text: "Terminates the app's server process outright. Running jobs stop mid-unit; everything finished so far is kept on disk. "
-        + "You will have to start the server again by hand.\n\nFor a stuck generation, prefer Force-stop in the LLM or TTS menu -- it keeps the app running.",
+        + (window.desktop ? "The window then offers to start the server again." : "You will have to start the server again by hand.")
+        + "\n\nFor a stuck generation, prefer Force-stop in the LLM or TTS menu -- it keeps the app running.",
     confirm: "Terminate the server", danger: true,
   });
   if (!ok) return;
   try { await fetch("/api/emergency-stop", { method: "POST" }); } catch { /* the connection drops as it dies */ }
-  log("Emergency stop sent. Start the server again by hand.", "warn");
+  log(window.desktop ? "Emergency stop sent." : "Emergency stop sent. Start the server again by hand.", "warn");
+});
+
+// The desktop app has no download bar: say how a download ended.
+window.desktop?.onDownload?.(d => {
+  if (d.state === "completed") { toast(`Saved ${d.file}`); log(`Saved ${d.path}`, "ok"); }
+  else { toast(`Download failed: ${d.file}`); log(`Download of ${d.file} failed (${d.state}).`, "err"); }
 });
 
 // -- load ----------------------------------------------------------------

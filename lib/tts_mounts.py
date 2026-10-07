@@ -264,6 +264,15 @@ def start_services(services: list, timeout: int = 180) -> None:
                            + result.stderr.decode(errors="replace").strip())
 
 
+def stop_all(timeout: int = 120) -> None:
+    """Stop every model server of this compose project, every profile
+    included. For the desktop app quitting: stopped, not removed -- the next
+    start rebinds them anyway (server._start_model_servers)."""
+    result = _compose("stop", timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError("Could not stop the model servers: " + result.stderr.decode(errors="replace").strip())
+
+
 def stop_services(services: list, timeout: int = 90) -> None:
     """Stop these services' containers. Stopped, not removed: a stopped
     container keeps the mounts it was created with, which is fine because a

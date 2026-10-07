@@ -38,8 +38,9 @@ import os
 from pathlib import Path
 
 import projects
+import app_paths
 
-CONFIG_PATH = Path(__file__).resolve().parent.parent / "web" / "config.json"
+CONFIG_PATH = app_paths.state("web", "config.json")
 FALLBACK = Path.home() / "AudioBookVault"
 
 

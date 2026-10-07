@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 
 import fileio
+import app_paths
 
 SCHEMA_VERSION = 1
 
@@ -642,7 +643,7 @@ def seed_owners(project_dir, seed: int, backend: str = DEFAULT_BACKEND) -> list:
 # process is running, and a cached value leaves half the code writing into the
 # project the user just closed.
 
-CONFIG_PATH = Path(__file__).resolve().parent.parent / "web" / "config.json"
+CONFIG_PATH = app_paths.state("web", "config.json")
 
 
 def _config() -> dict:

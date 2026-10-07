@@ -1,0 +1,821 @@
+"use strict";
+// Audiobook Studio desktop shell. Shows the existing web interface in a
+// locked-down window and owns the server's lifecycle: attach to one already
+// running on 127.0.0.1:8000, or start ./run.sh and stop it on quit.
+//
+// Two kinds of page ever load in the window, and the bridge differs:
+//   - the shell page (pages/shell.html, file://): starting / errors / stopped;
+//     may ask for retry, start, wait, restart, locate-the-checkout, quit;
+//   - the Studio page (http://127.0.0.1:8000): may ask for a folder and hear
+//     about finished downloads.
+// Every IPC handler checks which page sent it (senderFrame URL).
+
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("electron");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const backend = require("./backend");
+
+const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
+const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
+const SHELL_URL = pathToFileURL(SHELL_PAGE).href;
+// Test hooks, never honoured by a packaged build.
+// hidden: no window on screen; pick: the folder dialog's answer; external:
+// log links instead of opening the user's browser; userData: a scratch
+// profile instead of ~/.config/Audiobook Studio.
+const TEST = !app.isPackaged ? {
+  hidden: process.env.AUDIOBOOK_DESKTOP_HIDDEN === "1",
+  pick: process.env.AUDIOBOOK_DESKTOP_TEST_PICK || null,
+  external: process.env.AUDIOBOOK_DESKTOP_HIDDEN === "1",
+  userData: process.env.AUDIOBOOK_DESKTOP_USERDATA || null,
+  // downloads: save here without asking.
+  downloads: process.env.AUDIOBOOK_DESKTOP_TEST_DOWNLOADS || null,
+  // answers: button indexes for the next message boxes, in order; "2@4000"
+  // answers 2 after four seconds, as a user would while things change.
+  answers: (process.env.AUDIOBOOK_DESKTOP_TEST_ANSWERS || "").split(",").filter(Boolean),
+} : {};
+if (TEST.userData) app.setPath("userData", TEST.userData);
+
+// An AppImage cannot carry the setuid sandbox helper, and where unprivileged
+// user namespaces are blocked (Ubuntu 23.10+) its launcher falls back to
+// --no-sandbox. Said here and in About; the installer will add the AppArmor
+// profile that lets the sandbox run.
+const SANDBOX_OFF = app.commandLine.hasSwitch("no-sandbox");
+if (SANDBOX_OFF) console.warn("Running without the Chromium sandbox (--no-sandbox).");
+
+let win = null;
+let server = null;          // OwnedServer while this app owns the server, else null
+let attached = false;       // the Studio page is (being) shown
+let status = { state: "starting", title: "Starting Audiobook Studio…" };
+let quitting = false;
+let quitInProgress = null;
+let restartInProgress = null;
+let quitRequested = false;   // a quit is waiting on a restart: the restart gives way
+let connecting = null;
+let seenStudio = false;     // the window has shown a Studio server since it was last lost or stopped
+let monitorTimer = null;
+let monitorGen = 0;
+const downloads = new Set();
+
+const userPath = (...p) => path.join(app.getPath("userData"), ...p);
+const LOG_FILE = () => userPath("logs", "server.log");
+const ownedAlive = () => !!(server && server.isAlive());
+
+function openExternal(url) {
+  if (TEST.external) console.log(`[test] openExternal ${url}`);
+  else shell.openExternal(url);
+}
+
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(userPath("desktop.json"), "utf8")); } catch { return {}; }
+}
+function writeSettings(patch) {
+  const next = { ...readSettings(), ...patch };
+  fs.mkdirSync(app.getPath("userData"), { recursive: true });
+  fs.writeFileSync(userPath("desktop.json"), JSON.stringify(next, null, 2));
+}
+
+// The folder the app starts the server from: a stack (compose.studio.yaml)
+// or a checkout (run.sh). Choosing one forgets the other -- a remembered
+// checkout used to hide the stack for good. False when the folder is neither.
+function chooseServerFolder(folder) {
+  const settings = readSettings();
+  delete settings.stack;
+  delete settings.repo;
+  if (backend.findStack([folder])) settings.stack = folder;
+  else if (backend.isRepo(folder)) settings.repo = folder;
+  else return false;
+  fs.mkdirSync(app.getPath("userData"), { recursive: true });
+  fs.writeFileSync(userPath("desktop.json"), JSON.stringify(settings, null, 2));
+  return true;
+}
+
+async function pickServerFolder() {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: "Where is Audiobook Studio? -- the folder with compose.studio.yaml, or a checkout with run.sh",
+    properties: ["openDirectory"], buttonLabel: "Use this folder",
+  });
+  if (canceled || !filePaths.length) return null;
+  return chooseServerFolder(filePaths[0]) ? filePaths[0] : false;
+}
+
+// What the app starts when nothing answers, in this order:
+//   $AUDIOBOOK_STUDIO_STACK  a folder with compose.studio.yaml -> the container stack
+//   $AUDIOBOOK_STUDIO_REPO   a checkout                       -> its ./run.sh
+//   the stack the user pointed the app at once
+//   the checkout this app sits in (development only)
+//   the checkout the user pointed the app at once
+// The installer will write the stack location; until then the app asks.
+function serverSpec() {
+  const settings = readSettings();
+  const options = [
+    ["stack", process.env.AUDIOBOOK_STUDIO_STACK], ["repo", process.env.AUDIOBOOK_STUDIO_REPO],
+    ["stack", settings.stack], ["repo", app.isPackaged ? null : path.resolve(__dirname, "..", "..")], ["repo", settings.repo],
+  ];
+  for (const [kind, where] of options) {
+    if (!where) continue;
+    if (kind === "stack") { const file = backend.findStack([where]); if (file) return { kind, file }; }
+    else if (backend.isRepo(where)) return { kind, repo: path.resolve(where) };
+  }
+  return null;
+}
+
+// The server this app recorded as its own (server.json), in the mode it was
+// started in -- not today's spec, which may point elsewhere.
+function serverFromRecord() {
+  let saved = null;
+  try { saved = JSON.parse(fs.readFileSync(userPath("server.json"), "utf8")); } catch { return null; }
+  if (saved.mode === "compose" && saved.compose && backend.findStack([saved.compose])) return newServer({ kind: "stack", file: saved.compose });
+  if (saved.mode !== "compose" && saved.repo && backend.isRepo(saved.repo)) return newServer({ kind: "repo", repo: saved.repo });
+  if (saved.mode !== "compose") return newServer({ kind: "repo", repo: null });   // a run.sh server, adopted by pid
+  return null;
+}
+
+function newServer(spec) {
+  const common = { logFile: LOG_FILE(), stateFile: userPath("server.json") };
+  return spec.kind === "stack" ? new backend.ComposeServer({ composeFile: spec.file, ...common })
+    : new backend.OwnedServer({ repo: spec.repo, ...common });
+}
+
+// -- shell page status -----------------------------------------------------
+
+function showShell(next) {
+  status = next;
+  attached = false;
+  stopMonitor();
+  if (!win) return;
+  if (win.webContents.getURL() === SHELL_URL) win.webContents.send("shell:status", status);
+  else win.loadFile(SHELL_PAGE);
+  if (next.state === "stalled") startMonitor();     // keeps looking for it to come back
+}
+
+function failed(title, detail, extra = {}) {
+  showShell({ state: "error", title, detail, canRetry: true, canQuit: true, ...extra });
+}
+
+function stalled(detail) {
+  showShell({ state: "stalled", title: "The server is not responding", detail,
+    canWait: true, canRestart: ownedAlive(), canQuit: true, canOpenLog: !!server });
+}
+
+// -- server lifecycle ------------------------------------------------------
+
+// One at a time: a load failure, a click and the monitor can all ask at once.
+function connect() {
+  if (!connecting) connecting = doConnect().finally(() => { connecting = null; });
+  return connecting;
+}
+
+async function doConnect() {
+  showShell({ state: "starting", title: "Starting Audiobook Studio…", detail: "Looking for the server." });
+  const found = await backend.probe(backend.PORT, 2500);
+  if (found.state === "studio") return studioReady(found.identity);
+  if (found.state === "locked") {
+    return failed("A protected Audiobook Studio server is running",
+      `The server on ${ORIGIN} was started with AUDIOBOOK_PASSWORD or AUDIOBOOK_LINK_TOKEN, and this window cannot sign in to it. `
+      + "Stop it, or start it without those settings, then retry.");
+  }
+  // A Studio server that stopped answering -- ours, or one we were showing --
+  // is busy, not gone and not "another program".
+  if (ownedAlive() || (seenStudio && found.state === "foreign" && found.detail === "not answering")) {
+    return stalled("It is still running but has not answered for a while. It may be busy; this page returns to it when it answers.");
+  }
+  if (found.state === "foreign") {
+    return failed(`Port ${backend.PORT} is in use by another program`,
+      `Something other than Audiobook Studio answers on ${ORIGIN} (${found.detail}). `
+      + "The app needs that port: close the other program, then retry.");
+  }
+  const spec = serverSpec();
+  if (!spec) {
+    return showShell({ state: "locate", title: "Where is Audiobook Studio?", canLocate: true, canQuit: true,
+      detail: "Pick the folder with compose.studio.yaml (the model servers' folder), or an Audiobook Studio checkout (with run.sh)." });
+  }
+  return startServer(spec);
+}
+
+async function startServer(spec) {
+  showShell({ state: "starting", title: "Starting Audiobook Studio…",
+    detail: spec.kind === "stack" ? `Starting the server container (${spec.file}).` : `Starting the server from ${spec.repo}.` });
+  const s = newServer(spec);
+  server = s;
+  try {
+    await s.start();
+    s.onExit = code => { if (server === s) serverLost(`The server stopped (exit code ${code}).`); };
+    const identity = await s.waitReady();
+    if (server !== s) return;
+    await studioReady(identity);
+  } catch (err) {
+    s.onExit = null;
+    if (server === s) server = null;
+    try { await s.stop(2000); } catch (e) { console.error(e); }
+    failed("The server could not start", err.message, { canOpenLog: true });
+  }
+}
+
+// A server that has just answered. The container's server first brings up
+// the model servers (busy = "start the model servers"); the interface waits
+// for that, and says so if it failed.
+async function studioReady(identity) {
+  let id = identity;
+  const until = Date.now() + 5 * 60000;
+  while (id && id.busy === "start the model servers" && Date.now() < until) {
+    if (status.state !== "starting" || status.title !== "Starting the model servers…") {
+      showShell({ state: "starting", title: "Starting the model servers…",
+        detail: "Loading the project's LLM and TTS setup and starting its servers. This takes a few seconds." });
+    }
+    await backend.sleep(1000);
+    const r = await backend.probe(backend.PORT, 2500);
+    // Not connect() from here: this runs inside connect(), which would then
+    // wait on itself for ever. A fresh one starts once this one has settled.
+    if (r.state !== "studio") { setImmediate(() => connect().catch(report)); return; }
+    id = r.identity;
+  }
+  if (id && (id.stack_error || id.stack_warning)) {
+    lastIdentity = id;
+    // Retry would only read the same report: restarting the server is what tries again.
+    return failed(id.stack_error ? "The model servers did not start" : "The model servers started with problems",
+      id.stack_error || id.stack_warning,
+      { canRetry: false, canRestart: ownedAlive(), canContinue: true, canOpenLog: !!server });
+  }
+  return openStudio(id);
+}
+let lastIdentity = null;
+
+function openStudio(identity) {
+  if (!server && identity) {
+    // One this app started earlier and left running for a job: it is ours to stop.
+    const candidate = serverFromRecord();
+    if (candidate && candidate.adopt(identity)) server = candidate;
+  }
+  attached = true;
+  seenStudio = true;
+  status = { state: "studio" };
+  win.loadURL(`${ORIGIN}/`);
+  startMonitor();
+  buildMenu();
+}
+
+let lastLogSource = null;     // the server that was lost, for its log
+
+function serverLost(detail) {
+  if (quitting) return;
+  if (server && server.refreshLog) lastLogSource = server;
+  if (server) { server.onExit = null; server.forget(); }
+  server = null;
+  seenStudio = false;
+  buildMenu();
+  showShell({ state: "stopped", title: "The server stopped", detail,
+    canStart: true, canQuit: true, canOpenLog: fs.existsSync(LOG_FILE()) });
+}
+
+// The Studio page cannot tell a dead server from a busy one; this can.
+// Gone means nothing listens and no process of ours is alive. A server that
+// listens but does not answer -- a long synchronous request, a loaded machine
+// -- is "not responding": the page stays its own until three misses in a row,
+// then the shell offers to wait or restart, and returns by itself when it
+// answers again. Each tick checks it is still the current monitor, so one
+// that was in flight across a restart cannot act on the new server.
+function startMonitor() {
+  stopMonitor();
+  const gen = monitorGen;
+  let misses = 0;
+  monitorTimer = setInterval(async () => {
+    if (server && server.pid && !server.isAlive()) {
+      // Liveness comes from podman for a container; check the server itself
+      // before believing it is gone.
+      const check = await backend.probe(backend.PORT, 2500);
+      if (gen !== monitorGen) return;
+      if (!(check.state === "studio" && check.identity && server && check.identity.instance === server.instance)) {
+        serverLost("The server process ended.");
+        return;
+      }
+    }
+    const r = await backend.probe(backend.PORT, 2500);
+    if (gen !== monitorGen || quitting) return;
+    if (status.state === "stalled") {
+      if (r.state === "studio") openStudio(r.identity);
+      else if (r.state === "none" && !ownedAlive()) serverLost("Nothing answers on the server's port any more.");
+      return;
+    }
+    if (r.state === "studio") { misses = 0; return; }
+    if (r.state === "none" && !ownedAlive()) { serverLost("Nothing answers on the server's port any more."); return; }
+    if (++misses >= 3) {
+      stalled(r.state === "foreign" && r.detail !== "not answering"
+        ? `Something answers on port ${backend.PORT} that is not Audiobook Studio (${r.detail}).`
+        : "It has not answered for about ten seconds. It may be busy; this page returns to it when it answers.");
+    }
+  }, 3000);
+}
+function stopMonitor() {
+  monitorGen += 1;
+  if (monitorTimer) clearInterval(monitorTimer);
+  monitorTimer = null;
+}
+// After a cancelled quit or restart: the Studio page if it is still up,
+// otherwise (a wait put the shell page up) find the server again.
+function backToStudio() {
+  if (attached) startMonitor();
+  else if (status.state === "stopped") return;     // it died while the dialog was open: keep that page, its log and Start
+  else connect().catch(report);
+}
+
+function post(route, timeoutMs = 5000) {
+  return new Promise(resolve => {
+    const req = http.request({ host: backend.HOST, port: backend.PORT, path: route, method: "POST", timeout: timeoutMs },
+      res => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
+// What the server is doing: {jobs, busy} -- busy names an operation that
+// holds the server exclusively (a project switch, a setup apply), which is
+// not a cancellable job. Null when it cannot be asked: that is never "idle".
+async function activity() {
+  const r = await backend.probe(backend.PORT, 4000);
+  if (r.state !== "studio") return null;
+  if (r.identity) return { jobs: r.identity.jobs || [], busy: r.identity.busy || null };
+  const legacy = await backend.legacyJobs();
+  return legacy && legacy.length ? { jobs: legacy, busy: null } : null;
+}
+
+async function waitWhile(pred, timeoutMs, pollMs = 1000) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until && await pred()) await backend.sleep(pollMs);
+}
+
+// The server `s` died or was replaced: there is nothing left to wait for.
+const gone = s => server !== s || !s.pid || !s.isAlive();
+
+// Cancellation is cooperative (checked between chunks), so give the jobs a
+// while to wind down and save what they finished before the server goes.
+async function cancelJobsAndWait(s, jobs, waitMs = 30000) {
+  for (const j of jobs) await post(`/api/jobs/${encodeURIComponent(j.job_id)}/cancel`);
+  await waitWhile(async () => { if (gone(s)) return false; const a = await activity(); return !a || a.jobs.length > 0; }, waitMs);
+}
+
+function describeJobs(jobs) {
+  return jobs.map(j => `• ${j.kind || "job"}${j.book ? ` (${j.book})` : ""}`).join("\n");
+}
+
+async function ask(options) {
+  if (TEST.answers && TEST.answers.length) {
+    const [index, delay] = TEST.answers.shift().split("@").map(Number);
+    if (delay) await backend.sleep(delay);
+    const answer = index;
+    console.log(`[test] dialog "${options.message}" -> ${options.buttons[answer]}`);
+    return answer;
+  }
+  const { response } = await dialog.showMessageBox(win, { noLink: true, ...options });
+  return response;
+}
+
+// Before the server `s` is stopped for `purpose` ("quit" | "restart"): make
+// sure nothing is lost without the user saying so. Returns "stop", "detach"
+// (quit only: leave it running) or "cancel".
+async function clearToStop(s, purpose) {
+  const verb = purpose === "quit" ? "quit" : "restart";
+  // While a dialog or a wait was open the server may have died ("stop":
+  // nothing left to stop) or the user started another one ("cancel": that
+  // one is not what they asked to stop).
+  const changed = () => (server === s ? null : server ? "cancel" : "stop");
+  for (;;) {
+    const a = await activity();
+    if (changed()) return changed();
+    if (a && !a.busy && !a.jobs.length) return "stop";
+    if (a && a.busy) {
+      const r = await ask({ type: "warning", title: `${a.busy} is in progress`, message: `${a.busy[0].toUpperCase()}${a.busy.slice(1)} is in progress.`,
+        detail: "It recreates the model servers and cannot be interrupted safely.",
+        buttons: purpose === "quit" ? [`Wait for it, then quit`, "Keep running in the background", "Cancel"] : [`Wait for it, then restart`, "Cancel"],
+        defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
+      if (r === (purpose === "quit" ? 2 : 1)) return "cancel";      // the user's Cancel stands, whatever happened meanwhile
+      if (changed()) return changed();
+      if (purpose === "quit" && r === 1) return "detach";
+      if (r !== 0) return "cancel";
+      showShell({ state: "stopping", title: `Waiting for ${a.busy} to finish…` });
+      await waitWhile(async () => {
+        if (gone(s) || (purpose === "restart" && quitRequested)) return false;
+        const b = await activity(); return !b || !!b.busy;
+      }, 15 * 60000, 1500);
+      if (purpose === "restart" && quitRequested) return "cancel";
+      continue;
+    }
+    if (a && a.jobs.length) {
+      const r = await ask({ type: "question", title: "A job is still running",
+        message: a.jobs.length === 1 ? "A job is still running." : `${a.jobs.length} jobs are still running.`,
+        detail: purpose === "quit"
+          ? `${describeJobs(a.jobs)}\n\nKeep the server running in the background and the job carries on; `
+            + "opening Audiobook Studio again picks it back up. Or stop the job: what it finished so far is kept."
+          : `${describeJobs(a.jobs)}\n\nRestarting stops it; what it finished so far is kept.`,
+        buttons: purpose === "quit" ? ["Keep running in the background", "Stop the job and quit", "Cancel"] : ["Stop the job and restart", "Cancel"],
+        defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
+      if (r === (purpose === "quit" ? 2 : 1)) return "cancel";      // the user's Cancel stands, whatever happened meanwhile
+      if (changed()) return changed();
+      if (purpose === "quit" && r === 0) return "detach";
+      if ((purpose === "quit" && r !== 1) || (purpose !== "quit" && r !== 0)) return "cancel";
+      showShell({ state: "stopping", title: "Stopping the job…", detail: "Waiting for it to save what it finished." });
+      await cancelJobsAndWait(s, a.jobs);
+      return changed() || "stop";
+    }
+    // The server did not say. Never read that as "nothing running".
+    const r = await ask({ type: "warning", title: "Could not check for running jobs",
+      message: "The server did not say whether a job is running.",
+      detail: `It may be busy. Stopping it ends any job it is running; what a job finished so far is kept.`,
+      buttons: purpose === "quit" ? ["Keep the server running", `Stop the server and ${verb}`, "Cancel"] : [`Stop the server and ${verb}`, "Cancel"],
+      defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
+    if (r === (purpose === "quit" ? 2 : 1)) return "cancel";
+    if (changed()) return changed();
+    if (purpose === "quit") return r === 0 ? "detach" : r === 1 ? "stop" : "cancel";
+    return r === 0 ? "stop" : "cancel";
+  }
+}
+
+// -- quitting --------------------------------------------------------------
+
+async function confirmQuit() {
+  // A download from our own server finishes in a second or two; let it.
+  await waitWhile(async () => downloads.size > 0, 10000, 200);
+  const s = server;
+  // Not ours: closing the window leaves that server exactly as it was.
+  if (!s) return true;
+  stopMonitor();
+  if (s.starting) {
+    showShell({ state: "stopping", title: "Waiting for the server container to start…" });
+    await s.starting.catch(() => {});
+  }
+  const choice = await clearToStop(s, "quit");
+  if (choice === "cancel") { backToStudio(); return false; }
+  if (choice === "detach") { s.detach(); if (server === s) server = null; return true; }
+  if (s instanceof backend.ComposeServer) await stopModelServers(s);
+  showShell({ state: "stopping", title: "Stopping the server…" });
+  s.onExit = null;
+  if (server === s) server = null;
+  seenStudio = false;
+  try { await s.stop(); }
+  catch (err) {
+    await ask({ type: "error", title: "The server is still running", message: "The server container could not be stopped.",
+      detail: `${err.message}\n\nOpening Audiobook Studio again picks it back up.`, buttons: ["Quit"], defaultId: 0 });
+  }
+  return true;
+}
+
+// The app started the whole stack, so quitting stops the whole stack. Asked
+// of the server first (it knows every model server and profile); when it
+// refuses because a cancelled job is still winding down, wait for that; when
+// it cannot be asked at all, stop them from here. Never left running silently.
+async function stopModelServers(s) {
+  showShell({ state: "stopping", title: "Stopping the model servers…" });
+  let code = (await backend.probe(backend.PORT, 2500)).state === "studio" ? await post("/api/model-servers/stop", 150000) : null;
+  if (code === 409) {
+    showShell({ state: "stopping", title: "Waiting for the job to stop…", detail: "It saves what it finished first." });
+    await waitWhile(async () => { const a = await activity(); return !!a && (a.jobs.length > 0 || !!a.busy); }, 3 * 60000, 1500);
+    showShell({ state: "stopping", title: "Stopping the model servers…" });
+    code = await post("/api/model-servers/stop", 150000);
+  }
+  if (code === 200) return;
+  const project = path.basename(path.dirname(s.composeFile));
+  const r = await s.stopModelServersFromHost(project);
+  if (!r.ok) {
+    await ask({ type: "warning", title: "The model servers are still running", message: "The model servers could not be stopped.",
+      detail: `They keep their memory on the GPU until stopped (podman stop on the ${project} containers).\n\n${r.out.trim().slice(-600)}`,
+      buttons: ["Quit"], defaultId: 0 });
+  }
+}
+
+// One restart at a time, never during a quit; a quit waits for it to finish.
+function restartServer() {
+  if (quitInProgress || quitting) return Promise.resolve();
+  if (!restartInProgress) restartInProgress = doRestart().finally(() => { restartInProgress = null; });
+  return restartInProgress;
+}
+
+async function doRestart() {
+  const s = server;
+  if (!s) return;
+  stopMonitor();
+  const choice = await clearToStop(s, "restart");
+  if (quitRequested) return;                       // the quit decides what happens to the server now
+  if (choice === "cancel") { backToStudio(); return; }
+  showShell({ state: "stopping", title: "Restarting the server…" });
+  s.onExit = null;
+  if (server === s) server = null;
+  seenStudio = false;
+  try { await s.stop(); }
+  catch (err) { server = s; return failed("The server could not be restarted", err.message, { canOpenLog: true }); }
+  await connect();
+}
+
+// -- the window ------------------------------------------------------------
+
+function isStudioUrl(url) {
+  try { return new URL(url).origin === ORIGIN; } catch { return false; }
+}
+function isExternal(url) {
+  try { return ["http:", "https:", "mailto:"].includes(new URL(url).protocol) && !isStudioUrl(url); } catch { return false; }
+}
+
+function secure(contents) {
+  contents.on("will-navigate", (event, url) => {
+    if (isStudioUrl(url) || url === SHELL_URL) return;
+    event.preventDefault();
+    if (isExternal(url)) openExternal(url);
+  });
+  contents.on("will-redirect", (event, url) => {
+    if (!isStudioUrl(url) && url !== SHELL_URL) event.preventDefault();
+  });
+  contents.on("will-attach-webview", event => event.preventDefault());
+  // target=_blank: Studio pages open in a second app window with the same
+  // locks; the web opens in the browser.
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isStudioUrl(url)) {
+      return { action: "allow", overrideBrowserWindowOptions: { ...windowOptions(), show: !TEST.hidden } };
+    }
+    if (isExternal(url)) openExternal(url);
+    return { action: "deny" };
+  });
+  if (contents.getType() === "window") contents.on("context-menu", (_event, params) => editMenu(contents, params));
+}
+
+function windowOptions() {
+  return {
+    width: 1440, height: 920, minWidth: 900, minHeight: 600,
+    backgroundColor: "#121316", title: "Audiobook Studio",
+    icon: path.join(__dirname, "..", "build", "icon.png"),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
+      spellcheck: true,
+    },
+  };
+}
+
+// Electron has no right-click menu of its own: without this, a text box has
+// no copy/paste by mouse and spelling mistakes have no suggestions.
+function editMenu(contents, params) {
+  const items = [];
+  for (const word of params.dictionarySuggestions || []) {
+    items.push({ label: word, click: () => contents.replaceMisspelling(word) });
+  }
+  if (params.misspelledWord) {
+    items.push({ label: "Add to dictionary", click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord) });
+    items.push({ type: "separator" });
+  }
+  if (params.isEditable) {
+    items.push({ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" },
+      { type: "separator" }, { role: "selectAll" });
+  } else if (params.selectionText && params.selectionText.trim()) {
+    items.push({ role: "copy" });
+  }
+  if (params.mediaType === "audio" && params.srcURL && isStudioUrl(params.srcURL)) {
+    items.push({ label: "Save audio as…", click: () => contents.downloadURL(params.srcURL) });
+  }
+  if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(contents) });
+}
+
+// A container's log lives in podman: fetch it into the file first.
+async function openLog() {
+  const source = server || lastLogSource;
+  if (source && source.refreshLog) await source.refreshLog();
+  return shell.openPath(LOG_FILE());
+}
+
+async function chooseFolderFromMenu() {
+  const chosen = await pickServerFolder();
+  if (chosen === false) {
+    await ask({ type: "warning", title: "Not a server folder", message: "That folder has neither compose.studio.yaml nor an executable run.sh.",
+      buttons: ["OK"], defaultId: 0 });
+    return;
+  }
+  if (chosen === null) return;
+  await ask({ type: "info", title: "Server folder", message: `Audiobook Studio starts its server from ${chosen}.`,
+    detail: "It takes effect the next time the app starts a server: after the current one is stopped, or at the next launch.",
+    buttons: ["OK"], defaultId: 0 });
+}
+
+function report(err) {
+  console.error(err);
+  failed("Something went wrong", String(err && err.message || err));
+}
+
+function buildMenu() {
+  const template = [
+    { label: "File", submenu: [
+      { label: "Restart the server", enabled: !!server, click: () => restartServer().catch(report) },
+      { label: "Open the server log", enabled: !!server || fs.existsSync(LOG_FILE()), click: () => openLog() },
+      { label: "Choose the server folder…", click: () => chooseFolderFromMenu().catch(report) },
+      { type: "separator" },
+      { role: "quit" },
+    ] },
+    { role: "editMenu" },
+    { label: "View", submenu: [
+      { role: "reload" }, { role: "forceReload" }, { role: "toggleDevTools" }, { type: "separator" },
+      { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" },
+    ] },
+    { label: "Help", submenu: [
+      { label: "Open the classic interface", enabled: attached, click: () => openClassic() },
+      { label: "About Audiobook Studio", click: () => about() },
+    ] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function openClassic() {
+  const child = new BrowserWindow({ ...windowOptions(), show: !TEST.hidden });
+  child.loadURL(`${ORIGIN}/v2`);
+}
+
+function about() {
+  dialog.showMessageBox(win, {
+    type: "info", title: "About Audiobook Studio", message: `Audiobook Studio ${app.getVersion()}`,
+    detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
+      + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
+      + (SANDBOX_OFF ? "\n\nThe Chromium sandbox is off: this system blocks the user namespaces it needs." : ""),
+    noLink: true,
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({ ...windowOptions(), show: false });
+  win.once("ready-to-show", () => { if (!TEST.hidden) win.show(); });
+  win.on("close", event => {
+    if (quitting) return;
+    event.preventDefault();
+    if (quitInProgress) return;           // one quit at a time; a second X waits for it
+    quitRequested = true;                 // a restart in progress stops waiting and gives way
+    quitInProgress = Promise.resolve(restartInProgress).then(() => confirmQuit()).catch(err => { console.error(err); return true; });
+    quitInProgress.then(ok => {
+      quitInProgress = null;
+      quitRequested = false;
+      if (ok) { quitting = true; stopMonitor(); app.quit(); }
+    });
+  });
+  win.on("closed", () => { win = null; });
+  // A Studio page that fails to load (the server died between the probe and
+  // the load) goes back through connect() instead of showing a blank window --
+  // three times at most, so a server that answers the probe but cannot serve
+  // the page does not loop.
+  let loadFailures = 0;
+  win.webContents.on("did-finish-load", () => { if (isStudioUrl(win.webContents.getURL())) loadFailures = 0; });
+  win.webContents.on("did-fail-load", (_event, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || !isStudioUrl(url) || quitting || quitInProgress) return;
+    if (++loadFailures > 3) return failed("The interface could not be loaded", `${desc} (${code}) loading ${url}.`);
+    connect().catch(report);
+  });
+  win.loadFile(SHELL_PAGE);
+}
+
+// -- IPC -------------------------------------------------------------------
+
+function fromShell(event) { return event.senderFrame && event.senderFrame.url === SHELL_URL; }
+function fromStudio(event) { return event.senderFrame && isStudioUrl(event.senderFrame.url); }
+
+function registerIpc() {
+  ipcMain.handle("shell:hello", event => (fromShell(event) ? status : null));
+  ipcMain.handle("shell:action", async (event, action) => {
+    if (!fromShell(event)) return;
+    if ((quitting || quitInProgress) && action !== "openLog") return;   // a quit decides the server's fate
+    if (action === "retry" || action === "start" || action === "wait") return connect();
+    if (action === "restart") return restartServer();
+    if (action === "quit") return win && win.close();
+    if (action === "openLog") return openLog();
+    if (action === "continue") return lastIdentity ? openStudio(lastIdentity) : connect();
+    if (action === "locate") {
+      const chosen = await pickServerFolder();
+      if (chosen === null) return;
+      if (chosen === false) {
+        return showShell({ ...status, detail: "That folder has neither compose.studio.yaml nor an executable run.sh -- pick one of those folders." });
+      }
+      return connect();
+    }
+  });
+
+  // The web interface's folder pickers. Returns a host path or null; the
+  // server still validates whatever comes back.
+  ipcMain.handle("desktop:pickFolder", async (event, opts) => {
+    if (!fromStudio(event)) return null;
+    const o = opts && typeof opts === "object" ? opts : {};
+    if (TEST.pick) return TEST.pick;
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const { canceled, filePaths } = await dialog.showOpenDialog(parent, {
+      title: typeof o.title === "string" ? o.title.slice(0, 200) : "Choose a folder",
+      defaultPath: typeof o.start === "string" && path.isAbsolute(o.start) ? o.start : undefined,
+      buttonLabel: typeof o.chooseLabel === "string" ? o.chooseLabel.slice(0, 60) : undefined,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return canceled || !filePaths.length ? null : filePaths[0];
+  });
+}
+
+// Downloads come only from our own server. Electron shows no download bar,
+// so progress goes to the taskbar and the outcome to the page that asked.
+function handleDownload(_event, item, contents) {
+  if (!isStudioUrl(item.getURL())) { item.cancel(); return; }
+  if (TEST.downloads) item.setSavePath(path.join(TEST.downloads, item.getFilename()));
+  else item.setSaveDialogOptions({ title: "Save as", defaultPath: path.join(app.getPath("downloads"), item.getFilename()) });
+  downloads.add(item);
+  item.on("updated", () => {
+    const total = item.getTotalBytes();
+    if (win && total) win.setProgressBar(item.getReceivedBytes() / total);
+  });
+  item.once("done", (_e, state) => {
+    downloads.delete(item);
+    if (win) win.setProgressBar(-1);
+    if (state === "cancelled" || !contents || contents.isDestroyed() || !isStudioUrl(contents.getURL())) return;
+    contents.send("desktop:download", { state, file: item.getFilename(), path: state === "completed" ? item.getSavePath() : null });
+  });
+}
+
+// -- startup ---------------------------------------------------------------
+
+// Electron's single-instance lock lets two launches through when they start
+// within milliseconds of each other (seen: both held it, two servers started).
+// This one cannot: the file is created exclusively, and a holder is only
+// believed while a process of this app's executable has that pid.
+const INSTANCE_LOCK = () => userPath("instance.lock");
+
+function lockHolderAlive(pid) {
+  if (!pid || !backend.alive(pid)) return false;
+  try { return path.basename(fs.readlinkSync(`/proc/${pid}/exe`)) === path.basename(process.execPath); }
+  // Unreadable: another user's process (a reused pid) -- not an instance of
+  // this app, which always runs as the same user. Without /proc a live pid
+  // is all there is to go on.
+  catch { return !fs.existsSync("/proc/self/exe"); }
+}
+
+function claimInstance() {
+  fs.mkdirSync(app.getPath("userData"), { recursive: true });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = fs.openSync(INSTANCE_LOCK(), "wx");
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return true;
+    } catch (e) {
+      if (e.code !== "EEXIST") return true;          // cannot tell; Electron's lock still applies
+      let text = "", age = 0;
+      try { text = fs.readFileSync(INSTANCE_LOCK(), "utf8").trim(); age = Date.now() - fs.statSync(INSTANCE_LOCK()).mtimeMs; } catch { continue; }
+      if (!text && age < 10000) return false;          // being written by the instance that won
+      if (text && lockHolderAlive(Number(text))) return false;
+      // Take the stale file aside atomically and check it is the one judged
+      // stale: a plain unlink could delete a fresh lock another launch had
+      // just created in its place, and then both would run.
+      const aside = `${INSTANCE_LOCK()}.${process.pid}.stale`;
+      try { fs.renameSync(INSTANCE_LOCK(), aside); } catch { continue; }
+      let moved = "";
+      try { moved = fs.readFileSync(aside, "utf8").trim(); } catch { /* */ }
+      if (moved !== text) {                             // a live lock: put it back and give way
+        try { fs.linkSync(aside, INSTANCE_LOCK()); } catch { /* a third launch holds it now */ }
+        try { fs.unlinkSync(aside); } catch { /* */ }
+        return false;
+      }
+      try { fs.unlinkSync(aside); } catch { /* */ }
+    }
+  }
+  return false;
+}
+
+function releaseInstance() {
+  try { if (fs.readFileSync(INSTANCE_LOCK(), "utf8").trim() === String(process.pid)) fs.unlinkSync(INSTANCE_LOCK()); } catch { /* */ }
+}
+
+// The losing instance must not reach any of the startup below: Electron still
+// emits ready after an early quit, and connect() would start a second server.
+const electronLock = app.requestSingleInstanceLock();
+if (!electronLock || !claimInstance()) {
+  if (electronLock) console.error(`Another Audiobook Studio is running (${INSTANCE_LOCK()}).`);
+  app.exit(0);
+} else {
+  app.on("will-quit", releaseInstance);
+  app.on("second-instance", () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+
+  registerIpc();
+
+  app.whenReady().then(() => {
+    const ses = session.defaultSession;
+    // Nothing in the app needs a camera, microphone, location or notifications.
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    ses.setPermissionCheckHandler(() => false);
+    ses.on("will-download", handleDownload);
+    app.on("web-contents-created", (_event, contents) => secure(contents));
+    buildMenu();
+    createWindow();
+    connect().catch(report);
+  });
+
+  app.on("window-all-closed", () => app.quit());
+
+  // Quit from the menu or a signal: same rules as closing the window.
+  app.on("before-quit", event => {
+    if (quitting) return;
+    event.preventDefault();
+    if (win) win.close();
+    else { quitting = true; app.quit(); }
+  });
+}

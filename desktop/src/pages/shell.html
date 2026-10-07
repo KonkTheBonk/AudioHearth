@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+<title>Audiobook Studio</title>
+<link rel="stylesheet" href="shell.css">
+</head>
+<body>
+<main class="card" aria-live="polite">
+  <div class="mark"><img src="../../build/icon.png" alt="" width="44" height="44"></div>
+  <div class="spinner" id="spinner"></div>
+  <h1 id="title">Starting Audiobook Studio…</h1>
+  <p id="detail"></p>
+  <pre id="log" hidden></pre>
+  <div class="actions">
+    <button id="act-openLog" hidden>Open the server log</button>
+    <button id="act-locate" class="primary" hidden>Choose the folder…</button>
+    <button id="act-start" class="primary" hidden>Start the server</button>
+    <button id="act-retry" class="primary" hidden>Retry</button>
+    <button id="act-continue" hidden>Open Studio anyway</button>
+    <button id="act-wait" class="primary" hidden>Check again</button>
+    <button id="act-restart" hidden>Restart the server</button>
+    <button id="act-quit" hidden>Quit</button>
+  </div>
+</main>
+<script src="shell.js"></script>
+</body>
+</html>

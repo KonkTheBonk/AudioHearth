@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Stands in for podman: inspect answers from the fake container's pid, with
+# the stderr noise the real one prints on this machine. FAKE_INSPECT=garbage:
+# an answer that is neither true nor false (a podman too busy to say).
+echo 'level=warning msg="Error descending into path /dev/vboxusb"' >&2
+case "$1" in
+  inspect)
+    if [ "$FAKE_INSPECT" = garbage ]; then echo "Error: something odd" >&2; exit 125; fi
+    if [ -f "$FAKE_STATE" ] && kill -0 "$(cat "$FAKE_STATE")" 2>/dev/null; then echo true
+    else echo "Error: no such object: \"audiobook-studio\"" >&2; exit 125; fi ;;
+  logs) echo "fake container log" ;;
+  rm) [ "$FAKE_STUCK" = 1 ] && exit 125; [ -f "$FAKE_STATE" ] && kill "$(cat "$FAKE_STATE")" 2>/dev/null; rm -f "$FAKE_STATE" ;;
+  ps) [ -n "$FAKE_MODEL_IDS" ] && echo "$FAKE_MODEL_IDS"; echo "$*" >> "${FAKE_STATE}.calls" ;;
+  stop) echo "$*" >> "${FAKE_STATE}.calls" ;;
+esac

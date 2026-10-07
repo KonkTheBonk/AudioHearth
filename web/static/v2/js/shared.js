@@ -46,7 +46,17 @@ export async function showScript(label) {
 // can't help: it hands over file CONTENT, not a path the server can read.
 // The server lists directories (GET /api/browse, allowlist-gated) and this
 // walks them. Resolves to the chosen path, or null.
+// In the desktop app: the system's own folder dialog (desktop/src/preload.js).
+// It opens where the in-app picker would (the server's default, the projects
+// root), and the hint goes in its title -- GTK dialogs have nowhere else.
+async function desktopPick({ title, hint, start, chooseLabel }) {
+  let from = start;
+  if (!from) { try { from = (await api("/api/browse")).path; } catch { /* the dialog's own default */ } }
+  return window.desktop.pickFolder({ title: hint ? `${title} -- ${hint}` : title, start: from, chooseLabel });
+}
+
 export function pickFolder({ title, hint = "", start = null, chooseLabel = "Use this folder" }) {
+  if (window.desktop?.pickFolder) return desktopPick({ title, hint, start, chooseLabel });
   return new Promise(resolve => {
     const el = openModal({
       title: esc(title), lede: esc(hint), wide: true,

@@ -71,6 +71,33 @@ Open <http://localhost:8000> and click **New project** in the project menu at th
 
 There is also a CLI (`main.py`) covering steps 1–2, and thin per-step wrappers in `scripts/voice_pipeline/`.
 
+### Desktop app
+
+`desktop/` is an Electron window around the same interface, the first step towards an installable app. It needs Node.js 22 or newer:
+
+```bash
+cd desktop && npm install
+npm start          # run it from this checkout
+npm run dist       # build dist/Audiobook-Studio-<version>-x86_64.AppImage
+```
+
+It uses a server already running on port 8000. Otherwise it starts one, in one of two ways:
+
+- **The container stack** (a folder with `compose.studio.yaml`, from `$AUDIOBOOK_STUDIO_STACK` or picked once): `podman-compose up` of the server's container, which then starts the loaded project's model servers itself. Quitting stops both.
+- **A checkout's `./run.sh`** (`$AUDIOBOOK_STUDIO_REPO`, the checkout the app sits in, or one picked once), for development.
+
+Quitting stops only what the app started. If a job is still running, it asks whether to leave the server running in the background; opening the app again picks it back up.
+
+### The server as a container image
+
+`deploy/studio/Containerfile` packages the server and every tool it calls (ffmpeg, pandoc, poppler, Calibre, unrar, lightnovel-crawler, a Podman client):
+
+```bash
+podman build -f deploy/studio/Containerfile -t localhost/audiobook-studio:dev .
+```
+
+`AUDIOBOOK_STATE_DIR` names the folder holding what the server writes about the machine (`web/config.json`, `endpoints.json`, the local bad-seed lists, logs). It keeps a checkout's layout and defaults to the checkout. This first version runs exactly as `./run.sh` does on the machine it was built for: host network, the host's folders at their own paths, and the host's Podman socket so it can recreate the model servers. It is not portable yet.
+
 ## Tests
 
 There is no test framework or test dependency. Each file is self-contained and runs directly; its docstring says what it covers.
@@ -78,6 +105,7 @@ There is no test framework or test dependency. Each file is self-contained and r
 ```bash
 .venv/bin/python tests/test_speaker_matching.py                               # one file
 for t in tests/test_*.py; do .venv/bin/python "$t" || echo "FAILED $t"; done  # all of them
+(cd desktop && npm test)                                                       # the desktop app (random ports, never 8000)
 ```
 
 Trust the exit code, not the output. Every test is built from a real label, route or reproduced failure from this project rather than a synthetic one, so a regression reads as a concrete story instead of an assertion number.

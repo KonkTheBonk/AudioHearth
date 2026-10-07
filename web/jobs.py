@@ -260,6 +260,21 @@ def list_active() -> list:
         return [j.id for j in _jobs.values() if j.status == "running"]
 
 
+def exclusive_holder():
+    """What holds exclusive() right now ("switch projects", ...), or None.
+    Not a job -- nothing to cancel -- but stopping the server mid-way leaves
+    containers half recreated, so the desktop app must wait for it."""
+    with _lock:
+        return _exclusive["what"]
+
+
+def running() -> list:
+    """Every running job, any book: [{job_id, kind, book}]."""
+    with _lock:
+        return [{"job_id": j.id, "kind": j.kind, "book": j.book_name}
+                for j in _jobs.values() if j.status == "running"]
+
+
 def active_for_book(book_name: str) -> list:
     """Running jobs for one book -- lets the UI, on page load or after
     ingest, discover "there's already a job going, re-attach to it" instead

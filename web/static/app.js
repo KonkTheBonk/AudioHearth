@@ -533,9 +533,9 @@ document.getElementById("open-project-btn").addEventListener("click",
   () => reportFailure(openProjectFromFolder()));
 
 document.getElementById("new-project-btn").addEventListener("click", async () => {
-  const name = prompt("Name for the new project (this becomes the folder name):");
+  const name = await askText("Name for the new project (this becomes the folder name):");
   if (!name) return;
-  const root = prompt("Where should it live?", state.projects ? state.projects.root : "");
+  const root = await askText("Where should it live?", state.projects ? state.projects.root : "");
   if (!root) return;
   const status = document.getElementById("project-status");
   status.textContent = "Creating...";
@@ -559,7 +559,7 @@ document.getElementById("archive-project-btn").addEventListener("click", async (
   // Outside the projects root by default: an archive sitting beside the
   // projects gets listed as one, backed up into the next archive, and swept
   // by anything that cleans a project folder.
-  const dest = prompt("Write the archive where?", `${info.root}/${name}.tar`);
+  const dest = await askText("Write the archive where?", `${info.root}/${name}.tar`);
   if (!dest) return;
   const status = document.getElementById("project-status");
   try {
@@ -585,7 +585,7 @@ document.getElementById("archive-project-btn").addEventListener("click", async (
 
 document.getElementById("restore-project-btn").addEventListener("click", async () => {
   const info = state.projects;
-  const source = prompt("Path to a project archive (.tar):", info ? `${info.root}/` : "");
+  const source = await askText("Path to a project archive (.tar):", info ? `${info.root}/` : "");
   if (!source) return;
   const status = document.getElementById("project-status");
   try {
@@ -3380,6 +3380,60 @@ async function volumeImpactText(volume) {
 // Deliberately a typed confirmation, not a yes/no: removing a book can
 // destroy many hours of rendered narration, and that is unrecoverable
 // without a full re-run.
+
+// prompt(), as an in-page dialog. The desktop app's window (Electron) does not
+// implement window.prompt -- it returns nothing, so every flow built on it
+// silently did nothing there. Resolves to the text, or null when cancelled.
+function askText(message, value = "") {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "ab-modal-backdrop";
+    const modal = document.createElement("div");
+    modal.className = "ab-modal";
+    modal.style.maxWidth = "560px";
+    const text = document.createElement("div");
+    text.className = "ab-modal-sub";
+    text.style.whiteSpace = "pre-line";
+    text.textContent = message;
+    const input = document.createElement("input");
+    input.className = "input";
+    input.style.width = "100%";
+    input.value = value;
+    const actions = document.createElement("div");
+    actions.className = "ab-modal-actions";
+    const cancel = document.createElement("button");
+    cancel.className = "btn btn-secondary";
+    cancel.textContent = "Cancel";
+    cancel.dataset.readOnlyOk = "";
+    const ok = document.createElement("button");
+    ok.className = "btn btn-primary";
+    ok.textContent = "OK";
+    actions.append(cancel, ok);
+    modal.append(text, input, actions);
+    backdrop.appendChild(modal);
+    const finish = (answer) => {
+      backdrop.remove();
+      document.removeEventListener("keydown", onKeydown, true);
+      resolve(answer);
+    };
+    // Enter submits only from the text box: on a focused Cancel it must
+    // cancel, as prompt() did -- confirmDestructive deletes a book on OK.
+    function onKeydown(ev) {
+      if (ev.key === "Escape") { ev.stopPropagation(); ev.preventDefault(); finish(null); }
+    }
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); finish(input.value); }
+    });
+    document.addEventListener("keydown", onKeydown, true);
+    backdrop.addEventListener("click", (ev) => { if (ev.target === backdrop) finish(null); });
+    cancel.addEventListener("click", () => finish(null));
+    ok.addEventListener("click", () => finish(input.value));
+    document.body.appendChild(backdrop);
+    input.focus();
+    input.select();
+  });
+}
+
 async function confirmDestructive(volume, verb) {
   const word = verb.toUpperCase();
   let info;
@@ -3388,7 +3442,7 @@ async function confirmDestructive(volume, verb) {
   } catch (e) {
     info = { title: `Book ${volume}`, summary: "unknown contents" };
   }
-  const answer = prompt(
+  const answer = await askText(
     `${verb} Book ${volume} — ${info.title}?\n\nThis deletes: ${info.summary}.\n` +
     `Characters, voices and emotion packs are kept.\n\n` +
     `Type ${word} to confirm:`);
@@ -5543,7 +5597,7 @@ async function pickVoiceSource(title, needs) {
   }
   let book = usable[0];
   if (usable.length > 1) {
-    const which = prompt(`That folder holds more than one book:\n\n${usable.map(b => b.book).join("\n")}\n\nWhich one?`, usable[0].book);
+    const which = await askText(`That folder holds more than one book:\n\n${usable.map(b => b.book).join("\n")}\n\nWhich one?`, usable[0].book);
     if (!which) return null;
     book = usable.find(b => b.book === which);
     if (!book) { alert(`${which} is not one of them.`); return null; }

@@ -1,0 +1,47 @@
+{
+  "name": "audiobook-studio-desktop",
+  "productName": "Audiobook Studio",
+  "version": "0.1.0",
+  "description": "Desktop shell for Audiobook Studio",
+  "author": "KonkTheBonk",
+  "desktopName": "audiobook-studio.desktop",
+  "private": true,
+  "main": "src/main.js",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "env -u ELECTRON_RUN_AS_NODE electron .",
+    "test": "node --test test/",
+    "dist": "electron-builder --linux AppImage"
+  },
+  "devDependencies": {
+    "electron": "44.5.1",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "io.github.konkthebonk.audiobookstudio",
+    "productName": "Audiobook Studio",
+    "artifactName": "Audiobook-Studio-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "synopsis": "Turn novels into multi-voice audiobooks",
+      "syncDesktopName": true,
+      "executableName": "audiobook-studio"
+    },
+    "appImage": {
+      "executableArgs": []
+    }
+  }
+}

@@ -12,15 +12,16 @@ from pathlib import Path
 import fileio
 import projects
 import vault
+import app_paths
 
-CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+CONFIG_PATH = app_paths.state("web", "config.json")
 
 # Only the fallback for a config.json that doesn't exist yet or omits the key:
 # once the UI has saved a vault_path, load() below overrides this with it.
 # Resolution (env -> saved config -> ~/AudioBookVault) lives in lib/vault.py so
 # the CLI scripts and this server agree on where the vault is.
 DEFAULT_VAULT = str(vault.default_vault())
-DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "data"
+DEFAULT_OUTPUT_DIR = app_paths.state("web", "data")
 
 
 def _defaults() -> dict:

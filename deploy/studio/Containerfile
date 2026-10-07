@@ -1,0 +1,68 @@
+# Audiobook Studio's web server as an image -- stage A of local/Deploy_Plan.md.
+#
+#   podman build -f deploy/studio/Containerfile -t localhost/audiobook-studio:dev .
+#
+# Built from the repository root (the build context). It holds the code and
+# every tool the server shells out to; everything the server writes lives
+# outside it, in AUDIOBOOK_STATE_DIR and the mounted projects (see
+# compose.studio.yaml beside this file).
+#
+# Stage A runs exactly as ./run.sh does on this machine: host network (the
+# model servers stay at localhost:<port>, the origin guard keeps port 8000),
+# the host's folders at their own paths, and the host's rootless Podman
+# socket so project switches and setup applies can still recreate the model
+# containers. None of that is portable yet; stage B removes it.
+
+FROM docker.io/library/python:3.14-slim@sha256:cfe2e24a75302a15934d37c2d86412893c0aa934dc3a97cbb439d04c01890ca9
+
+# Import and export tools, all the ones lib/ calls:
+#   ffmpeg/ffprobe  narration, mastering, export, archive
+#   pandoc          .docx/.odt/.rtf import (formater.py)
+#   poppler-utils   pdftotext for .pdf import
+#   calibre         ebook-convert for .mobi/.azw3 (and lightnovel-crawler's output)
+#   unrar           .rar/.cbr import -- Debian keeps it in non-free
+#   firefox-esr     lightnovel-crawler's headless browser, for sites behind a
+#                   challenge page (its "auto" mode tries Firefox first)
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ffmpeg pandoc poppler-utils calibre unrar firefox-esr ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+# Talks to the HOST's Podman through its socket; the static remote client
+# needs no daemon or storage of its own. Same version as the host's Podman.
+ARG PODMAN_VERSION=6.1.3
+ARG PODMAN_REMOTE_SHA256=23ee4f71873810a864389b78ffe0d7536296432bb96d0c2acfbbfc7d50ee9c1b
+RUN curl -fsSL -o /tmp/podman-remote.tar.gz \
+      "https://github.com/containers/podman/releases/download/v${PODMAN_VERSION}/podman-remote-static-linux_amd64.tar.gz" \
+ && echo "${PODMAN_REMOTE_SHA256}  /tmp/podman-remote.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/podman-remote.tar.gz -C /tmp \
+ && install -m 0755 /tmp/bin/podman-remote-static-linux_amd64 /usr/local/bin/podman \
+ && rm -rf /tmp/podman-remote.tar.gz /tmp/bin
+
+# lightnovel-crawler in its own environment: it is an application with its
+# own dependency tree (crawler.py runs it as a program, never imports it).
+RUN python -m venv /opt/lncrawl \
+ && /opt/lncrawl/bin/pip install --no-cache-dir lightnovel-crawler==4.14.0 \
+ && ln -s /opt/lncrawl/bin/lncrawl /usr/local/bin/lncrawl \
+ && /opt/lncrawl/bin/python -c "from scraper.browsers import pick_firefox; assert pick_firefox(), 'lncrawl finds no Firefox'"
+
+COPY deploy/studio/requirements.lock.txt /tmp/requirements.lock.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.lock.txt podman-compose==1.6.0 \
+ && rm /tmp/requirements.lock.txt
+
+COPY . /app
+
+ENV PYTHONPATH=/app/lib:/app/web \
+    PYTHONUNBUFFERED=1 \
+    AUDIOBOOK_STATE_DIR=/state \
+    CONTAINER_HOST=unix:///run/podman/podman.sock \
+    QT_QPA_PLATFORM=offscreen
+
+WORKDIR /app/web
+HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8000/api/identity >/dev/null || exit 1
+
+# run.sh's uvicorn line, minus the venv it looks for.
+CMD ["python", "-m", "uvicorn", "server:app", "--app-dir", "/app/web", \
+     "--host", "127.0.0.1", "--port", "8000", "--timeout-graceful-shutdown", "5"]

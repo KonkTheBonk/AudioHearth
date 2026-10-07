@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Stands in for podman-compose in the tests: `up -d` starts the fake server as
+# "the container", `down` stops it (unless FAKE_STUCK=1: a container that will
+# not go).
+state="$FAKE_STATE"
+case " $* " in
+  *" up "*)
+    FAKE_CONTAINER=1 FAKE_INSTANCE="c$RANDOM" setsid node "$(dirname "$0")/../fake-server.js" "$FAKE_PORT" >/dev/null 2>&1 &
+    echo $! > "$state"; echo "audiobook-studio" ;;
+  *" down "*)
+    if [ "$FAKE_STUCK" = 1 ]; then echo "Error: container is stuck" >&2; exit 125; fi
+    [ -f "$state" ] && kill "$(cat "$state")" 2>/dev/null; rm -f "$state"; echo "down" ;;
+esac

@@ -37,6 +37,7 @@ import projects
 import seed_registry
 import tts_mounts
 import vault
+import app_paths
 
 # Everything under web/data belonging to one book. Globbed rather than listed
 # because the set has grown -- .txt, .chapters.json, .volumes.json,
@@ -68,7 +69,7 @@ def sources(book_name: str, vault_path=None, data_dir=None) -> dict:
     vault_path = Path(vault_path) if vault_path else vault.default_vault()
     # The RAW configured value, deliberately not config.output_dir() -- that
     # one redirects into the project, which is the thing being created here.
-    default_data = Path(__file__).resolve().parent.parent / "web" / "data"
+    default_data = app_paths.state("web", "data")
     data_dir = Path(data_dir) if data_dir else Path(projects.configured("output_dir", str(default_data)))
     return {
         "notes": vault_path / book_name,

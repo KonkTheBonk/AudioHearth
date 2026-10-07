@@ -52,12 +52,13 @@ import audio_backend
 import fileio
 import projects
 import vault
+import app_paths
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SHIPPED_BAD_PATH = _REPO_ROOT / "bad_seeds.json"
-LOCAL_BAD_PATH = _REPO_ROOT / "web" / "bad_seeds.local.json"
-BREEZE_LOCAL_BAD_PATH = _REPO_ROOT / "web" / "bad_seeds.breeze.local.json"
+LOCAL_BAD_PATH = app_paths.state("web", "bad_seeds.local.json")
+BREEZE_LOCAL_BAD_PATH = app_paths.state("web", "bad_seeds.breeze.local.json")
 
 # Pre-migration fallback only. Still read (and still written, while no project
 # is loaded) so an install that has not migrated behaves exactly as before.

@@ -316,6 +316,14 @@ def path_restricted() -> bool:
     return bool(READ_ONLY or PASSWORD or LINK_TOKEN) or _flag("AUDIOBOOK_RESTRICT_PATHS")
 
 
+def host_roots() -> list[Path]:
+    """The folders shared with the host when this server runs in a container
+    (AUDIOBOOK_HOST_ROOTS, colon-separated; set by ai-tts/compose.studio.yaml).
+    Anything else is the container's own filesystem: a project, archive or
+    upload written there reports success and is gone at the next `down`."""
+    return [Path(p).resolve() for p in (os.environ.get("AUDIOBOOK_HOST_ROOTS") or "").split(":") if p.strip()]
+
+
 def check_path(value: str, field: str) -> str:
     """Validate a user-supplied absolute path, returning it normalized.
 
@@ -332,6 +340,11 @@ def check_path(value: str, field: str) -> str:
     if not path.is_absolute():
         raise ValueError(f"{field} must be an absolute path.")
     resolved = path.resolve()
+    shared = host_roots()
+    if shared and not any(resolved == r or r in resolved.parents for r in shared):
+        listed = ", ".join(str(r) for r in shared)
+        raise ValueError(f"{resolved} is not a folder the Studio container shares with this computer "
+                         f"({listed}). Pick a folder inside one of those.")
     if not path_restricted():
         return str(resolved)
     roots = allowed_roots()
@@ -356,6 +369,9 @@ def browse_roots() -> list[str]:
     """
     if path_restricted():
         return [str(r) for r in allowed_roots()]
+    if host_roots():
+        # In the container: only what is shared exists for real.
+        return [str(r) for r in host_roots() if r.is_dir()]
     seen, roots = set(), []
     def add(candidate):
         try:

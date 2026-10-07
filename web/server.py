@@ -14,12 +14,15 @@ import hashlib
 import json
 import logging
 import logging.handlers
+import os
 import re
 import shutil
 import subprocess
+import threading
 import time
+import tomllib
 import uuid
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -86,7 +89,42 @@ _SOURCE_ROOTS = [Path(__file__).resolve().parent.parent / "lib",
                  Path(__file__).resolve().parent]
 _SOURCE_SNAPSHOT = code_version.snapshot(_SOURCE_ROOTS)
 
-app = FastAPI(title="Audiobook Studio backend")
+# The desktop app's container (ai-tts/compose.studio.yaml) sets this: there
+# the app starts this server and nothing else, and the server brings up the
+# model servers the loaded project's setup asks for -- the same rebind a
+# project load does, so links, setups and mounts cannot disagree. In the
+# background, under the switch lock: /api/identity reports it as `busy`
+# meanwhile, and the desktop app waits for it before showing the interface.
+START_MODEL_SERVERS = os.environ.get("AUDIOBOOK_START_MODEL_SERVERS") == "1"
+_stack_error = None       # the model servers could not be started
+_stack_warning = None     # they started, but not as the project's setup asked
+
+
+def _start_model_servers():
+    global _stack_error
+    active = projects.active_project()
+    if active is None:
+        return
+    global _stack_warning
+    try:
+        with jobs.exclusive("start the model servers"):
+            switched = _switch_project(active)
+        bound = tts_mounts.verify_bound(active)
+        problems = [switched.get("note"), bound.get("detail") if bound.get("bound") is False else None]
+        _stack_warning = " ".join(p for p in problems if p) or None
+    except Exception as e:      # HTTPException from the switch, or a job somehow running
+        _stack_error = f"Could not start the model servers for {active.name}: {getattr(e, 'detail', None) or e}"
+        logging.getLogger("uvicorn.error").error(_stack_error)
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    if START_MODEL_SERVERS:
+        threading.Thread(target=_start_model_servers, name="start-model-servers", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Audiobook Studio backend", lifespan=_lifespan)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -162,8 +200,9 @@ def _log_visitor(request: Request, response, verdict: str, elapsed: float) -> No
     would want to notice without having opted in first. Everything else goes
     to AUDIOBOOK_ACCESS_LOG only, so a local run stays as quiet as before.
 
-    /api/status is excluded for the same reason it's excluded from uvicorn's
-    access log: every open tab polls it every 3s and it would bury the rest.
+    /api/status and /api/identity are excluded for the same reason they are
+    excluded from uvicorn's access log: every open tab polls the first, the
+    desktop app's watchdog the second, every 3s, and they would bury the rest.
     """
     who = access.client_description(request.headers, request.client.host if request.client else None)
 
@@ -175,7 +214,7 @@ def _log_visitor(request: Request, response, verdict: str, elapsed: float) -> No
             _visitor_log.warning("DENIED %s %s %s", who, request.method, request.url.path)
         return
 
-    if access.ACCESS_LOG_PATH is None or request.url.path == "/api/status":
+    if access.ACCESS_LOG_PATH is None or request.url.path in ("/api/status", "/api/identity"):
         return
     _visitor_log.info("%s %s %s -> %s (%.0fms)", who, request.method, request.url.path,
                       response.status_code, elapsed * 1000)
@@ -259,11 +298,13 @@ class _QuietPollingFilter(logging.Filter):
     """Uvicorn's access log otherwise logs every /api/status poll (every
     ~3s per open browser tab, for the resource-monitor panel) at the same
     level as everything else -- found live this drowns out real pipeline
-    output in the same terminal. Everything else still logs normally.
+    output in the same terminal. The desktop app's /api/identity watchdog
+    polls at the same rate. Everything else still logs normally.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return "/api/status" not in record.getMessage()
+        message = record.getMessage()
+        return "/api/status" not in message and "/api/identity" not in message
 
 
 logging.getLogger("uvicorn.access").addFilter(_QuietPollingFilter())
@@ -640,20 +681,37 @@ def _switch_project(path: Path) -> dict:
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
         why = ("podman did not respond while recreating the containers"
                if isinstance(e, subprocess.TimeoutExpired) else str(e))
-        if previous is None:
-            back = "There was no previous project to go back to -- check `podman ps`."
-        else:
+        if previous is not None and previous.resolve() == Path(path).resolve():
+            # Reloading the loaded project (the server's own start-up does
+            # this): "switching back" would be the same rebind again, and its
+            # success was reported as a failure. Retry once, unless podman
+            # timed out -- a second hang would double an already long wait.
+            if isinstance(e, subprocess.TimeoutExpired):
+                raise HTTPException(504, f"Could not start the model servers for {path.name}: {why}.")
             try:
-                p_extra, p_stop, _ = _apply_project_files(previous)
-                tts_mounts.switch_to(previous, extra=p_extra, stop=p_stop)
-                back = f"Switched back to {previous.name}; nothing changed."
-            except Exception as e2:
-                back = (f"Switching back to {previous.name} failed too ({e2}) -- check `podman ps`, "
-                        f"then load a project again.")
-        raise HTTPException(504 if isinstance(e, subprocess.TimeoutExpired) else 500,
-                            f"Could not switch to {path.name}: {why}. {back}")
+                targets = tts_mounts.switch_to(path, extra=extra, stop=stop)
+            except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e2:
+                raise HTTPException(500, f"Could not start the model servers for {path.name}: {why}; "
+                                         f"a second attempt failed too ({e2}). Check `podman ps`.")
+            note = ((note + " ") if note else "") + f"The first attempt failed ({why}); the second worked."
+        else:
+            if previous is None:
+                back = "There was no previous project to go back to -- check `podman ps`."
+            else:
+                try:
+                    p_extra, p_stop, _ = _apply_project_files(previous)
+                    tts_mounts.switch_to(previous, extra=p_extra, stop=p_stop)
+                    back = f"Switched back to {previous.name}; nothing changed."
+                except Exception as e2:
+                    back = (f"Switching back to {previous.name} failed too ({e2}) -- check `podman ps`, "
+                            f"then load a project again.")
+            raise HTTPException(504 if isinstance(e, subprocess.TimeoutExpired) else 500,
+                                f"Could not switch to {path.name}: {why}. {back}")
     config.set_project(path, book_name=projects.book_of(path))
     narration.reset_voice_fingerprints()
+    global _stack_error, _stack_warning
+    # The model servers are up now, whatever failed or degraded at start.
+    _stack_error = _stack_warning = None
     return {"mounts": targets, "note": note}
 
 
@@ -1836,6 +1894,54 @@ def test_endpoint(service: str, req: EndpointProbe):
 
 
 # -- resource/job monitor -----------------------------------------------------
+
+
+def _app_version() -> str:
+    try:
+        with open(Path(__file__).resolve().parent.parent / "pyproject.toml", "rb") as f:
+            return tomllib.load(f)["project"]["version"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        return "unknown"
+
+
+APP_VERSION = _app_version()
+# Tells one server process from the next. The pid cannot: in a container
+# every server is pid 1, so a desktop app adopting "its" server by pid would
+# take any later one for it.
+INSTANCE_ID = uuid.uuid4().hex
+# Podman writes this file into every container: how the desktop app tells the
+# container's server from a ./run.sh that took the port first.
+IN_CONTAINER = Path("/run/.containerenv").exists()
+
+
+@app.get("/api/identity")
+async def identity():
+    """Who is answering on this port -- for the desktop app, which must tell
+    its own server from an unrelated one before loading it into a window
+    that has a privileged bridge. Cheap on purpose: /api/status reads NVML
+    and the model servers. `pid` lets the app match the listener to the
+    process it started; `jobs` (every book's, unlike /api/jobs/active) and
+    `busy` (an exclusive operation such as a project switch) are what
+    quitting the app has to warn about.
+
+    async on purpose: the desktop app polls this to tell a dead server from a
+    busy one, and a sync handler waits for a free threadpool worker -- exactly
+    what a busy server does not have."""
+    return {"app": "audiobook-studio", "version": APP_VERSION, "pid": os.getpid(), "instance": INSTANCE_ID,
+            "container": IN_CONTAINER, "jobs": jobs.running(), "busy": jobs.exclusive_holder(),
+            "stack_error": _stack_error, "stack_warning": _stack_warning}
+
+
+@app.post("/api/model-servers/stop")
+def stop_model_servers():
+    """Stop every model server -- the desktop app, quitting, before it stops
+    this server's own container. Refused while anything runs, like a switch."""
+    with _exclusive("stop the model servers"):
+        try:
+            tts_mounts.stop_all()
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            raise HTTPException(500, str(e))
+    return {"stopped": True}
 
 
 @app.get("/api/status")

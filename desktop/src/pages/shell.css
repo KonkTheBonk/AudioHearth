@@ -1,0 +1,38 @@
+/* Same dark palette as the web interface (web/static/v2/v2.css). */
+:root {
+  --bg: #121316; --surface: #191b1f; --surface-2: #1f2226; --border: #2c3036; --border-strong: #3a3f47;
+  --text: #ebe8e3; --text-2: #b9b6b0; --muted: #8b8d93; --accent: #ff8a3d; --danger: #f06a6a;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; display: grid; place-items: center; padding: 24px;
+  background: var(--bg); color: var(--text);
+  font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.card {
+  width: 100%; max-width: 560px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 16px; padding: 28px; text-align: center;
+}
+.mark img { border-radius: 12px; }
+h1 { font-size: 18px; margin: 14px 0 6px; }
+p { color: var(--text-2); margin: 0 0 6px; overflow-wrap: anywhere; }
+body[data-state="error"] h1, body[data-state="stopped"] h1 { color: var(--danger); }
+pre {
+  text-align: left; max-height: 220px; overflow: auto; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--text-2); white-space: pre-wrap; margin: 12px 0 0;
+}
+.actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 18px; }
+button {
+  height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #1d1206; font-weight: 600; }
+[hidden] { display: none !important; }
+.spinner {
+  width: 22px; height: 22px; margin: 14px auto 0; border-radius: 50%;
+  border: 2.5px solid var(--border-strong); border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

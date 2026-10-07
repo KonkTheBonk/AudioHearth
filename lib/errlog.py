@@ -27,6 +27,8 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
+import app_paths
+
 LOG_DIR_NAME = "logs"
 LOG_NAME = "errors.jsonl"
 
@@ -40,8 +42,6 @@ KEEP_ROTATIONS = 3
 # A stack trace is worth having and worth bounding -- the useful part is the
 # last few frames, and an unbounded one turns a line-oriented file into a wall.
 TRACEBACK_CHARS = 4000
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def log_dir() -> Path:
@@ -60,7 +60,7 @@ def log_dir() -> Path:
         pass
     # `local/` is gitignored, so a pre-project install still gets a log and it
     # still never lands in version control.
-    return PROJECT_ROOT / "local" / LOG_DIR_NAME
+    return app_paths.state("local", LOG_DIR_NAME)
 
 
 def log_path() -> Path:

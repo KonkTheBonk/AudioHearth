@@ -153,6 +153,30 @@ def test_browse_roots_never_exceed_the_allowlist_when_restricted():
     assert all(Path(r).is_dir() for r in roots), roots
 
 
+def test_in_the_container_only_shared_folders_are_accepted():
+    """AUDIOBOOK_HOST_ROOTS (set by compose.studio.yaml): a folder outside the
+    host's shared mounts is the container's own filesystem -- an archive or a
+    project written there reported success and vanished at the next `down`.
+    Refused even on a local run, and the picker offers only the shared roots."""
+    shared, outside = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    saved = os.environ.get("AUDIOBOOK_HOST_ROOTS")
+    os.environ["AUDIOBOOK_HOST_ROOTS"] = f"{shared}:/nonexistent-root"
+    try:
+        assert not access.path_restricted()
+        assert access.check_path(str(shared / "Book"), "dest") == str((shared / "Book").resolve())
+        try:
+            access.check_path(str(outside / "Zenith.tar"), "dest")
+            raise AssertionError("a folder the container does not share was accepted")
+        except ValueError as e:
+            assert "not a folder the Studio container shares" in str(e), e
+        assert access.browse_roots() == [str(shared.resolve())], access.browse_roots()
+    finally:
+        if saved is None:
+            os.environ.pop("AUDIOBOOK_HOST_ROOTS", None)
+        else:
+            os.environ["AUDIOBOOK_HOST_ROOTS"] = saved
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

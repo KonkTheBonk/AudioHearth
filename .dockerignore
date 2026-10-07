@@ -1,0 +1,19 @@
+# The build context is the repository; only code and shipped data go in the
+# image. Machine state, book data and anything personal stays out -- see
+# deploy/studio/Containerfile.
+.git
+.venv
+.claude
+**/__pycache__
+*.pyc
+local/
+desktop/
+tests/
+web/data/
+web/config.json
+web/config-backup.json
+web/*.local.json
+endpoints.json
+*.log
+CLAUDE.md
+AGENTS.md

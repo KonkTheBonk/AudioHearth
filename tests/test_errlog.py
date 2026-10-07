@@ -148,7 +148,7 @@ def test_it_falls_back_to_a_gitignored_folder_with_no_project():
         saved_active = projects.active_project
         projects.active_project = lambda: None
         try:
-            assert errlog.log_dir() == errlog.PROJECT_ROOT / "local" / "logs", errlog.log_dir()
+            assert errlog.log_dir() == errlog.app_paths.state("local", "logs"), errlog.log_dir()
         finally:
             projects.active_project = saved_active
     finally:
