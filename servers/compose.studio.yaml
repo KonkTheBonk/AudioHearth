@@ -1,0 +1,75 @@
+# Audiobook Studio's web server, as a container beside the model servers.
+#
+#   podman-compose -f compose.studio.yaml up -d      # what the desktop app runs
+#   podman-compose -f compose.studio.yaml down
+#
+# Its OWN compose project (name below), not a service in docker-compose.yaml:
+# the server switches projects by `down` + `up` of that whole project
+# (tts_mounts.switch_to), and it must not take itself down with it.
+#
+# Stage A of local/Deploy_Plan.md (in ai-audiobook): the container sees what
+# ./run.sh sees on this machine, so the code runs unchanged --
+#   - host network: the model servers stay at localhost:<port>, and the
+#     server binds 127.0.0.1:8000, the only port its origin guard accepts;
+#   - /mnt and $HOME at their own paths: the fixed /mnt/SteamSSD paths, the
+#     ai-tts project links, the vault and ~/.lncrawl resolve as on the host,
+#     and the folders podman-compose hands to the model containers are real
+#     host paths;
+#   - the host's rootless Podman socket: project switches and setup applies
+#     recreate the model containers, as they do today. Whoever holds this
+#     socket controls every container of this user -- the server already had
+#     that reach running as this user; stage B removes it.
+#   - keep-id: files are written as this user, never as root.
+# Image: built from ai-audiobook/deploy/studio/Containerfile.
+
+name: audiobook-studio
+
+services:
+  studio:
+    image: localhost/audiobook-studio:dev
+    container_name: audiobook-studio
+    network_mode: host
+    # The host's process table: Qwen's VRAM check matches nvidia-smi's pids
+    # against /proc, which a private pid namespace hides; and a process this
+    # server orphans (a timed-out podman-compose's children, lncrawl's
+    # ebook-convert) is reaped by the host instead of piling up as a zombie
+    # under a server running as pid 1.
+    pid: host
+    userns_mode: keep-id
+    devices:
+      - nvidia.com/gpu=all          # the GPU meters and Qwen's VRAM check (NVML, nvidia-smi)
+    security_opt:
+      - label=disable
+      - no-new-privileges
+    environment:
+      HOME: ${HOME}
+      # The checkout's web/config.json, endpoints.json, bad-seed lists, logs:
+      # the same files ./run.sh uses, so the two can take turns.
+      AUDIOBOOK_STATE_DIR: ${AUDIOBOOK_STATE_DIR:-/mnt/SteamSSD/ai-audiobook}
+      # At start, bring up the model servers the loaded project's setup asks
+      # for (the same rebind a project load does): starting this container
+      # starts the whole stack.
+      AUDIOBOOK_START_MODEL_SERVERS: "1"
+      # The folders shared with the host, below. The server refuses any other
+      # path: written into the container's own filesystem, a project or an
+      # archive would report success and vanish at the next `down`.
+      AUDIOBOOK_HOST_ROOTS: /mnt:${HOME}:/run/media
+    volumes:
+      - /mnt:/mnt
+      - ${HOME}:${HOME}
+      # Removable drives, including ones plugged in while the server runs.
+      - /run/media:/run/media:rslave
+      # Local time: manifests and voice files are stamped with it, by this
+      # server and by ./run.sh alike.
+      - /etc/localtime:/etc/localtime:ro
+      - ${XDG_RUNTIME_DIR}/podman/podman.sock:/run/podman/podman.sock
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/identity"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+    # Started and stopped by the desktop app, which also offers to start it
+    # again after a crash. No automatic restart: a restarted server is a new
+    # instance, and the app would no longer recognise it as the one it owns.
+    restart: "no"

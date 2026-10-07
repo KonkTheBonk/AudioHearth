@@ -1,0 +1,37 @@
+# torch/torchaudio come from the pytorch base image -- deliberately NOT listed
+# here, so pip can't pull a second (CPU-only) copy over them.
+
+# Pinned to the version already proven against this exact vendored qwen_tts
+# copy in the ComfyUI install it came from. The impl registers its own
+# AutoConfig/AutoModel/AutoProcessor classes, which is a 5.x-era API.
+# Pinned to the version all three Qwen3-TTS checkpoints declare in their
+# config.json ("transformers_version": "4.57.3"), which is the API the vendored
+# qwen_tts targets. Not a conservative guess -- 5.x actively breaks it in at
+# least two places:
+#   * ROPE_INIT_FUNCTIONS lost its "default" key (KeyError at model construction)
+#   * create_causal_mask()'s `input_embeds` argument was renamed `inputs_embeds`
+#     (TypeError on the first generate call)
+# The ComfyUI install this code was copied from now runs transformers 5.14.1,
+# so its Qwen3-TTS engine is very likely broken there for the same reasons.
+# Do not bump without re-running the sanity check end to end.
+transformers==4.57.3
+
+# Required by transformers for `device_map=`, which is how qwen_tts's own
+# from_pretrained places the model. Without it loading fails at the first call,
+# not at import.
+accelerate
+
+# Direct deps of qwen_tts/inference and the 12Hz tokenizer.
+librosa==0.11.0
+soundfile==0.14.0
+huggingface_hub
+
+# Only reached by the 25Hz tokenizer path, which none of the 12Hz models use --
+# but qwen_tts/core/__init__.py imports that module eagerly, so these have to be
+# importable or nothing loads. Installing three small wheels is cheaper than
+# patching upstream code we may want to re-sync from Alibaba later.
+einops
+onnxruntime
+
+fastapi
+uvicorn[standard]

@@ -1,0 +1,15 @@
+Breeze TTS 2 -- known-good build record
+built:        2026-09-09
+image:        localhost/breeze-tts:2026-09-09  (== :latest at build time)
+upstream:     https://github.com/breezeblue-ai/breeze-tts
+commit:       e2c5ac2f54fe15daa94237a7dbf31e446660a4c9
+              2026-09-08 "fix: restore voice clone request routing (#17)"
+base image:   docker.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-devel
+              @sha256:39236c0ad9c66baecf01bb2e4f5562543c5b336c0c785887798775d6d6fdbf9a
+build args:   FLASH_ATTN_CUDA_ARCHS=89  TORCH_CUDA_ARCH_LIST=8.9
+smoke check:  torch 2.9.1+cu128, transformers 4.57.3, qwen-tts 0.1.1, flash-attn 2.8.3
+tests:        22 passed
+deps:         requirements.lock.txt (172 packages, pip freeze from this image)
+weights:      BreezeBlue/Breeze-TTS-2, 7.2GB, all safetensors, 1611 tensors
+local edits:  docker/Dockerfile -- FROM fully qualified; TORCH_CUDA_ARCH_LIST added
+              (both will conflict on git pull -- deliberate)

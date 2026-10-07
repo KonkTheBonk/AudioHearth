@@ -1,0 +1,46 @@
+# qwen3-tts on the Radeon AI PRO R9700 (ROCm) -- EXPERIMENT, 2026-10-01.
+# Same server code as ./Containerfile (CUDA, 4070); only the torch stack differs.
+# Build: podman build -f Containerfile.rocm -t localhost/qwen3-tts-rocm:latest qwen3-tts/
+# ---- SHARED PREFIX: keep byte-identical in qwen3-tts/, seed-vc/, breeze-tts/ -
+# Identical leading layers let podman store the ~GB ROCm torch layer ONCE for
+# both images. Recipe = ai-stack's comfyui-image (the stack validated on this
+# R9700): plain Python + AMD's ROCm 10.0 torch wheels, which bundle the ROCm
+# runtime. ROCm 10, not 7.2: 7.2's fp32 GEMM corrupts results on gfx1201.
+FROM docker.io/library/python:3.12-slim-bookworm
+
+# libsndfile1/ffmpeg: soundfile + librosa (as in the CUDA images).
+# libatomic1: the ROCm torch wheel needs it and python:slim lacks it.
+# gcc/libc6-dev: ROCm 10's torch routes some eager ops to Triton, which compiles
+# a small C launcher on first use ("Failed to find C compiler" otherwise).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libsndfile1 ffmpeg libatomic1 gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# [device-gfx1201] = only the R9700's device libraries. Installed BEFORE the
+# requirements so pip never swaps in a CUDA build of torch.
+RUN pip install --no-cache-dir --index-url https://stable.repo.amd.com/rocm/whl-next/ \
+        "torch[device-gfx1201]==2.13.0+rocm10.0.0" \
+        "torchaudio==2.11.0.2+rocm10.0.0"
+# ---- END SHARED PREFIX -------------------------------------------------------
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Guard: whatever the requirements pulled, torch must still be the ROCm build.
+RUN python -c "import torch,sys; v=torch.__version__; print('torch', v, 'hip', torch.version.hip); sys.exit(0 if '+rocm10.0' in v and torch.version.hip else 1)"
+
+COPY server/ /app/
+
+# HSA_TOOLS_DISABLE_REGISTER=1: ROCm's runtime otherwise busy-spins one CPU core
+# forever (measured in ai-stack's comfyui; ROCm/ROCm #6298).
+ENV HF_HOME=/models/.hf \
+    HF_HUB_OFFLINE=1 \
+    PYTHONUNBUFFERED=1 \
+    TTS_CONFIG=/config.ini \
+    TTS_VOICES_DIR=/voices \
+    TTS_OUTPUT_DIR=/output \
+    HSA_TOOLS_DISABLE_REGISTER=1
+
+EXPOSE 8090
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8090"]
