@@ -275,21 +275,6 @@ class ComposeServer {
     return run("podman-compose", ["-f", this.composeFile, ...args], { cwd: this.dir, env, timeoutMs });
   }
 
-  // The container mounts the user's Podman socket. When the socket file is
-  // missing, podman creates the mount source as an empty DIRECTORY, and the
-  // server inside then cannot reach Podman at all (seen: systemd still said
-  // "listening" while the file was gone). Make sure it is a socket first.
-  async ensureSocket() {
-    const sock = path.join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}`, "podman", "podman.sock");
-    const isSocket = () => { try { return fs.statSync(sock).isSocket(); } catch { return false; } };
-    if (isSocket()) return;
-    try { if (fs.statSync(sock).isDirectory() && !fs.readdirSync(sock).length) fs.rmdirSync(sock); } catch { /* absent */ }
-    await run("systemctl", ["--user", "restart", "podman.socket"], { timeoutMs: 20000 });
-    if (!isSocket()) {
-      throw new Error(`The Podman socket ${sock} is missing. Enable it with: systemctl --user enable --now podman.socket`);
-    }
-  }
-
   start() {
     this.starting = this._start().finally(() => { this.starting = null; });
     return this.starting;
@@ -297,7 +282,6 @@ class ComposeServer {
 
   async _start() {
     fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
-    await this.ensureSocket();
     // The previous run's log lives in its container, which `up` replaces:
     // keep it as server.log.1, as the run.sh mode keeps its last log.
     const previous = await run("podman", ["logs", "--tail", "2000", this.container], { timeoutMs: 15000 });

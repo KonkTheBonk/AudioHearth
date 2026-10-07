@@ -15,10 +15,12 @@
 #     ai-tts project links, the vault and ~/.lncrawl resolve as on the host,
 #     and the folders podman-compose hands to the model containers are real
 #     host paths;
-#   - the host's rootless Podman socket: project switches and setup applies
-#     recreate the model containers, as they do today. Whoever holds this
-#     socket controls every container of this user -- the server already had
-#     that reach running as this user; stage B removes it.
+#   - the desktop app's container controller (desktop/src/controller.js), a
+#     unix socket in $XDG_RUNTIME_DIR/audiobook-studio: project switches and
+#     setup applies start, stop and recreate the model containers through it.
+#     It answers for the model servers' compose project only, with a few
+#     verbs -- the Podman socket it replaces handed over every container of
+#     this user. The app must be running for those operations.
 #   - keep-id: files are written as this user, never as root.
 # Image: built from ai-audiobook/deploy/studio/Containerfile.
 
@@ -54,6 +56,7 @@ services:
       # path: written into the container's own filesystem, a project or an
       # archive would report success and vanish at the next `down`.
       AUDIOBOOK_HOST_ROOTS: /mnt:${HOME}:/run/media
+      AUDIOBOOK_CONTROLLER: unix:///run/audiobook/controller.sock
     volumes:
       - /mnt:/mnt
       - ${HOME}:${HOME}
@@ -62,7 +65,9 @@ services:
       # Local time: manifests and voice files are stamped with it, by this
       # server and by ./run.sh alike.
       - /etc/localtime:/etc/localtime:ro
-      - ${XDG_RUNTIME_DIR}/podman/podman.sock:/run/podman/podman.sock
+      # The directory, not the socket: the app makes the socket, possibly
+      # after this container started, and a missing file mounts as a folder.
+      - ${XDG_RUNTIME_DIR}/audiobook-studio:/run/audiobook
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/identity"]
       interval: 10s

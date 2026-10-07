@@ -2076,9 +2076,9 @@ def force_stop_tts():
     containers = _tts_containers()
     try:
         for container in containers:
-            subprocess.run(["podman", "restart", container], check=True, capture_output=True, timeout=60)
-    except subprocess.CalledProcessError as e:
-        raise HTTPException(500, f"Failed to restart TTS containers: {e.stderr.decode(errors='replace')}")
+            tts_mounts.container_action("restart", container)
+    except RuntimeError as e:
+        raise HTTPException(500, f"Failed to restart TTS containers: {e}")
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Restarting TTS containers timed out after 60s.")
     return {"restarted": containers}

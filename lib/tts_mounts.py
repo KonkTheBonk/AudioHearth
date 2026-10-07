@@ -30,9 +30,19 @@ Two consequences of "at creation":
     project becomes the loaded one only after its links point at it.
 
 Only where this app manages a stack (projects.stack_root(): AUDIOBOOK_TTS_ROOT
-or `tts_root` in web/config.json). Without one there are no links and no
-containers to rebind: switch_to only prepares the project's folders, and the
-container operations raise NoStackError.
+or `tts_root` in web/config.json). Without one there are no links.
+
+Who runs the compose commands:
+  * AUDIOBOOK_CONTROLLER set (the server in its container): the desktop app's
+    controller (desktop/src/controller.js), over a unix socket -- it answers
+    for one compose project and a few verbs, where the Podman socket handed
+    over every container of the user.
+  * else a stack folder: podman-compose, run here (./run.sh on the host).
+  * else neither: switch_to only prepares the project's folders, and the
+    container operations raise NoStackError.
+With the controller and no links, the servers mount the books folder once and
+each request names its project (servers/*/server/project_roots.py), so a
+project load only starts and stops services -- nothing is remounted.
 
 seed-vc is profile-gated in that compose file, so COMPOSE_PROFILES=vc is
 required on both `down` and `up` -- without it compose cannot see the service
@@ -49,10 +59,16 @@ import projects
 
 # The managed stack's folder, or None (see the module docstring).
 TTS_ROOT = audio_backend.TTS_ROOT
+# The desktop app's container controller: unix:///path/to.sock or http://host:port.
+CONTROLLER = (os.environ.get("AUDIOBOOK_CONTROLLER") or "").strip() or None
 
 
 class NoStackError(RuntimeError):
     """A container operation asked of an install that manages no stack."""
+
+
+def manages_containers() -> bool:
+    return CONTROLLER is not None or TTS_ROOT is not None
 
 
 def _root() -> Path:
@@ -60,6 +76,59 @@ def _root() -> Path:
         raise NoStackError("This install manages no model-server stack (set tts_root in web/config.json "
                            "or AUDIOBOOK_TTS_ROOT), so it cannot start, stop or recreate the model servers.")
     return TTS_ROOT
+
+
+def _controller(method: str, path: str, payload: dict = None, timeout: float = 30) -> dict:
+    """One request to the desktop app's controller. RuntimeError when it does
+    not answer -- the app is not running, or this is not its container."""
+    import httpx
+    if CONTROLLER.startswith("unix://"):
+        client = httpx.Client(transport=httpx.HTTPTransport(uds=CONTROLLER[len("unix://"):]),
+                              base_url="http://controller", timeout=timeout)
+    else:
+        client = httpx.Client(base_url=CONTROLLER, timeout=timeout)
+    try:
+        with client:
+            response = client.request(method, path, json=payload)
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"The desktop app's container controller did not answer ({e}) -- the model "
+                           f"servers are started and stopped by the Audiobook Studio app; is it running?")
+    try:
+        body = response.json()
+    except ValueError:
+        body = {"error": response.text}
+    if response.status_code >= 400:
+        raise RuntimeError(f"The container controller refused {path}: {body.get('error')}")
+    return body
+
+
+def _via_controller(args: tuple, timeout: int) -> subprocess.CompletedProcess:
+    """A compose command line, as the controller's verbs."""
+    verb, rest = args[0], args[1:]
+    flags = {a for a in rest if a.startswith("-")}
+    services = [a for a in rest if not a.startswith("-")]
+    unknown = flags - {"-d", "--force-recreate", "--no-deps"}
+    if verb not in ("up", "stop", "down") or unknown:
+        raise ValueError(f"The container controller has no equivalent of compose {' '.join(args)}")
+    body = _controller("POST", "/compose", {"verb": verb, "services": services, "no_deps": "--no-deps" in flags,
+                                            "force_recreate": "--force-recreate" in flags, "timeout_s": timeout},
+                       timeout=timeout + 30)
+    code = body.get("code")
+    return subprocess.CompletedProcess(["compose", *args], 1 if code is None else code,
+                                       (body.get("stdout") or "").encode(), (body.get("output") or "").encode())
+
+
+def container_action(action: str, name: str, timeout: int = 60) -> None:
+    """Stop or restart one container of this project, by name."""
+    if CONTROLLER is not None:
+        body = _controller("POST", "/container", {"action": action, "name": name}, timeout=timeout + 30)
+        if body.get("code") != 0:
+            raise RuntimeError(f"Could not {action} {name}: {(body.get('output') or '').strip()}")
+        return
+    args = ["podman", "stop", "-t", "10", name] if action == "stop" else ["podman", "restart", name]
+    result = subprocess.run(args, capture_output=True, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not {action} {name}: {result.stderr.decode(errors='replace').strip()}")
 COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 # The audiobook's own LLM workers, one Gemma per GPU (2026-10-01). Same compose
 # project, so a project switch's `down` stops them too -- start_containers must
@@ -161,14 +230,24 @@ def _scope_prefix() -> list:
 
 
 def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
+    if CONTROLLER is not None:
+        return _via_controller(args, timeout)
     # Every profile, so `down` sees -- and removes -- every on-demand service.
     env = {**os.environ, "COMPOSE_PROFILES": "vc,amd,breeze,breeze-amd"}
     return subprocess.run([*_scope_prefix(), "podman-compose", *args], cwd=str(_root()), env=env,
                           capture_output=True, timeout=timeout)
 
 
+_PROJECT_NAME = {}
+
+
 def compose_project() -> str:
-    """Compose names its project after the directory holding the file."""
+    """The compose project's name: the controller's, else the stack folder's
+    (compose names a project after the directory holding the file)."""
+    if CONTROLLER is not None:
+        if "name" not in _PROJECT_NAME:
+            _PROJECT_NAME["name"] = _controller("GET", "/status")["project"]
+        return _PROJECT_NAME["name"]
     return _root().name
 
 
@@ -179,7 +258,7 @@ def service_of(container: str) -> str | None:
     Matched against the known services, longest first, rather than by
     splitting on separators: service names contain dashes themselves.
     """
-    if TTS_ROOT is None:
+    if not manages_containers():
         return None
     prefix = compose_project()
     for service in sorted(KNOWN_SERVICES, key=len, reverse=True):
@@ -205,8 +284,14 @@ def project_containers(running_only: bool = False, timeout: int = 20) -> list | 
     from "there are none": podman deadlocks under exactly the conditions this
     is used to diagnose, and reporting an empty list then would be a lie.
     """
-    if TTS_ROOT is None:
+    if not manages_containers():
         return []                  # no stack, so certainly no containers of it
+    if CONTROLLER is not None:
+        try:
+            body = _controller("GET", "/containers" + ("?running=1" if running_only else ""), timeout=timeout + 10)
+        except RuntimeError:
+            return None
+        return body.get("containers") if body.get("ok") else None
     args = ["podman", "ps", "--format", "{{.Names}}",
             "--filter", f"label=com.docker.compose.project={compose_project()}"]
     if not running_only:
@@ -242,9 +327,8 @@ def stop_containers(timeout: int = 90) -> None:
     if stray:
         for name in stray:
             try:
-                subprocess.run(["podman", "stop", "-t", "10", name],
-                               capture_output=True, timeout=timeout)
-            except (subprocess.TimeoutExpired, OSError):
+                container_action("stop", name, timeout=timeout)
+            except (RuntimeError, subprocess.TimeoutExpired, OSError):
                 pass
         stray = project_containers(running_only=True)
     if stray:
@@ -326,6 +410,22 @@ def recreate_containers(timeout: int = 120, extra: list = None, stop: list = ())
         stop_services(to_stop)
 
 
+def apply_services(extra: list = None, stop: list = ()) -> None:
+    """The project's services up and the rest stopped, nothing recreated: for
+    servers that mount the books folder once (no links to rebind).
+
+    Stops first, so a card's memory is free before the other backend's server
+    loads onto it. `extra` None keeps whichever on-demand servers run now."""
+    running = {service_of(c) for c in (project_containers(running_only=True) or [])}
+    if extra is None:
+        extra = [s for s in EXTRA_TTS_SERVICES if s in running]
+    to_stop = [s for s in stop if s in running]
+    if to_stop:
+        stop_services(to_stop)
+    wanted = [s for s in ALL_SERVICES + [e for e in extra if e not in ALL_SERVICES] if s not in stop]
+    start_services(wanted)
+
+
 def verify_bound(project_dir, expected: int = None) -> dict:
     """Whether the TTS server is actually serving THIS project's voices.
 
@@ -391,10 +491,13 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
     recreate_containers.
     """
     project_dir = Path(project_dir)
-    if TTS_ROOT is None:
+    links = TTS_ROOT is not None   # servers bound to ONE project's folders, through links
+    if not manages_containers():
         restart = False            # nothing is mounted, so nothing to stop or rebind
     if projects.legacy_audio_layout(project_dir) or projects.book_layout_moves(project_dir):
-        if restart:
+        # Only a server bound to THIS project's folders holds what moves; one
+        # that mounts the books folder has nothing renamed out from under it.
+        if restart and links:
             if extra is None:
                 running = {service_of(c) for c in (project_containers(running_only=True) or [])}
                 extra = [s for s in EXTRA_TTS_SERVICES if s in running]
@@ -403,7 +506,9 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
             projects.move_to_backend_layout(project_dir)
         projects.move_to_book_layout(project_dir)
     projects.ensure_backend_dirs(project_dir)
-    if TTS_ROOT is None:
+    if not links:
+        if restart:
+            apply_services(extra=extra, stop=stop)
         return {}
     targets = repoint(project_dir)
     if restart:

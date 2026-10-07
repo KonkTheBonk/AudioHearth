@@ -16,6 +16,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const backend = require("./backend");
+const { Controller, defaultSocketPath } = require("./controller");
 
 const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -46,6 +47,7 @@ if (SANDBOX_OFF) console.warn("Running without the Chromium sandbox (--no-sandbo
 
 let win = null;
 let server = null;          // OwnedServer while this app owns the server, else null
+let controller = null;      // the container controller, while the server runs as a container
 let attached = false;       // the Studio page is (being) shown
 let status = { state: "starting", title: "Starting Audiobook Studio…" };
 let quitting = false;
@@ -132,6 +134,27 @@ function serverFromRecord() {
   return null;
 }
 
+// The model servers' compose file the controller answers for: beside
+// compose.studio.yaml unless desktop.json (models_compose) or
+// $AUDIOBOOK_STUDIO_MODELS_COMPOSE names another.
+function modelsCompose(studioFile) {
+  return process.env.AUDIOBOOK_STUDIO_MODELS_COMPOSE || readSettings().models_compose
+    || path.join(path.dirname(studioFile), "docker-compose.yaml");
+}
+
+// Running whenever the server is a container -- before one is started or
+// adopted, and until the app exits: quitting asks the server to stop the model
+// servers, which it does through this.
+async function ensureController(spec) {
+  if (!spec || spec.kind !== "stack") return;
+  const composeFile = modelsCompose(spec.file);
+  if (controller && controller.composeFile === composeFile) return;
+  if (controller) await controller.stop();
+  controller = new Controller({ socketPath: defaultSocketPath(), composeFile,
+    project: path.basename(path.dirname(composeFile)), engine: readSettings().engine || "podman" });
+  await controller.start();
+}
+
 function newServer(spec) {
   const common = { logFile: LOG_FILE(), stateFile: userPath("server.json") };
   return spec.kind === "stack" ? new backend.ComposeServer({ composeFile: spec.file, ...common })
@@ -200,6 +223,7 @@ async function startServer(spec) {
   const s = newServer(spec);
   server = s;
   try {
+    await ensureController(spec);
     await s.start();
     s.onExit = code => { if (server === s) serverLost(`The server stopped (exit code ${code}).`); };
     const identity = await s.waitReady();
@@ -787,7 +811,10 @@ if (!electronLock || !claimInstance()) {
   if (electronLock) console.error(`Another Audiobook Studio is running (${INSTANCE_LOCK()}).`);
   app.exit(0);
 } else {
-  app.on("will-quit", releaseInstance);
+  app.on("will-quit", () => {
+    releaseInstance();
+    if (controller) controller.stop().catch(() => {});
+  });
   app.on("second-instance", () => {
     if (!win) return;
     if (win.isMinimized()) win.restore();
@@ -806,7 +833,9 @@ if (!electronLock || !claimInstance()) {
     app.on("web-contents-created", (_event, contents) => secure(contents));
     buildMenu();
     createWindow();
-    connect().catch(report);
+    // Before anything is found or started: a server left running as a
+    // container is adopted below, and needs the controller from its first call.
+    ensureController(serverSpec()).catch(report).finally(() => connect().catch(report));
   });
 
   app.on("window-all-closed", () => app.quit());

@@ -36,8 +36,10 @@ import projects
 import resource_monitor
 import tts_mounts
 
-# The managed stack's preset folder; None without a stack (tts_mounts.TTS_ROOT).
-LLM_DIR = tts_mounts.TTS_ROOT / "llm" if tts_mounts.TTS_ROOT is not None else None
+# The LLM workers' preset folder: AUDIOBOOK_LLM_PRESETS (the install's, mounted
+# into the server's container), else the managed stack's llm/, else none.
+LLM_DIR = (Path(os.environ["AUDIOBOOK_LLM_PRESETS"]) if (os.environ.get("AUDIOBOOK_LLM_PRESETS") or "").strip()
+           else tts_mounts.TTS_ROOT / "llm" if tts_mounts.TTS_ROOT is not None else None)
 CUSTOM_DIR = LLM_DIR / "custom" if LLM_DIR is not None else None
 
 # What a card's LLM holds, in MiB:
@@ -88,7 +90,8 @@ def card(service: str) -> dict:
 
 def _llm_dir() -> Path:
     if LLM_DIR is None:
-        raise SetupError("This install manages no model-server stack, so it has no LLM presets to set up.")
+        raise SetupError("This install has no LLM preset folder (AUDIOBOOK_LLM_PRESETS, or a managed stack's llm/), "
+                         "so it has no LLM presets to set up.")
     return LLM_DIR
 
 

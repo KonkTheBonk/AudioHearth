@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stands in for podman in the controller tests: `ps` lists FAKE_CONTAINERS
+# (space-separated), other verbs are recorded.
+case "$1" in
+  ps) echo "$*" >> "$FAKE_CALLS"; for c in $FAKE_CONTAINERS; do echo "$c"; done ;;
+  *) echo "$*" >> "$FAKE_CALLS"; echo "ok" ;;
+esac

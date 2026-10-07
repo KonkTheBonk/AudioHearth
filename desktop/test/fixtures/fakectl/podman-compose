@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stands in for podman-compose in the controller tests: records its argv and
+# the profiles it was given, one line per call. FAKE_COMPOSE_FAIL=1 fails.
+printf '%s|COMPOSE_PROFILES=%s\n' "$*" "$COMPOSE_PROFILES" >> "$FAKE_CALLS"
+[ "$FAKE_COMPOSE_FAIL" = 1 ] && { echo "Error: no such service" >&2; exit 1; }
+echo "done: $1"

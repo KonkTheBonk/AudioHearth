@@ -206,9 +206,7 @@ async function withFakeStack(fn) {
   const dir = tmp();
   const port = await freePort();
   const runtime = path.join(dir, "run");
-  fs.mkdirSync(path.join(runtime, "podman"), { recursive: true });
-  const sock = net.createServer().listen(path.join(runtime, "podman", "podman.sock"));
-  await new Promise(r => sock.once("listening", r));
+  fs.mkdirSync(runtime, { recursive: true });
   const compose = path.join(dir, "compose.studio.yaml");
   fs.writeFileSync(compose, "name: audiobook-studio\n");
   const saved = { PATH: process.env.PATH, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
@@ -216,11 +214,10 @@ async function withFakeStack(fn) {
     FAKE_STATE: path.join(dir, "container.pid"), FAKE_PORT: String(port) });
   const stack = () => new backend.ComposeServer({ composeFile: compose, logFile: path.join(dir, "logs", "server.log"),
     stateFile: path.join(dir, "server.json"), port });
-  try { await fn({ dir, port, stack, sock: path.join(runtime, "podman", "podman.sock") }); }
+  try { await fn({ dir, port, stack }); }
   finally {
     Object.assign(process.env, saved);
     try { process.kill(Number(fs.readFileSync(path.join(dir, "container.pid"), "utf8")), "SIGKILL"); } catch { /* */ }
-    sock.close();
   }
 }
 
@@ -262,18 +259,6 @@ test("a ./run.sh server on the port is not taken for the container", async () =>
       await s.start();
       await assert.rejects(s.waitReady(5000), /Another Audiobook Studio server \(pid 4242, not the container\)/);
     } finally { squatter.close(); await s.stop(); }
-  });
-});
-
-test("a socket path that podman turned into a directory is noticed before starting", async () => {
-  await withFakeStack(async ({ sock, stack }) => {
-    fs.unlinkSync(sock);
-    fs.mkdirSync(sock);                       // what a bind mount of a missing file leaves behind
-    const s = stack();
-    // systemctl cannot restart a socket here, so this must fail loudly -- and
-    // must have removed the empty directory rather than mounting it.
-    await assert.rejects(s.start(), /Podman socket .* is missing/);
-    assert.ok(!fs.existsSync(sock), "the empty directory was left in place");
   });
 });
 
