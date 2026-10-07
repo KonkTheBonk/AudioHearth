@@ -60,7 +60,8 @@ python servers/tools/images.py push       # docker.io/konkthebonk/audiobook-stud
 
 One private repository holds every image, a tag each; `<commit>` is the last commit touching that image's inputs, so
 an unchanged server keeps its tag. `images.json` lists each image by digest with its size, port, VRAM estimate, the GPU
-architectures its torch build carries (`torch._C._cuda_getArchFlags()`), its model ids, and every model from
+architectures it runs on (CUDA: torch's compiled list; ROCm: the `rocm-sdk-device-<gfx>` packages installed --
+torch alone lists 25 targets, the libraries carry gfx1201's kernels only), its model ids, and every model from
 `models.lock.json`. The llama.cpp images are listed by their upstream digests and never pushed.
 
 Checked 2026-10-08 on the rebuilt images: all seven match their locks exactly; each server starts and answers `/health`

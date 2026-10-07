@@ -1,0 +1,1091 @@
+{
+ "schema": 1,
+ "app_version": "0.1.0",
+ "images": [
+  {
+   "id": "studio",
+   "kind": "studio",
+   "vendor": null,
+   "port": 8000,
+   "tag": "studio-79ddb20",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:89f083c8228fe5c72683d4719e272a0476a2b61bd8ca3fb543750fe155684015",
+   "size": 2556625490,
+   "models": []
+  },
+  {
+   "id": "breeze-tts-cuda",
+   "kind": "breeze",
+   "vendor": "nvidia",
+   "port": 7860,
+   "vram_gib": 7.7,
+   "tag": "breeze-tts-cuda-cd421ac",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:6f060641d4eec0543dce8666a8354ffd733f8908bdcada8415ce68da7dbbc3ce",
+   "size": 8864301847,
+   "torch": {
+    "torch": "2.9.1+cu128",
+    "cuda": "12.8",
+    "hip": null,
+    "archs": [
+     "sm_70",
+     "sm_75",
+     "sm_80",
+     "sm_86",
+     "sm_90",
+     "sm_100",
+     "sm_120"
+    ]
+   },
+   "models": [
+    "breeze-tts-2",
+    "campplus"
+   ]
+  },
+  {
+   "id": "breeze-tts-rocm",
+   "kind": "breeze",
+   "vendor": "amd",
+   "port": 7860,
+   "vram_gib": 7.7,
+   "tag": "breeze-tts-rocm-cd421ac",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:0f03ad708e9574373fe464a3e52127acde4fb803e87af36e34538d1c224936ee",
+   "size": 7796490268,
+   "torch": {
+    "torch": "2.13.0+rocm10.0.0",
+    "cuda": null,
+    "hip": "7.15.26333",
+    "archs": [
+     "gfx1201"
+    ]
+   },
+   "models": [
+    "breeze-tts-2",
+    "campplus"
+   ]
+  },
+  {
+   "id": "qwen3-tts-cuda",
+   "kind": "qwen",
+   "vendor": "nvidia",
+   "port": 8090,
+   "vram_gib": 7,
+   "tag": "qwen3-tts-cuda-3b99628",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:7f2515315fad620737733f759f767d6f69fbfea3019dc83c65fb45a090f6ed16",
+   "size": 9112660706,
+   "torch": {
+    "torch": "2.9.1+cu128",
+    "cuda": "12.8",
+    "hip": null,
+    "archs": [
+     "sm_70",
+     "sm_75",
+     "sm_80",
+     "sm_86",
+     "sm_90",
+     "sm_100",
+     "sm_120"
+    ]
+   },
+   "models": [
+    "qwen3-tts-base",
+    "qwen3-tts-customvoice",
+    "qwen3-tts-voicedesign"
+   ]
+  },
+  {
+   "id": "qwen3-tts-rocm",
+   "kind": "qwen",
+   "vendor": "amd",
+   "port": 8090,
+   "vram_gib": 7,
+   "tag": "qwen3-tts-rocm-3b99628",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:ab43a4dfc9e43d6b660256f31409c1b4281b3a8c03da78335f6724527a048955",
+   "size": 7615473234,
+   "torch": {
+    "torch": "2.13.0+rocm10.0.0",
+    "cuda": null,
+    "hip": "7.15.26333",
+    "archs": [
+     "gfx1201"
+    ]
+   },
+   "models": [
+    "qwen3-tts-base",
+    "qwen3-tts-customvoice",
+    "qwen3-tts-voicedesign"
+   ]
+  },
+  {
+   "id": "seed-vc-cuda",
+   "kind": "seed-vc",
+   "vendor": "nvidia",
+   "port": 8091,
+   "vram_gib": 5,
+   "tag": "seed-vc-cuda-cd421ac",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:7cb52d60f8aeaaa8ddf13b0ca0f4c78aa7b861eaf9711bb0463f7ac49c53e2f2",
+   "size": 9053944080,
+   "torch": {
+    "torch": "2.4.0",
+    "cuda": "12.4",
+    "hip": null,
+    "archs": [
+     "sm_50",
+     "sm_60",
+     "sm_61",
+     "sm_70",
+     "sm_75",
+     "sm_80",
+     "sm_86",
+     "sm_90"
+    ]
+   },
+   "models": [
+    "seed-vc-hub-cache"
+   ]
+  },
+  {
+   "id": "seed-vc-rocm",
+   "kind": "seed-vc",
+   "vendor": "amd",
+   "port": 8091,
+   "vram_gib": 5,
+   "tag": "seed-vc-rocm-cd421ac",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:9c62ff4001d96754d82694c0650c8e753c807243c95cc755f61725173e537c8b",
+   "size": 7739005055,
+   "torch": {
+    "torch": "2.13.0+rocm10.0.0",
+    "cuda": null,
+    "hip": "7.15.26333",
+    "archs": [
+     "gfx1201"
+    ]
+   },
+   "models": [
+    "seed-vc-hub-cache"
+   ]
+  },
+  {
+   "id": "llm-cuda",
+   "kind": "llm",
+   "vendor": "nvidia",
+   "port": 8080,
+   "vram_gib": 7,
+   "min_driver": 580,
+   "ref": "ghcr.io/ggml-org/llama.cpp:server-cuda13-b11028@sha256:4dd12366f8219cc77e608fce27b8efcaa44c581692ecacfb957c4429741b7306",
+   "models": [
+    "gemma-4-12b-qat"
+   ]
+  },
+  {
+   "id": "llm-rocm",
+   "kind": "llm",
+   "vendor": "amd",
+   "port": 8080,
+   "vram_gib": 7,
+   "ref": "ghcr.io/ggml-org/llama.cpp:server-rocm-b11028@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a",
+   "models": [
+    "gemma-4-12b-qat"
+   ]
+  }
+ ],
+ "models": [
+  {
+   "id": "qwen3-tts-base",
+   "backends": [
+    "qwen"
+   ],
+   "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+   "target": "qwen3-tts/Qwen3-TTS-12Hz-1.7B-Base",
+   "layout": "local-dir",
+   "revision": "fd4b254389122332181a7c3db7f27e918eec64e3",
+   "files": [
+    {
+     "path": ".gitattributes",
+     "size": 1519,
+     "git_sha1": "a6344aac8c09253b3b630fb776ae94478aa0275b"
+    },
+    {
+     "path": "README.md",
+     "size": 57817,
+     "git_sha1": "ec53071d0e37736a91918b25b201080ba7776be4"
+    },
+    {
+     "path": "config.json",
+     "size": 4494,
+     "git_sha1": "81b57e8e790c07e8fa7f82d8bdfd7574d485c396"
+    },
+    {
+     "path": "generation_config.json",
+     "size": 245,
+     "git_sha1": "1872b16d4535564abf2db5d6debe6cddd82b7f2e"
+    },
+    {
+     "path": "merges.txt",
+     "size": 1671839,
+     "git_sha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0"
+    },
+    {
+     "path": "model.safetensors",
+     "size": 3857413744,
+     "sha256": "38fc7fc51c5e776e840414b6fd443962e9411b9654888fd7913e4da643cb857c"
+    },
+    {
+     "path": "preprocessor_config.json",
+     "size": 127,
+     "git_sha1": "0525dd953bb9241912f7147666f0d535165d5d4f"
+    },
+    {
+     "path": "speech_tokenizer/config.json",
+     "size": 2336,
+     "git_sha1": "06cc8dc4c5ec8a1929086b71b98c313020d9268b"
+    },
+    {
+     "path": "speech_tokenizer/configuration.json",
+     "size": 76,
+     "git_sha1": "ab58e2eaf53cd14a1a2a7527d9261ceea93a24cd"
+    },
+    {
+     "path": "speech_tokenizer/model.safetensors",
+     "size": 682293092,
+     "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+    },
+    {
+     "path": "speech_tokenizer/preprocessor_config.json",
+     "size": 234,
+     "git_sha1": "ba40914f4f49ab98a8ca545d4892ef7291a39592"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "size": 7344,
+     "git_sha1": "6ff9fd60cc623bb54bbd603cbd418c97a11528d7"
+    },
+    {
+     "path": "vocab.json",
+     "size": 2776833,
+     "git_sha1": "4783fe10ac3adce15ac8f358ef5462739852c569"
+    }
+   ],
+   "license": "apache-2.0",
+   "gated": false
+  },
+  {
+   "id": "qwen3-tts-customvoice",
+   "backends": [
+    "qwen"
+   ],
+   "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+   "target": "qwen3-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+   "layout": "local-dir",
+   "revision": "0c0e3051f131929182e2c023b9537f8b1c68adfe",
+   "files": [
+    {
+     "path": ".gitattributes",
+     "size": 1519,
+     "git_sha1": "a6344aac8c09253b3b630fb776ae94478aa0275b"
+    },
+    {
+     "path": "README.md",
+     "size": 57846,
+     "git_sha1": "7fbce7d50243a423bf0af98fe5b1b11453dbf38e"
+    },
+    {
+     "path": "config.json",
+     "size": 4908,
+     "git_sha1": "95d74b20b7485f5dfa09d05988d6c606ec226811"
+    },
+    {
+     "path": "generation_config.json",
+     "size": 245,
+     "git_sha1": "1872b16d4535564abf2db5d6debe6cddd82b7f2e"
+    },
+    {
+     "path": "merges.txt",
+     "size": 1671839,
+     "git_sha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0"
+    },
+    {
+     "path": "model.safetensors",
+     "size": 3833402552,
+     "sha256": "38b1d5971bdbd982b561cccec982669a53b0537c3cf5e9bd4778ed07bb2f5137"
+    },
+    {
+     "path": "preprocessor_config.json",
+     "size": 127,
+     "git_sha1": "0525dd953bb9241912f7147666f0d535165d5d4f"
+    },
+    {
+     "path": "speech_tokenizer/config.json",
+     "size": 2336,
+     "git_sha1": "06cc8dc4c5ec8a1929086b71b98c313020d9268b"
+    },
+    {
+     "path": "speech_tokenizer/configuration.json",
+     "size": 76,
+     "git_sha1": "ab58e2eaf53cd14a1a2a7527d9261ceea93a24cd"
+    },
+    {
+     "path": "speech_tokenizer/model.safetensors",
+     "size": 682293092,
+     "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+    },
+    {
+     "path": "speech_tokenizer/preprocessor_config.json",
+     "size": 234,
+     "git_sha1": "ba40914f4f49ab98a8ca545d4892ef7291a39592"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "size": 7344,
+     "git_sha1": "6ff9fd60cc623bb54bbd603cbd418c97a11528d7"
+    },
+    {
+     "path": "vocab.json",
+     "size": 2776833,
+     "git_sha1": "4783fe10ac3adce15ac8f358ef5462739852c569"
+    }
+   ],
+   "license": "apache-2.0",
+   "gated": false
+  },
+  {
+   "id": "qwen3-tts-voicedesign",
+   "backends": [
+    "qwen"
+   ],
+   "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+   "target": "qwen3-tts/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+   "layout": "local-dir",
+   "revision": "5ecdb67327fd37bb2e042aab12ff7391903235d3",
+   "files": [
+    {
+     "path": ".gitattributes",
+     "size": 1519,
+     "git_sha1": "a6344aac8c09253b3b630fb776ae94478aa0275b"
+    },
+    {
+     "path": "README.md",
+     "size": 3214,
+     "git_sha1": "7474784d52d29a8d370e1d6bbd6044a7af61e3e8"
+    },
+    {
+     "path": "config.json",
+     "size": 4421,
+     "git_sha1": "2c2c027c574a85c0d5a5d48e3cfed1a8a051ff9d"
+    },
+    {
+     "path": "generation_config.json",
+     "size": 245,
+     "git_sha1": "1872b16d4535564abf2db5d6debe6cddd82b7f2e"
+    },
+    {
+     "path": "merges.txt",
+     "size": 1671839,
+     "git_sha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0"
+    },
+    {
+     "path": "model.safetensors",
+     "size": 3833402552,
+     "sha256": "391e8db219f292c515297cdceeb43e4eae67cdde35fa57e79a6a8a532fca0522"
+    },
+    {
+     "path": "preprocessor_config.json",
+     "size": 127,
+     "git_sha1": "0525dd953bb9241912f7147666f0d535165d5d4f"
+    },
+    {
+     "path": "speech_tokenizer/config.json",
+     "size": 2336,
+     "git_sha1": "06cc8dc4c5ec8a1929086b71b98c313020d9268b"
+    },
+    {
+     "path": "speech_tokenizer/configuration.json",
+     "size": 76,
+     "git_sha1": "ab58e2eaf53cd14a1a2a7527d9261ceea93a24cd"
+    },
+    {
+     "path": "speech_tokenizer/model.safetensors",
+     "size": 682293092,
+     "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+    },
+    {
+     "path": "speech_tokenizer/preprocessor_config.json",
+     "size": 234,
+     "git_sha1": "ba40914f4f49ab98a8ca545d4892ef7291a39592"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "size": 7344,
+     "git_sha1": "6ff9fd60cc623bb54bbd603cbd418c97a11528d7"
+    },
+    {
+     "path": "vocab.json",
+     "size": 2776833,
+     "git_sha1": "4783fe10ac3adce15ac8f358ef5462739852c569"
+    }
+   ],
+   "license": "apache-2.0",
+   "gated": false
+  },
+  {
+   "id": "breeze-tts-2",
+   "backends": [
+    "breeze"
+   ],
+   "repo": "BreezeBlue/Breeze-TTS-2",
+   "target": "breeze-tts",
+   "layout": "local-dir",
+   "note": "Weights licence: everything rendered with them is non-commercial.",
+   "revision": "799624c0b4a1daa8db6d28bbd9850043c0270734",
+   "files": [
+    {
+     "path": ".gitattributes",
+     "size": 1570,
+     "git_sha1": "52373fe24473b1aa44333d318f578ae6bf04b49b"
+    },
+    {
+     "path": "LICENSE",
+     "size": 18719,
+     "git_sha1": "91765f274e37e08a9fced19a6167ca9d0e52f799"
+    },
+    {
+     "path": "README.md",
+     "size": 9822,
+     "git_sha1": "96a3b8145aad1f1f77e37faa5f0968c3a935bba0"
+    },
+    {
+     "path": "assets/breezeblue-logo.png",
+     "size": 27533,
+     "git_sha1": "4bc125888d1886b4aa565d18a665cb586910f149"
+    },
+    {
+     "path": "assets/tts-elo-leaderboard.svg",
+     "size": 60367,
+     "git_sha1": "435303d219a7c40db8cf0476752da0ac09ab6efc"
+    },
+    {
+     "path": "audio_tokenizer/config.json",
+     "size": 2336,
+     "git_sha1": "06cc8dc4c5ec8a1929086b71b98c313020d9268b"
+    },
+    {
+     "path": "audio_tokenizer/configuration.json",
+     "size": 76,
+     "git_sha1": "ab58e2eaf53cd14a1a2a7527d9261ceea93a24cd"
+    },
+    {
+     "path": "audio_tokenizer/model.safetensors",
+     "size": 682293092,
+     "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+    },
+    {
+     "path": "audio_tokenizer/preprocessor_config.json",
+     "size": 234,
+     "git_sha1": "ba40914f4f49ab98a8ca545d4892ef7291a39592"
+    },
+    {
+     "path": "config.json",
+     "size": 10161,
+     "git_sha1": "4b44ed4d6189c57b780cd73915579de059b3ba18"
+    },
+    {
+     "path": "generation_config.json",
+     "size": 251,
+     "git_sha1": "da03eee098c41e30790890d4c998325ddc1bd0b9"
+    },
+    {
+     "path": "model-00001-of-00002.safetensors",
+     "size": 4961989890,
+     "sha256": "abf813781256e10cbe81f2dbb415f897556225d4dfa0282d67aa8ea164e114a9"
+    },
+    {
+     "path": "model-00002-of-00002.safetensors",
+     "size": 2004567152,
+     "sha256": "36aa73b1a11361e1774db90d9c63c63303b294c022de112aa51904d940edcef1"
+    },
+    {
+     "path": "model.safetensors.index.json",
+     "size": 109004,
+     "git_sha1": "b4467c038557531368ea999361e726fe61668ecf"
+    },
+    {
+     "path": "special_tokens_map.json",
+     "size": 886,
+     "git_sha1": "1556c52ad39a242591f2dd6ed0401bd3582ba005"
+    },
+    {
+     "path": "tokenizer.json",
+     "size": 33386945,
+     "sha256": "d3ec9ac3eb2392389b9f5112e85d8b43316494addb587ba7b7a9d61eac23af96"
+    },
+    {
+     "path": "tokenizer_config.json",
+     "size": 1157960,
+     "git_sha1": "466af463b97cdd1e912320df115ce3bdd54d1a85"
+    }
+   ],
+   "license": "other",
+   "gated": false
+  },
+  {
+   "id": "campplus",
+   "backends": [
+    "breeze"
+   ],
+   "repo": "funasr/campplus",
+   "target": "campplus",
+   "layout": "flat",
+   "revision": "e4b6ede7ce16997aff4ae69fbca1f0175e2afede",
+   "files": [
+    {
+     "path": "campplus_cn_common.bin",
+     "size": 28036335,
+     "sha256": "3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8"
+    }
+   ],
+   "license": "apache-2.0",
+   "gated": false
+  },
+  {
+   "id": "gemma-4-12b-qat",
+   "backends": [
+    "llm"
+   ],
+   "repo": "unsloth/gemma-4-12B-it-qat-GGUF",
+   "target": "llm/gemma-4-12B-it-qat-MTP-GGUF",
+   "layout": "local-dir",
+   "revision": "980b060c40a8539ac159e0501a3e0f66a6365af3",
+   "files": [
+    {
+     "path": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+     "size": 6716356800,
+     "sha256": "90fd44e29e0d7cffeb0fd00dc73cfdab9ed0b0e95306ecf7821ea634c940c370"
+    },
+    {
+     "path": "mtp-gemma-4-12B-it.gguf",
+     "size": 253708800,
+     "sha256": "fcb35dea42c71333db904cee11baac525c9ef872818ee3753f6cb156f3c6f4f6"
+    }
+   ],
+   "license": "apache-2.0",
+   "gated": false
+  },
+  {
+   "id": "seed-vc-hub-cache",
+   "backends": [
+    "seed-vc"
+   ],
+   "target": "seed-vc/hf/hub",
+   "layout": "hf-cache",
+   "repos": [
+    {
+     "repo": "Plachta/ASTRAL-quantization",
+     "revision": "4a2e9679f76eb03753adc8c503e3c23bb9c22f26",
+     "files": [
+      {
+       "path": "bsq2048/bsq2048_light.pth",
+       "size": 78181599,
+       "sha256": "d7953115a60609c72a50bc79e88aa7248ffd4444b3912f89e8375ec1c6485fc6"
+      },
+      {
+       "path": "bsq2048/config.yml",
+       "size": 970,
+       "git_sha1": "7db275a0240287581bca151ec7c754b7e2115249"
+      },
+      {
+       "path": "bsq32/bsq32_light.pth",
+       "size": 78156693,
+       "sha256": "b01d6ba14a7af57ecc02b3eb5897a7e2abdaefab06b3f218d6709dc98b0e83a3"
+      },
+      {
+       "path": "bsq32/config.yml",
+       "size": 968,
+       "git_sha1": "bf160129893fb893eed26eabcb8a2da9c42a7159"
+      }
+     ],
+     "license": "gpl-3.0",
+     "gated": false
+    },
+    {
+     "repo": "Plachta/Seed-VC",
+     "revision": "257283f9f41585055e8f858fba4fd044e5caed6e",
+     "files": [
+      {
+       "path": "DiT_seed_v2_uvit_whisper_base_f0_44k_bigvgan_pruned_ft_ema.pth",
+       "size": 820864573,
+       "sha256": "883d19be9fe9c4bb2dce30d545cd77e5ed2b6326c7ed1c4d9a7ce8e555b163f9"
+      },
+      {
+       "path": "DiT_seed_v2_uvit_whisper_small_wavenet_bigvgan_pruned.pth",
+       "size": 440312082,
+       "sha256": "8ec8841b20bb46df9f7e8e570a6946a4b87b940133c7f0e778487ff33841f720"
+      },
+      {
+       "path": "config_dit_mel_seed_uvit_whisper_base_f0_44k.yml",
+       "size": 2408,
+       "git_sha1": "3c05377ba4553af5ee4b17b09a712d943277e4e3"
+      },
+      {
+       "path": "config_dit_mel_seed_uvit_whisper_small_wavenet.yml",
+       "size": 2289,
+       "git_sha1": "fddb287b1ac6039bbfe71448a64c79a837a1ecd8"
+      },
+      {
+       "path": "v2/ar_base.pth",
+       "size": 358846893,
+       "sha256": "42e2afabf97e5d856580af1f81a9705423b4fb21bb9475cece9925b62355cc5c"
+      },
+      {
+       "path": "v2/cfm_small.pth",
+       "size": 353349694,
+       "sha256": "73ae18615dc8cb01710086629973198226dedc63ebeaab0aee17863d767b3474"
+      }
+     ],
+     "license": "gpl-3.0",
+     "gated": false
+    },
+    {
+     "repo": "facebook/hubert-large-ll60k",
+     "revision": "ff022d095678a2995f3c49bab18a96a9e553f782",
+     "files": [
+      {
+       "path": ".gitattributes",
+       "size": 690,
+       "git_sha1": "07f0db3339ad9053dc95b284c4ae14e014efff89"
+      },
+      {
+       "path": "README.md",
+       "size": 2687,
+       "git_sha1": "06eb8848a81df36a00164f0216518eb2497b0b77"
+      },
+      {
+       "path": "config.json",
+       "size": 1600,
+       "git_sha1": "ff2572ee9f62b3b1956f65469b09b22e96720208"
+      },
+      {
+       "path": "preprocessor_config.json",
+       "size": 212,
+       "git_sha1": "36ebe8b7c1cc967b3059f0494ae8a1069dd67655"
+      },
+      {
+       "path": "pytorch_model.bin",
+       "size": 1261920069,
+       "sha256": "45a299050945479a68cffe2ab7a63fd08931718ba18f05a42dbb86a5164178e0"
+      }
+     ],
+     "license": "apache-2.0",
+     "gated": false
+    },
+    {
+     "repo": "funasr/campplus",
+     "revision": "e4b6ede7ce16997aff4ae69fbca1f0175e2afede",
+     "files": [
+      {
+       "path": "campplus_cn_common.bin",
+       "size": 28036335,
+       "sha256": "3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8"
+      }
+     ],
+     "license": "apache-2.0",
+     "gated": false
+    },
+    {
+     "repo": "lj1995/VoiceConversionWebUI",
+     "revision": "e6d0c1a17da07c33557852f9dfa2bd44cc75737d",
+     "files": [
+      {
+       "path": "rmvpe.pt",
+       "size": 181184272,
+       "sha256": "6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193"
+      }
+     ],
+     "license": "mit",
+     "gated": false
+    },
+    {
+     "repo": "nvidia/bigvgan_v2_22khz_80band_256x",
+     "revision": "633ff708ed5b74903e86ff1298cf4a98e921c513",
+     "files": [
+      {
+       "path": ".gitattributes",
+       "size": 1519,
+       "git_sha1": "a6344aac8c09253b3b630fb776ae94478aa0275b"
+      },
+      {
+       "path": ".gitignore",
+       "size": 1634,
+       "git_sha1": "1c7327715dd7dba1a61f9a3eb4630b4cda3ec9b5"
+      },
+      {
+       "path": "LICENSE",
+       "size": 1076,
+       "git_sha1": "45b7741b4516c22d7314c5f856b17f713bac91af"
+      },
+      {
+       "path": "README.md",
+       "size": 8038,
+       "git_sha1": "cb0adf5a6815c78cb7993b3b8083427d20e7357d"
+      },
+      {
+       "path": "activations.py",
+       "size": 4504,
+       "git_sha1": "61f2808a5466b3cf4d041059700993af5527dd29"
+      },
+      {
+       "path": "alias_free_activation/cuda/__init__.py",
+       "size": 0,
+       "git_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      {
+       "path": "alias_free_activation/cuda/activation1d.py",
+       "size": 2555,
+       "git_sha1": "fbc0fd8f28a37ad949fbdb9832f51b5b933c6ff2"
+      },
+      {
+       "path": "alias_free_activation/cuda/anti_alias_activation.cpp",
+       "size": 977,
+       "git_sha1": "c5651f77143bd678169eb11564a7cf7a7969a59e"
+      },
+      {
+       "path": "alias_free_activation/cuda/anti_alias_activation_cuda.cu",
+       "size": 10328,
+       "git_sha1": "8c442334869fe72d639ec203fa4fac07f96a0ee1"
+      },
+      {
+       "path": "alias_free_activation/cuda/compat.h",
+       "size": 893,
+       "git_sha1": "25818b2edf4cb0dc9130e62c7c4de8d16a01baa5"
+      },
+      {
+       "path": "alias_free_activation/cuda/load.py",
+       "size": 2594,
+       "git_sha1": "ca5d01de398249e75e9e2298958764acb436edba"
+      },
+      {
+       "path": "alias_free_activation/cuda/type_shim.h",
+       "size": 5838,
+       "git_sha1": "5db7e8a397e982d4d30d16ab6060814b98b7ab83"
+      },
+      {
+       "path": "alias_free_activation/torch/__init__.py",
+       "size": 200,
+       "git_sha1": "8f756ed83f87f9839e457b240f60469bc187707d"
+      },
+      {
+       "path": "alias_free_activation/torch/act.py",
+       "size": 852,
+       "git_sha1": "cc6e9f81d57782e6a87182abd795f68d8b8a22e7"
+      },
+      {
+       "path": "alias_free_activation/torch/filter.py",
+       "size": 3401,
+       "git_sha1": "0fa35b0d5ddf8d6cb04cd9d47364ca033cebcd32"
+      },
+      {
+       "path": "alias_free_activation/torch/resample.py",
+       "size": 1885,
+       "git_sha1": "f3211503423313232095887f3df849c710097dfb"
+      },
+      {
+       "path": "bigvgan.py",
+       "size": 17483,
+       "git_sha1": "4422ec6b84317d74973d2309f651b0d8fbc57026"
+      },
+      {
+       "path": "bigvgan_generator.pt",
+       "size": 449228171,
+       "sha256": "e95ba25972d3de0628d99cd156e9315a9c018899bf739988959ebe3544080ced"
+      },
+      {
+       "path": "config.json",
+       "size": 1405,
+       "git_sha1": "635bd8975629bd6d4b51c409986944a281cfe7be"
+      },
+      {
+       "path": "env.py",
+       "size": 510,
+       "git_sha1": "b8be238d4db710c8c9a338d336baea0138f18d1f"
+      },
+      {
+       "path": "meldataset.py",
+       "size": 11420,
+       "git_sha1": "5e89d7384755e725c946aff3884834e15e295a16"
+      },
+      {
+       "path": "nv-modelcard++/.gitkeep",
+       "size": 0,
+       "git_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      {
+       "path": "nv-modelcard++/bias.md",
+       "size": 664,
+       "git_sha1": "4b388c28d09b8ca3aab5096304c52e1a5dac0e16"
+      },
+      {
+       "path": "nv-modelcard++/explainability.md",
+       "size": 4199,
+       "git_sha1": "6f1a16676e438ba95f9d411a19e04a0f13409e54"
+      },
+      {
+       "path": "nv-modelcard++/overview.md",
+       "size": 7166,
+       "git_sha1": "a39cba0b49a4a32a37afa90f2baf4630dcd9cadc"
+      },
+      {
+       "path": "nv-modelcard++/privacy.md",
+       "size": 2632,
+       "git_sha1": "73554a998384ca1b1050239ebd51bda46aec1878"
+      },
+      {
+       "path": "nv-modelcard++/safety.md",
+       "size": 1584,
+       "git_sha1": "ed30370dfedbbb49748706034a7153d54f1a668f"
+      },
+      {
+       "path": "utils.py",
+       "size": 2563,
+       "git_sha1": "888ea8948b3d3bce6296a2df4b198db8742cc381"
+      }
+     ],
+     "license": "mit",
+     "gated": false
+    },
+    {
+     "repo": "nvidia/bigvgan_v2_44khz_128band_512x",
+     "revision": "95a9d1dcb12906c03edd938d77b9333d6ded7dfb",
+     "files": [
+      {
+       "path": ".gitattributes",
+       "size": 1519,
+       "git_sha1": "a6344aac8c09253b3b630fb776ae94478aa0275b"
+      },
+      {
+       "path": ".gitignore",
+       "size": 1634,
+       "git_sha1": "1c7327715dd7dba1a61f9a3eb4630b4cda3ec9b5"
+      },
+      {
+       "path": "LICENSE",
+       "size": 1076,
+       "git_sha1": "45b7741b4516c22d7314c5f856b17f713bac91af"
+      },
+      {
+       "path": "README.md",
+       "size": 8041,
+       "git_sha1": "cef3fee8d8cf5351a11e84b90e248e2358e996d1"
+      },
+      {
+       "path": "activations.py",
+       "size": 4504,
+       "git_sha1": "61f2808a5466b3cf4d041059700993af5527dd29"
+      },
+      {
+       "path": "alias_free_activation/cuda/__init__.py",
+       "size": 0,
+       "git_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      {
+       "path": "alias_free_activation/cuda/activation1d.py",
+       "size": 2555,
+       "git_sha1": "fbc0fd8f28a37ad949fbdb9832f51b5b933c6ff2"
+      },
+      {
+       "path": "alias_free_activation/cuda/anti_alias_activation.cpp",
+       "size": 977,
+       "git_sha1": "c5651f77143bd678169eb11564a7cf7a7969a59e"
+      },
+      {
+       "path": "alias_free_activation/cuda/anti_alias_activation_cuda.cu",
+       "size": 10328,
+       "git_sha1": "8c442334869fe72d639ec203fa4fac07f96a0ee1"
+      },
+      {
+       "path": "alias_free_activation/cuda/compat.h",
+       "size": 893,
+       "git_sha1": "25818b2edf4cb0dc9130e62c7c4de8d16a01baa5"
+      },
+      {
+       "path": "alias_free_activation/cuda/load.py",
+       "size": 2594,
+       "git_sha1": "ca5d01de398249e75e9e2298958764acb436edba"
+      },
+      {
+       "path": "alias_free_activation/cuda/type_shim.h",
+       "size": 5838,
+       "git_sha1": "5db7e8a397e982d4d30d16ab6060814b98b7ab83"
+      },
+      {
+       "path": "alias_free_activation/torch/__init__.py",
+       "size": 200,
+       "git_sha1": "8f756ed83f87f9839e457b240f60469bc187707d"
+      },
+      {
+       "path": "alias_free_activation/torch/act.py",
+       "size": 852,
+       "git_sha1": "cc6e9f81d57782e6a87182abd795f68d8b8a22e7"
+      },
+      {
+       "path": "alias_free_activation/torch/filter.py",
+       "size": 3401,
+       "git_sha1": "0fa35b0d5ddf8d6cb04cd9d47364ca033cebcd32"
+      },
+      {
+       "path": "alias_free_activation/torch/resample.py",
+       "size": 1885,
+       "git_sha1": "f3211503423313232095887f3df849c710097dfb"
+      },
+      {
+       "path": "bigvgan.py",
+       "size": 17483,
+       "git_sha1": "4422ec6b84317d74973d2309f651b0d8fbc57026"
+      },
+      {
+       "path": "bigvgan_discriminator_optimizer.pt",
+       "size": 1525718216,
+       "sha256": "8e356f94202c588bc0ddac381be12ea822a68cb1cb26095de30831a59532de54"
+      },
+      {
+       "path": "bigvgan_discriminator_optimizer_3msteps.pt",
+       "size": 1525718216,
+       "sha256": "25de6c7f1ed454ff992b7232df4942b67761892149050131cd6f63bca22e2058"
+      },
+      {
+       "path": "bigvgan_generator.pt",
+       "size": 489041291,
+       "sha256": "d9fe7ec6bd0b44ed9d66973d5012d8181c1570b01e5c72df51973e241dccd357"
+      },
+      {
+       "path": "bigvgan_generator_3msteps.pt",
+       "size": 489041291,
+       "sha256": "b42626076b2d905942150f55015455d0fc963e58794b6532b90b3e4bba34bc97"
+      },
+      {
+       "path": "config.json",
+       "size": 1403,
+       "git_sha1": "624a661dcef98677775b0b16d36dc9adb02a74bd"
+      },
+      {
+       "path": "env.py",
+       "size": 510,
+       "git_sha1": "b8be238d4db710c8c9a338d336baea0138f18d1f"
+      },
+      {
+       "path": "meldataset.py",
+       "size": 11420,
+       "git_sha1": "5e89d7384755e725c946aff3884834e15e295a16"
+      },
+      {
+       "path": "nv-modelcard++/.gitkeep",
+       "size": 0,
+       "git_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      {
+       "path": "nv-modelcard++/bias.md",
+       "size": 664,
+       "git_sha1": "4b388c28d09b8ca3aab5096304c52e1a5dac0e16"
+      },
+      {
+       "path": "nv-modelcard++/explainability.md",
+       "size": 4199,
+       "git_sha1": "6f1a16676e438ba95f9d411a19e04a0f13409e54"
+      },
+      {
+       "path": "nv-modelcard++/overview.md",
+       "size": 7166,
+       "git_sha1": "a39cba0b49a4a32a37afa90f2baf4630dcd9cadc"
+      },
+      {
+       "path": "nv-modelcard++/privacy.md",
+       "size": 2632,
+       "git_sha1": "73554a998384ca1b1050239ebd51bda46aec1878"
+      },
+      {
+       "path": "nv-modelcard++/safety.md",
+       "size": 1584,
+       "git_sha1": "ed30370dfedbbb49748706034a7153d54f1a668f"
+      },
+      {
+       "path": "utils.py",
+       "size": 2563,
+       "git_sha1": "888ea8948b3d3bce6296a2df4b198db8742cc381"
+      }
+     ],
+     "license": "mit",
+     "gated": false
+    },
+    {
+     "repo": "openai/whisper-small",
+     "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+     "files": [
+      {
+       "path": ".gitattributes",
+       "size": 1438,
+       "git_sha1": "3476589a58942b0e9ef94ae0efb29355707f95bb"
+      },
+      {
+       "path": "README.md",
+       "size": 20153,
+       "git_sha1": "0277360c2131c5d741658f7fe5d26c1377bcfb9a"
+      },
+      {
+       "path": "added_tokens.json",
+       "size": 34604,
+       "git_sha1": "e3d256c988462aa153dcabe2aa38b8e9b436c06f"
+      },
+      {
+       "path": "config.json",
+       "size": 1967,
+       "git_sha1": "113bb3efe3a7396f2ea629eef12637bd8085238d"
+      },
+      {
+       "path": "generation_config.json",
+       "size": 3868,
+       "git_sha1": "d3823179a367fa912e3b911b3d2e71ab2a028290"
+      },
+      {
+       "path": "merges.txt",
+       "size": 493869,
+       "git_sha1": "6038932a2a1f09a66991b1c2adae0d14066fa29e"
+      },
+      {
+       "path": "model.safetensors",
+       "size": 966995080,
+       "sha256": "1d7734884874f1a1513ed9aa760a4f8e97aaa02fd6d93a3a85d27b2ae9ca596b"
+      },
+      {
+       "path": "normalizer.json",
+       "size": 52666,
+       "git_sha1": "dd6ae819ad738ac1a546e9f9282ef325c33b9ea0"
+      },
+      {
+       "path": "preprocessor_config.json",
+       "size": 184990,
+       "git_sha1": "c2048dfa9fd94a052e62e908d2c4dfb18534b4d2"
+      },
+      {
+       "path": "special_tokens_map.json",
+       "size": 2194,
+       "git_sha1": "bf69932dca4b3719b59fdd8f6cc1978109509f6c"
+      },
+      {
+       "path": "tokenizer.json",
+       "size": 2480466,
+       "git_sha1": "1e95340ff836fad1b5932e800fb7b8c5e6d78a74"
+      },
+      {
+       "path": "tokenizer_config.json",
+       "size": 282683,
+       "git_sha1": "d13b786c04765fb1a06492b53587752cd67665ea"
+      },
+      {
+       "path": "vocab.json",
+       "size": 835550,
+       "git_sha1": "d7016e21da8776c8a9d577d0f559600f09a240eb"
+      }
+     ],
+     "license": "apache-2.0",
+     "gated": false
+    }
+   ]
+  }
+ ]
+}

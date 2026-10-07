@@ -4,6 +4,7 @@
     python servers/tools/images.py build [ID ...]    build from the committed files
     python servers/tools/images.py check [ID ...]    every locked package at its locked version?
     python servers/tools/images.py push  [ID ...]    push, then record the digest in images.json
+    python servers/tools/images.py probe [ID ...]    re-read the GPU facts of pushed images into images.json
     python servers/tools/images.py write             rewrite images.json (models, probes) keeping digests
 
 Run from anywhere; podman only (the development machine). IDs default to every
@@ -16,8 +17,8 @@ its tag across releases. A build refuses a working tree with uncommitted
 changes to those inputs, so a tag always names what was built.
 
 images.json is what the setup wizard reads (local/Install_Plan.md, step 3): per
-image its kind, vendor, reference BY DIGEST, size, the GPU architectures its
-torch build carries, the VRAM it needs and the model ids it loads; and every
+image its kind, vendor, reference BY DIGEST, size, the GPU architectures it
+can run on, the VRAM it needs and the model ids it loads; and every
 model file from models.lock.json. The upstream llama.cpp images are listed by
 the digest compose already pins; nothing of theirs is pushed.
 """
@@ -66,8 +67,21 @@ UPSTREAM = [
             "@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a"},
 ]
 LOCKS = {"nvidia": "requirements.lock.txt", "amd": "requirements.rocm.lock.txt"}
-PROBE = ("import json, torch; print(json.dumps({'torch': torch.__version__, 'cuda': torch.version.cuda, "
-         "'hip': torch.version.hip, 'archs': torch._C._cuda_getArchFlags().split()}))")
+# The GPU architectures an image runs on. CUDA: torch's compiled list. ROCm:
+# torch lists every gfx target it was compiled for, but the ROCm libraries are
+# installed per device (rocm-sdk-device-<gfx>) and carry kernels for those
+# targets ONLY -- torch's list said 25 targets where the image holds gfx1201's
+# kernels alone (checked 2026-10-08).
+PROBE = """
+import json, torch, importlib.metadata as md
+archs = torch._C._cuda_getArchFlags().split()
+if torch.version.hip:
+    prefix = "rocm-sdk-device-"
+    devices = sorted(d.metadata["Name"][len(prefix):] for d in md.distributions()
+                     if (d.metadata["Name"] or "").startswith(prefix))
+    archs = [a for a in archs if a in devices] or devices
+print(json.dumps({"torch": torch.__version__, "cuda": torch.version.cuda, "hip": torch.version.hip, "archs": archs}))
+"""
 
 
 def run(argv, **kw):
@@ -184,6 +198,22 @@ def push(images):
         write(data)                        # after every push: an interrupted run keeps what it did
 
 
+def reprobe(images):
+    """Refresh the GPU facts of images already pushed, from the local build of
+    the same tag (the digest is not touched)."""
+    data = load()
+    pushed = {e["id"]: e for e in data["images"]}
+    for image in images:
+        entry = pushed.get(image["id"])
+        if image["kind"] == "studio" or not entry:
+            continue
+        if entry["tag"] != remote_tag(image).rsplit(":", 1)[1]:
+            sys.exit(f"{image['id']}: images.json has {entry['tag']}, the local build is {remote_tag(image)}")
+        entry["torch"] = probe(local_tag(image))
+        print(f"{image['id']}: {entry['torch']['archs']}")
+    write(data)
+
+
 def write(data=None):
     data = data or load()
     pushed = {e["id"]: e for e in data["images"]}
@@ -210,13 +240,13 @@ def write(data=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["build", "check", "push", "write"])
+    parser.add_argument("command", choices=["build", "check", "push", "probe", "write"])
     parser.add_argument("ids", nargs="*")
     args = parser.parse_args()
     if args.command == "write":
         return write()
     images = selected(args.ids)
-    {"build": build, "check": check, "push": push}[args.command](images)
+    {"build": build, "check": check, "push": push, "probe": reprobe}[args.command](images)
 
 
 if __name__ == "__main__":
