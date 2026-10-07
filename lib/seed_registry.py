@@ -51,7 +51,6 @@ from pathlib import Path
 import audio_backend
 import fileio
 import projects
-import vault
 import app_paths
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -62,7 +61,7 @@ BREEZE_LOCAL_BAD_PATH = app_paths.state("web", "bad_seeds.breeze.local.json")
 
 # Pre-migration fallback only. Still read (and still written, while no project
 # is loaded) so an install that has not migrated behaves exactly as before.
-LEGACY_REGISTRY_PATH = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices") / ".seed_registry.json"
+LEGACY_REGISTRY_PATH = audio_backend.legacy_root("voices") / ".seed_registry.json"
 
 # Range for a fresh random draw (archetype "randomize" regeneration, or a
 # future auto-retry after a bad seed) -- kept well clear of

@@ -666,6 +666,22 @@ def projects_root() -> Path:
     return DEFAULT_PROJECTS_ROOT
 
 
+def stack_root() -> Path | None:
+    """The model-server stack folder this app manages with podman-compose
+    (the compose file, the LLM presets, the per-project links), or None when
+    it manages none -- a fresh install, or one whose servers run elsewhere.
+
+    `AUDIOBOOK_TTS_ROOT`, then `tts_root` in web/config.json. There is no
+    built-in default: it used to be one machine's path, which on any other
+    machine pointed at nothing.
+    """
+    override = (os.environ.get("AUDIOBOOK_TTS_ROOT") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    configured = _config().get("tts_root")
+    return Path(configured).expanduser() if configured else None
+
+
 def set_active(project_dir, book_name: str = None) -> dict:
     """Make `project_dir` the loaded project, machine-wide.
 

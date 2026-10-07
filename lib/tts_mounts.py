@@ -22,9 +22,14 @@ Two consequences of "at creation":
     inode when the container was made, so repointing the symlink under a live
     container does nothing at all -- switching projects means down + up, not
     just a relink. `switch_to` does both.
-  * Everything the app itself writes goes through the same symlink, so
-    lib/voice_paths and lib/narration keep pointing at `ai-tts/voices` and
-    `ai-tts/output` and land inside the project without knowing it exists.
+  * The app itself does NOT go through the links: it reads and writes the
+    project's folders directly (audio_backend.mount_root). Same files -- a
+    project becomes the loaded one only after its links point at it.
+
+Only where this app manages a stack (projects.stack_root(): AUDIOBOOK_TTS_ROOT
+or `tts_root` in web/config.json). Without one there are no links and no
+containers to rebind: switch_to only prepares the project's folders, and the
+container operations raise NoStackError.
 
 seed-vc is profile-gated in that compose file, so COMPOSE_PROFILES=vc is
 required on both `down` and `up` -- without it compose cannot see the service
@@ -38,9 +43,20 @@ from pathlib import Path
 
 import audio_backend
 import projects
-import vault
 
-TTS_ROOT = vault.env_path("AUDIOBOOK_TTS_ROOT", "/mnt/SteamSSD/ai-tts")
+# The managed stack's folder, or None (see the module docstring).
+TTS_ROOT = audio_backend.TTS_ROOT
+
+
+class NoStackError(RuntimeError):
+    """A container operation asked of an install that manages no stack."""
+
+
+def _root() -> Path:
+    if TTS_ROOT is None:
+        raise NoStackError("This install manages no model-server stack (set tts_root in web/config.json "
+                           "or AUDIOBOOK_TTS_ROOT), so it cannot start, stop or recreate the model servers.")
+    return TTS_ROOT
 COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 # The audiobook's own LLM workers, one Gemma per GPU (2026-10-01). Same compose
 # project, so a project switch's `down` stops them too -- start_containers must
@@ -67,7 +83,7 @@ LINKS = {name: (backend, sub) for name, (backend, sub, _) in audio_backend.LINKS
 
 
 def link_path(name: str) -> Path:
-    return TTS_ROOT / name
+    return _root() / name
 
 
 def current_targets() -> dict:
@@ -75,6 +91,8 @@ def current_targets() -> dict:
     pre-migration state) reports its own path, which is how `switch_to`
     knows it is about to replace real data rather than a link."""
     out = {}
+    if TTS_ROOT is None:
+        return out
     for name in LINKS:
         path = link_path(name)
         if path.is_symlink():
@@ -142,13 +160,13 @@ def _scope_prefix() -> list:
 def _compose(*args, timeout: int) -> subprocess.CompletedProcess:
     # Every profile, so `down` sees -- and removes -- every on-demand service.
     env = {**os.environ, "COMPOSE_PROFILES": "vc,amd,breeze,breeze-amd"}
-    return subprocess.run([*_scope_prefix(), "podman-compose", *args], cwd=str(TTS_ROOT), env=env,
+    return subprocess.run([*_scope_prefix(), "podman-compose", *args], cwd=str(_root()), env=env,
                           capture_output=True, timeout=timeout)
 
 
 def compose_project() -> str:
     """Compose names its project after the directory holding the file."""
-    return TTS_ROOT.name
+    return _root().name
 
 
 def service_of(container: str) -> str | None:
@@ -158,6 +176,8 @@ def service_of(container: str) -> str | None:
     Matched against the known services, longest first, rather than by
     splitting on separators: service names contain dashes themselves.
     """
+    if TTS_ROOT is None:
+        return None
     prefix = compose_project()
     for service in sorted(KNOWN_SERVICES, key=len, reverse=True):
         for sep in ("_", "-"):
@@ -182,6 +202,8 @@ def project_containers(running_only: bool = False, timeout: int = 20) -> list | 
     from "there are none": podman deadlocks under exactly the conditions this
     is used to diagnose, and reporting an empty list then would be a lie.
     """
+    if TTS_ROOT is None:
+        return []                  # no stack, so certainly no containers of it
     args = ["podman", "ps", "--format", "{{.Names}}",
             "--filter", f"label=com.docker.compose.project={compose_project()}"]
     if not running_only:
@@ -365,6 +387,8 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
     recreate_containers.
     """
     project_dir = Path(project_dir)
+    if TTS_ROOT is None:
+        restart = False            # nothing is mounted, so nothing to stop or rebind
     if projects.legacy_audio_layout(project_dir):
         if restart:
             if extra is None:
@@ -373,6 +397,8 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
             stop_containers()
         projects.move_to_backend_layout(project_dir)
     projects.ensure_backend_dirs(project_dir)
+    if TTS_ROOT is None:
+        return {}
     targets = repoint(project_dir)
     if restart:
         recreate_containers(extra=extra, stop=stop)

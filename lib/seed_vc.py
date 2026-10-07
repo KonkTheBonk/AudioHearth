@@ -18,8 +18,8 @@ directly: F0 spread 3.38 -> 2.89 semitones). These are all overridable via
 forward we use v2 [at these settings]", not a blank v1 pass-through.
 
 Runs behind a compose profile (`COMPOSE_PROFILES=vc`), unlike qwen3-tts --
-see seed_VC.md section 5. Start it before calling convert():
-    COMPOSE_PROFILES=vc podman-compose -f /mnt/SteamSSD/ai-tts/docker-compose.yaml up -d seed-vc
+see seed_VC.md section 5. Start it before calling convert() (seed-vc Setup,
+or `COMPOSE_PROFILES=vc podman-compose up -d seed-vc` in the stack folder).
 """
 import time
 from pathlib import Path

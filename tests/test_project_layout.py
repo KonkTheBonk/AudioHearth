@@ -534,6 +534,8 @@ def test_a_duplicate_container_is_reported_as_not_bound():
 
     import tts
     original_list, original_containers = tts.list_voices, tts_mounts.project_containers
+    original_root = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = root / "ai-tts"      # a managed stack: its folder names the containers
     try:
         tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
         tts_mounts.project_containers = lambda **kw: [
@@ -548,6 +550,7 @@ def test_a_duplicate_container_is_reported_as_not_bound():
         assert tts_mounts.verify_bound(project)["bound"] is True
     finally:
         tts.list_voices, tts_mounts.project_containers = original_list, original_containers
+        tts_mounts.TTS_ROOT = original_root
 
 
 def test_more_services_is_not_a_duplicate():
@@ -561,6 +564,8 @@ def test_more_services_is_not_a_duplicate():
 
     import tts
     original_list, original_containers = tts.list_voices, tts_mounts.project_containers
+    original_root = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = root / "ai-tts"      # a managed stack: its folder names the containers
     try:
         tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
         tts_mounts.project_containers = lambda **kw: [
@@ -575,6 +580,7 @@ def test_more_services_is_not_a_duplicate():
         assert dup["bound"] is False and sorted(dup["stray"]) == ["ai-tts-seed-vc-1", "ai-tts_seed-vc_1"], dup
     finally:
         tts.list_voices, tts_mounts.project_containers = original_list, original_containers
+        tts_mounts.TTS_ROOT = original_root
 
 
 def test_a_project_switch_brings_the_llm_workers_back():
@@ -598,6 +604,8 @@ def test_an_unaskable_podman_is_not_read_as_no_containers():
     _wav(projects.voices_dir(project) / "main_characters" / "Jax" / "neutral.wav")
     import tts
     original_list, original_containers = tts.list_voices, tts_mounts.project_containers
+    original_root = tts_mounts.TTS_ROOT
+    tts_mounts.TTS_ROOT = root / "ai-tts"      # a managed stack: its folder names the containers
     try:
         tts.list_voices = lambda: [{"name": "main_characters/Jax/neutral"}]
         tts_mounts.project_containers = lambda **kw: None
@@ -606,6 +614,7 @@ def test_an_unaskable_podman_is_not_read_as_no_containers():
         assert "stray" not in result, result
     finally:
         tts.list_voices, tts_mounts.project_containers = original_list, original_containers
+        tts_mounts.TTS_ROOT = original_root
 
 
 def test_verify_bound_separates_unreachable_from_wrong():
@@ -997,6 +1006,54 @@ def test_a_member_pointing_outside_the_folder_is_dropped():
     outside = tarfile.TarInfo("somewhere-else/notes.txt")
     assert archive._safe_member(inside, "Archivable")
     assert not archive._safe_member(outside, "Archivable")
+
+
+def test_the_stack_folder_is_a_setting_with_no_built_in_path():
+    """It used to default to one machine's /mnt/SteamSSD/ai-tts, which on any
+    other machine named nothing -- and the app then tried to run compose there.
+    Now: AUDIOBOOK_TTS_ROOT, then tts_root in web/config.json, else none."""
+    cfg = _tmp() / "config.json"
+    saved_cfg, saved_env = projects.CONFIG_PATH, os.environ.pop("AUDIOBOOK_TTS_ROOT", None)
+    projects.CONFIG_PATH = cfg
+    try:
+        assert projects.stack_root() is None
+        cfg.write_text(json.dumps({"tts_root": "/srv/stack"}))
+        assert projects.stack_root() == Path("/srv/stack")
+        os.environ["AUDIOBOOK_TTS_ROOT"] = "/opt/other"
+        assert projects.stack_root() == Path("/opt/other")
+    finally:
+        projects.CONFIG_PATH = saved_cfg
+        os.environ.pop("AUDIOBOOK_TTS_ROOT", None)
+        if saved_env is not None:
+            os.environ["AUDIOBOOK_TTS_ROOT"] = saved_env
+
+
+def test_with_no_stack_a_project_load_prepares_folders_and_touches_no_container():
+    """An install that manages no stack (a fresh one, or one whose servers run
+    elsewhere) must still load a project: its backend folders are made, no
+    link, no compose. A container operation asked of it says why it cannot."""
+    project = projects.create(_tmp(), "A Book")
+    saved_root, saved_compose = tts_mounts.TTS_ROOT, tts_mounts._compose
+    calls = []
+    tts_mounts.TTS_ROOT = None
+    tts_mounts._compose = lambda *a, **k: calls.append(a)
+    try:
+        assert tts_mounts.switch_to(project) == {}
+        assert calls == []
+        for backend in projects.BACKENDS:
+            assert projects.voices_dir(project, backend).is_dir()
+            assert projects.audio_dir(project, backend).is_dir()
+        assert tts_mounts.project_containers() == []
+        assert tts_mounts.current_targets() == {}
+        tts_mounts._compose = saved_compose
+        try:
+            tts_mounts.start_services(["qwen3-tts"])
+        except tts_mounts.NoStackError as e:
+            assert "manages no model-server stack" in str(e)
+        else:
+            raise AssertionError("compose was run with no stack folder")
+    finally:
+        tts_mounts.TTS_ROOT, tts_mounts._compose = saved_root, saved_compose
 
 
 if __name__ == "__main__":

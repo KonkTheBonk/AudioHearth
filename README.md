@@ -96,6 +96,8 @@ Quitting stops only what the app started. If a job is still running, it asks whe
 podman build -f deploy/studio/Containerfile -t localhost/audiobook-studio:dev .
 ```
 
+The model-server stack the app starts and stops with podman-compose is `tts_root` in `web/config.json` (or `AUDIOBOOK_TTS_ROOT`); with neither, the app manages no stack and only talks to the servers in `endpoints.json`. A project's audio is always read from the project's own folders.
+
 `AUDIOBOOK_STATE_DIR` names the folder holding what the server writes about the machine (`web/config.json`, `endpoints.json`, the local bad-seed lists, logs). It keeps a checkout's layout and defaults to the checkout. This first version runs exactly as `./run.sh` does on the machine it was built for: host network, the host's folders at their own paths, and the host's Podman socket so it can recreate the model servers. It is not portable yet.
 
 ### The model servers

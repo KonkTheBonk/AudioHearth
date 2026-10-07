@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -194,9 +195,12 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / name).read_text(encoding="utf-8")
 
 
-# Fallback only: list_presets reads ctx-size/parallel from the server first.
-# config.ini was retired 2026-09-19; config-all.ini is the live preset file.
-LLAMA_CONFIG_PATH = vault.env_path("AUDIOBOOK_LLAMA_CONFIG", "/mnt/SteamSSD/ai-stack/models/config-all.ini")
+# Fallback only: list_presets reads ctx-size/parallel from the server first
+# (llama.cpp's router reports them in /models). A preset file to read when a
+# server does not: AUDIOBOOK_LLAMA_CONFIG, else none -- the default used to be
+# another stack's file on one machine.
+LLAMA_CONFIG_PATH = (vault.env_path("AUDIOBOOK_LLAMA_CONFIG", "")
+                     if (os.environ.get("AUDIOBOOK_LLAMA_CONFIG") or "").strip() else None)
 
 
 def _server_root(base_url: str = None) -> str:
@@ -220,7 +224,7 @@ def _arg_value(args: list, *flags: str):
 def _read_config_ini() -> dict:
     """{section: {key: value}} from LLAMA_CONFIG_PATH, or {} if unreadable."""
     parsed = {}
-    if not LLAMA_CONFIG_PATH.is_file():
+    if LLAMA_CONFIG_PATH is None or not LLAMA_CONFIG_PATH.is_file():
         return parsed
     section = None
     try:

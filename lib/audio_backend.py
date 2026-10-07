@@ -11,14 +11,15 @@ Both stay supported for good. Breeze's weights licence makes everything it
 renders non-commercial; Qwen's does not.
 
 Each backend has its own tree of audio assets inside the project
-(projects.BACKENDS), and its own pair of ai-tts links that its containers
-mount:
+(projects.BACKENDS): <project>/<backend>/{voices,audio}. The app reads and
+writes those folders directly. A development stack (projects.stack_root())
+mounts them into its containers through one pair of links per backend:
 
     ai-tts/voices,        ai-tts/output         -> <project>/qwen/{voices,audio}
     ai-tts/breeze-voices, ai-tts/breeze-output  -> <project>/breeze/{voices,audio}
 
-The Qwen pair keeps the names it always had, so every Qwen code path and the
-registry names it produced are untouched by the split. Text artifacts --
+Registry names are relative to those folders, so the same name means the same
+clip whether it is reached directly or through the link. Text artifacts --
 notes, characters.json, scripts -- are shared by both backends.
 
 Resolved at CALL time, like projects.active_project(): the switch can change
@@ -27,6 +28,7 @@ while the process runs.
 import os
 from pathlib import Path
 
+import app_paths
 import projects
 import vault
 
@@ -34,7 +36,9 @@ BACKENDS = projects.BACKENDS
 DEFAULT = projects.DEFAULT_BACKEND
 LABELS = {"qwen": "Qwen3-TTS + seed-vc", "breeze": "Breeze TTS 2"}
 
-TTS_ROOT = vault.env_path("AUDIOBOOK_TTS_ROOT", "/mnt/SteamSSD/ai-tts")
+# None when this app manages no stack (projects.stack_root()). Read once:
+# tts_mounts and the tests treat it as a module constant.
+TTS_ROOT = projects.stack_root()
 
 # Link name under TTS_ROOT -> (backend, project subfolder it points at), and the
 # env var that overrides where the app itself reads that tree. The Qwen
@@ -92,29 +96,45 @@ def link_names(backend: str) -> dict:
             for name, (b, sub, _) in LINKS.items() if b == backend}
 
 
-def mount_root(backend: str, kind: str) -> Path:
-    """Where the app reads/writes `kind` ("voices" or "output") for `backend`:
-    the ai-tts link its containers mount, or the env override for it.
+def legacy_root(name: str) -> Path:
+    """The machine-wide tree that link `name` stands for when no project is
+    loaded (the old vault layout): its env override, else the link itself in
+    the managed stack, else a folder under the state dir. Module constants
+    (voice_paths.VOICES_ROOT, narration._OUTPUT_ROOT...) are built from this,
+    once, and tests patch them."""
+    base = TTS_ROOT if TTS_ROOT is not None else app_paths.state("local", "no-project-audio")
+    return vault.env_path(LINKS[name][2], str(base / name))
 
-    voice_paths.VOICES_ROOT and narration's _OUTPUT_MOUNT_ROOT are this same
-    path for Qwen, computed once at import -- they stay, because callers and
-    tests patch them; voice_paths.root() and narration._mount_root() route to
-    them for Qwen and here for Breeze.
+
+def mount_root(backend: str, kind: str, legacy: Path = None) -> Path:
+    """Where the app reads/writes `kind` ("voices" or "output") for `backend`:
+
+      1. the link's env override, when set -- for Qwen through `legacy`, the
+         caller's module constant, which was built from that same variable
+         and which tests patch;
+      2. the loaded project's own folder, <project>/<backend>/{voices,audio};
+      3. no project loaded: `legacy`, which only Qwen has.
+
+    Straight to the project folder rather than through the stack's link: the
+    link only exists where this app manages a stack, and a project load
+    repoints it before the project becomes the loaded one (server.py's
+    _switch_project, which rolls back on failure) -- so the two agree. A
+    CLI or test that pins another project with AUDIOBOOK_PROJECT gets that
+    project's folders, where the link would have handed it the loaded one's.
     """
     name = link_names(backend)[kind]
     env = LINKS[name][2]
     if (os.environ.get(env) or "").strip():
-        return vault.env_path(env, str(TTS_ROOT / name))
-    link = TTS_ROOT / name
-    # Never hand out the link's path while the link is missing: the first
-    # write would create a REAL directory there, which repoint() then refuses
-    # to replace (it looks like un-migrated data) -- found when a test wrote
-    # 90 clips into ai-tts/breeze-voices before any project load had made the
-    # link. Loading the project creates both pairs.
-    if backend != DEFAULT and not link.is_symlink():
-        raise BackendError(f"The {LABELS[backend]} folders are not mounted for this project yet -- "
-                           f"load the project again (Step 1) to set them up.")
-    return link
+        if legacy is not None and backend == DEFAULT:
+            return legacy
+        return vault.env_path(env, "")
+    project = projects.active_project()
+    if project is not None:
+        return projects.backend_dir(project, backend) / LINKS[name][1]
+    if legacy is not None and backend == DEFAULT:
+        return legacy
+    raise BackendError(f"No project is loaded -- the {LABELS[backend]} folders belong to a project. "
+                       f"Open or create one first (Step 1).")
 
 
 def book_audio_dir(vault_path, book_name: str, backend: str = None) -> Path:

@@ -25,14 +25,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
+import narration  # noqa: E402
 import resource_monitor  # noqa: E402
 import tts  # noqa: E402
-import vault  # noqa: E402
+import voice_paths  # noqa: E402
 
 CHARACTER_NAME = "Sir Roger de Toumeville"
-VOICES_DIR = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices")
-V1_DIR = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "vc-test"
-V2_DIR = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "v1-vs-v2"
+# The loaded project's Qwen trees (or the no-project ones), as the app sees them.
+VOICES_DIR = voice_paths.root("qwen")
+V1_DIR = narration._mount_root("qwen") / "vc-test"
+V2_DIR = narration._mount_root("qwen") / "v1-vs-v2"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 

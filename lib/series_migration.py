@@ -33,23 +33,25 @@ from pathlib import Path
 import audio_backend
 import character_modeling
 import fileio
-import vault
 
 # Must resolve to exactly narration._OUTPUT_ROOT: a rename here that lands
-# somewhere else corrupts the tree it is renaming. Same env_path expression on
-# both sides is what keeps them equal (issue #11).
-NARRATION_OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "narration"
+# somewhere else corrupts the tree it is renaming. The same legacy_root on
+# both sides is what keeps them equal (issue #11). Used only with no project
+# loaded; a project's clips are under its own audio folder.
+NARRATION_OUTPUT_ROOT = audio_backend.legacy_root("output") / "narration"
 
 
 def _audio_trees(book_dir: Path, book_name: str) -> list:
     """[(narration dir, rendered-chunk dir)] for EVERY audio backend's tree --
     not just the active one. A label renamed in one tree and not the other
     strands the other backend's audio under a label nothing computes any more.
-    NARRATION_OUTPUT_ROOT stays the Qwen clip root (tests patch it)."""
+    NARRATION_OUTPUT_ROOT is Qwen's clip root with no project loaded (tests
+    patch it)."""
     trees = []
     for backend, folder in audio_backend.book_audio_dirs(book_dir.parent, book_name):
-        clips = (NARRATION_OUTPUT_ROOT if backend == audio_backend.DEFAULT
-                 else audio_backend.mount_root(backend, "output") / "narration")
+        out = audio_backend.mount_root(backend, "output", legacy=NARRATION_OUTPUT_ROOT)
+        # mount_root hands `legacy` back as is -- already the narration folder.
+        clips = out if out is NARRATION_OUTPUT_ROOT else out / "narration"
         trees.append((folder / "narration", clips / book_name))
     return trees
 

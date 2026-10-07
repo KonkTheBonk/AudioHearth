@@ -1,4 +1,4 @@
-"""Client for the local Qwen3-TTS server (see /mnt/SteamSSD/ai-tts).
+"""Client for the local Qwen3-TTS server (servers/qwen3-tts).
 
 Deliberately the same shape as llm.py: a thin HTTP wrapper around a
 containerized model server, no torch in this venv. The server owns model
@@ -213,7 +213,7 @@ def require_model(model_type: str, base_url: str = None) -> None:
             return
     raise TTSError(
         f"No {model_type} model is downloaded on the TTS server. "
-        f"See /mnt/SteamSSD/ai-tts/README.md for the download command."
+        f"Its files are listed in servers/models.lock.json."
     )
 
 

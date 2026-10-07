@@ -331,8 +331,6 @@ def _tts_containers() -> list:
     found += [c for c in (tts_mounts.project_containers(running_only=True) or [])
               if tts_mounts.service_of(c) in tts_mounts.EXTRA_TTS_SERVICES]
     return found if found else list(tts_mounts.COMPOSE_SERVICES)
-TTS_COMPOSE_DIR = str(tts_mounts.TTS_ROOT)
-TTS_COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
 
 
 # -- helpers -----------------------------------------------------------
@@ -2074,22 +2072,23 @@ def force_stop_tts():
 
 @app.post("/api/tts/start")
 def start_tts():
-    """Brings the qwen3-tts + seed-vc containers up if they've been taken
-    all the way down -- same rationale as start_llm. COMPOSE_PROFILES=vc
-    is required here (not just cwd) since seed-vc is profile-gated in
-    ai-tts's compose file and a bare `up -d` silently skips it otherwise.
-    """
-    import os
-    env = {**os.environ, "COMPOSE_PROFILES": "vc"}
+    """Brings the audio servers up if they've been taken all the way down --
+    same rationale as start_llm. With a project loaded, its backend's enabled
+    cards (TTS Setup), the same as loading it does; without one, the Qwen
+    pair. Through tts_mounts, so every compose profile is seen."""
+    project = projects.active_project()
     try:
-        subprocess.run(
-            ["podman-compose", "up", "-d", *TTS_COMPOSE_SERVICES],
-            cwd=TTS_COMPOSE_DIR, env=env, check=True, capture_output=True, timeout=90,
-        )
-    except subprocess.CalledProcessError as e:
-        raise HTTPException(500, f"Failed to start TTS containers: {e.stderr.decode(errors='replace')}")
+        with _exclusive("start the audio servers"):
+            if project is not None:
+                audio_setup.apply_backend(project)
+            else:
+                tts_mounts.start_services(list(tts_mounts.COMPOSE_SERVICES))
+    except tts_mounts.NoStackError as e:
+        raise HTTPException(409, str(e))
+    except RuntimeError as e:
+        raise HTTPException(500, f"Failed to start the audio servers: {e}")
     except subprocess.TimeoutExpired:
-        raise HTTPException(504, "Starting TTS containers timed out after 90s.")
+        raise HTTPException(504, "Starting the audio servers timed out.")
     return {"started": _tts_containers()}
 
 

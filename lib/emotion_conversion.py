@@ -38,7 +38,7 @@ import fileio
 import resource_monitor
 import seed_vc
 import tts
-import vault
+import audio_backend
 import voice_paths
 
 EMOTIONS = [
@@ -52,7 +52,13 @@ POOL_EMOTIONS = [e for e in EMOTIONS if e != "neutral"]  # the pool has no "neut
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REFERENCE_TEXTS_PATH = PROJECT_ROOT / "emotion_reference_texts.json"
-OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output")
+OUTPUT_ROOT = audio_backend.legacy_root("output")
+
+
+def _output_root() -> Path:
+    """seed-vc's /output on this side: the loaded project's Qwen audio folder
+    (seed-vc is Qwen's), or OUTPUT_ROOT with no project loaded."""
+    return audio_backend.mount_root("qwen", "output", legacy=OUTPUT_ROOT)
 
 # seed-vc v1 has no equivalent of lib/seed_vc.py's V2_DEFAULTS (that
 # constant is v2-specific -- see its own docstring). diffusion_steps
@@ -432,7 +438,7 @@ def generate_emotion_pack(
     converted = []
     registered = []
     for emotion, container_path, source_file in zip(emotions, paths, sources):
-        src = OUTPUT_ROOT / Path(container_path).relative_to("/output")
+        src = _output_root() / Path(container_path).relative_to("/output")
         dst = folder / f"{emotion}.wav"
         src.rename(dst)
         _downsample_to_anchor_rate(dst, target_path)
@@ -562,7 +568,7 @@ def regenerate_emotion_clip(
         raise
 
     container_path = result["clips"][0]["path"]
-    src = OUTPUT_ROOT / Path(container_path).relative_to("/output")
+    src = _output_root() / Path(container_path).relative_to("/output")
     dst = folder / f"{emotion}.wav"
     src.replace(dst)  # overwrite -- this is an explicit regenerate, not a first-time write
 
@@ -636,8 +642,7 @@ def run_emotion_packs(items: list, *, book_name: str, category: str, noun: str =
     pool = seed_vc_pool(progress_callback)
     if not pool:
         raise seed_vc.SeedVCError(
-            "No seed-vc server is reachable -- start it first (seed-vc Setup, or: "
-            "COMPOSE_PROFILES=vc podman-compose -f /mnt/SteamSSD/ai-tts/docker-compose.yaml up -d seed-vc)"
+            "No seed-vc server is reachable -- start it first (seed-vc Setup on the Voices step)."
         )
     pool_info = pool_status(book_name)
     if not pool_info["ready"]:

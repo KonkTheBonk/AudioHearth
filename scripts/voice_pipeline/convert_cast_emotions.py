@@ -26,7 +26,7 @@ def main():
     if not seed_vc.is_available():
         raise SystemExit(
             "seed-vc server isn't reachable at :8091 -- start it first:\n"
-            "  COMPOSE_PROFILES=vc podman-compose -f /mnt/SteamSSD/ai-tts/docker-compose.yaml up -d seed-vc"
+            "  seed-vc Setup on the Voices step, or COMPOSE_PROFILES=vc podman-compose up -d seed-vc in the stack folder"
         )
 
     pool_info = emotion_conversion.pool_status()

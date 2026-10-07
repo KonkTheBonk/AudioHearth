@@ -40,6 +40,11 @@ def _tmp() -> Path:
     return Path(tempfile.mkdtemp())
 
 
+# No project loaded outside _active(): audio paths follow the loaded project, so
+# an unpinned test would resolve into the user's own (web/config.json).
+os.environ["AUDIOBOOK_PROJECT"] = str(_tmp() / "no-project")
+
+
 @contextmanager
 def _active(project: Path):
     """Make `project` the loaded project for the duration, via the env override
@@ -230,10 +235,15 @@ def test_a_plain_folder_is_qwen_whatever_the_loaded_project_says():
         assert audio_backend.book_audio_dir(legacy, BOOK) == legacy / BOOK
 
 
-def test_a_breeze_path_is_refused_until_its_link_exists():
-    """Handing out the link's path while it is missing lets the first write
-    create a real folder there, which every later project load then refuses to
-    replace."""
+def test_audio_folders_are_the_projects_own_whatever_a_stack_links():
+    """The app reads and writes <project>/<backend>/{voices,audio} directly.
+    A stack's link is for its containers: missing (none managed, or not made
+    yet) or pointing at another project -- a CLI or test pinning a project
+    while the user's is loaded -- the answer is still the pinned project's
+    own folder. Before, the missing link was refused (a write through it made
+    a real folder) and a foreign one silently handed out the other project's.
+    With no project loaded Breeze has no folders at all."""
+    project, other = projects.create(_tmp(), "P"), projects.create(_tmp(), "Q")
     tts_root = _tmp()
     saved_root, saved_env = audio_backend.TTS_ROOT, os.environ.pop("AUDIOBOOK_BREEZE_VOICES", None)
     audio_backend.TTS_ROOT = tts_root
@@ -241,12 +251,14 @@ def test_a_breeze_path_is_refused_until_its_link_exists():
         try:
             audio_backend.mount_root("breeze", "voices")
         except audio_backend.BackendError as e:
-            assert "load the project again" in str(e)
+            assert "No project is loaded" in str(e)
         else:
-            raise AssertionError("a missing Breeze link was handed out as a path")
-        target = _tmp()
-        (tts_root / "breeze-voices").symlink_to(target, target_is_directory=True)
-        assert audio_backend.mount_root("breeze", "voices") == tts_root / "breeze-voices"
+            raise AssertionError("Breeze folders were handed out with no project loaded")
+        with _active(project):
+            own = projects.voices_dir(project, "breeze")
+            assert audio_backend.mount_root("breeze", "voices") == own
+            (tts_root / "breeze-voices").symlink_to(projects.voices_dir(other, "breeze"), target_is_directory=True)
+            assert audio_backend.mount_root("breeze", "voices") == own
     finally:
         audio_backend.TTS_ROOT = saved_root
         if saved_env is not None:
@@ -264,8 +276,8 @@ def test_every_audio_path_follows_the_switch():
     try:
         with _active(project):
             assert narration._narration_dir(project, BOOK) == projects.backend_book_dir(project, BOOK, "qwen") / "narration"
-            assert voice_paths.root() == voice_paths.VOICES_ROOT
-            assert narration._mount_root() == narration._OUTPUT_MOUNT_ROOT
+            assert voice_paths.root() == projects.voices_dir(project, "qwen")
+            assert narration._mount_root() == projects.audio_dir(project, "qwen")
 
             audio_backend.set_active(project, "breeze")
             assert narration._narration_dir(project, BOOK) == projects.backend_book_dir(project, BOOK, "breeze") / "narration"
@@ -273,7 +285,7 @@ def test_every_audio_path_follows_the_switch():
             assert voice_paths.folder(BOOK, "main_characters", "Jax") == breeze_voices / BOOK / "main_characters" / "Jax"
             assert narration._local_output_dir(BOOK, "1") == breeze_output / "narration" / BOOK / "1"
             # Pinned callers stay put: the setup probe renders on Qwen.
-            assert narration._mount_root("qwen") == narration._OUTPUT_MOUNT_ROOT
+            assert narration._mount_root("qwen") == projects.audio_dir(project, "qwen")
     finally:
         for k, v in saved_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
@@ -284,14 +296,13 @@ def test_one_voice_name_has_a_fingerprint_per_tree():
     keyed by name alone would hand Breeze the Qwen clip's fingerprint, and the
     regenerated-voice guard would compare against the wrong voice."""
     project = projects.create(_tmp(), "P")
-    qwen_root, breeze_root = _tmp(), _tmp()
+    qwen_root, breeze_root = projects.voices_dir(project, "qwen"), _tmp()
     name = f"{BOOK}/main_characters/Jax/neutral"
     for root, content in ((qwen_root, "qwen meta"), (breeze_root, "breeze meta")):
         meta = root / f"{name}.meta.json"
         meta.parent.mkdir(parents=True)
         meta.write_text(content)
-    saved_root, saved_env = voice_paths.VOICES_ROOT, os.environ.get("AUDIOBOOK_BREEZE_VOICES")
-    voice_paths.VOICES_ROOT = qwen_root
+    saved_env = os.environ.get("AUDIOBOOK_BREEZE_VOICES")
     os.environ["AUDIOBOOK_BREEZE_VOICES"] = str(breeze_root)
     narration.reset_voice_fingerprints()
     try:
@@ -301,7 +312,6 @@ def test_one_voice_name_has_a_fingerprint_per_tree():
             breeze_fp = narration.voice_fingerprint(name)
         assert qwen_fp and breeze_fp and qwen_fp != breeze_fp
     finally:
-        voice_paths.VOICES_ROOT = saved_root
         os.environ.pop("AUDIOBOOK_BREEZE_VOICES", None) if saved_env is None else \
             os.environ.__setitem__("AUDIOBOOK_BREEZE_VOICES", saved_env)
         narration.reset_voice_fingerprints()

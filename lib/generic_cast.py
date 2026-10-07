@@ -29,7 +29,6 @@ import fileio
 import seed_registry
 import seed_vc
 import tts
-import vault
 import voice_generation
 import voice_paths
 
@@ -41,16 +40,16 @@ import voice_paths
 # since generation is fully deterministic and the hardcoded seed never
 # changed. This sidecar lets a manually-chosen or successfully-randomized
 # replacement seed override the hardcoded default, independent of any book.
-_OVERRIDES_PATH = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices") / ".archetype_seed_overrides.json"
+# Qwen's file with no project loaded; tests patch it.
+_OVERRIDES_PATH = audio_backend.legacy_root("voices") / ".archetype_seed_overrides.json"
 _OVERRIDES_FILE = ".archetype_seed_overrides.json"
 
 
 def _overrides_path(backend: str = None) -> Path:
-    """Qwen's file where it always was; Breeze's in the Breeze voices tree --
-    a seed rescued for one model means nothing to the other."""
-    if audio_backend.resolve(backend) == audio_backend.DEFAULT:
-        return _OVERRIDES_PATH
-    return voice_paths.root(backend) / _OVERRIDES_FILE
+    """In the backend's own voices tree -- a seed rescued for one model means
+    nothing to the other. Qwen's with no project loaded: _OVERRIDES_PATH."""
+    backend = audio_backend.resolve(backend)
+    return audio_backend.mount_root(backend, "voices", legacy=_OVERRIDES_PATH.parent) / _OVERRIDES_FILE
 
 
 def _load_overrides(backend: str = None) -> dict:

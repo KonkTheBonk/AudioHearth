@@ -36,8 +36,9 @@ import projects
 import resource_monitor
 import tts_mounts
 
-LLM_DIR = tts_mounts.TTS_ROOT / "llm"
-CUSTOM_DIR = LLM_DIR / "custom"
+# The managed stack's preset folder; None without a stack (tts_mounts.TTS_ROOT).
+LLM_DIR = tts_mounts.TTS_ROOT / "llm" if tts_mounts.TTS_ROOT is not None else None
+CUSTOM_DIR = LLM_DIR / "custom" if LLM_DIR is not None else None
 
 # What a card's LLM holds, in MiB:
 #     fixed + per_1k * (workers * ctx_per_worker / 1000) + per_worker * workers
@@ -85,8 +86,14 @@ def card(service: str) -> dict:
     raise SetupError(f"Unknown card {service!r}.")
 
 
+def _llm_dir() -> Path:
+    if LLM_DIR is None:
+        raise SetupError("This install manages no model-server stack, so it has no LLM presets to set up.")
+    return LLM_DIR
+
+
 def _base_path(c: dict) -> Path:
-    return LLM_DIR / c["preset"]
+    return _llm_dir() / c["preset"]
 
 
 def _custom_path(c: dict) -> Path:
@@ -94,7 +101,7 @@ def _custom_path(c: dict) -> Path:
 
 
 def _active_link(c: dict) -> Path:
-    return LLM_DIR / c["preset"].replace("presets-", "active-", 1)
+    return _llm_dir() / c["preset"].replace("presets-", "active-", 1)
 
 
 def _parse_preset(path: Path) -> tuple:
@@ -257,8 +264,10 @@ def write(setup: dict | None) -> list:
     those need recreating before it takes effect.
 
     Split from apply() for project loading, which recreates every container
-    anyway.
+    anyway. Without a managed stack there are no files to write: [].
     """
+    if LLM_DIR is None:
+        return []
     model_id()   # refuse before writing anything if the cards disagree
     changed = []
     for c in CARDS:

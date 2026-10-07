@@ -25,7 +25,6 @@ exchange for every book's voices being self-contained in one folder.
 from pathlib import Path
 
 import audio_backend
-import vault
 
 # Same override as lib/seed_registry.py and lib/generic_cast.py, which point
 # at .seed_registry.json and .archetype_seed_overrides.json INSIDE this tree.
@@ -33,21 +32,20 @@ import vault
 # used to move the registry away from the voices it describes -- worse than no
 # configurability at all. See issue #11.
 #
-# Under the per-project layout this is a symlink into the loaded project, so
-# it resolves differently per project without the constant changing.
-VOICES_ROOT = vault.env_path("AUDIOBOOK_TTS_VOICES", "/mnt/SteamSSD/ai-tts/voices")
+# The tree used while NO project is loaded (the old vault layout). With a
+# project loaded, root() answers with the project's own folder.
+VOICES_ROOT = audio_backend.legacy_root("voices")
 
 
 def root(backend: str = None) -> Path:
-    """The voices tree of `backend` (default: the loaded project's). Qwen's is
-    VOICES_ROOT -- the module constant it always was, which callers and tests
-    patch -- Breeze's is its own ai-tts link. Both trees use the SAME registry
-    names for different clips, so anything reading a clip by name must say
-    which tree it means; this is that question, answered at call time."""
+    """The voices tree of `backend` (default: the loaded project's):
+    <project>/<backend>/voices, or VOICES_ROOT -- which tests patch -- for Qwen
+    with no project loaded (audio_backend.mount_root). Both trees use the SAME
+    registry names for different clips, so anything reading a clip by name
+    must say which tree it means; this is that question, answered at call
+    time."""
     backend = audio_backend.resolve(backend)
-    if backend == audio_backend.DEFAULT:
-        return VOICES_ROOT
-    return audio_backend.mount_root(backend, "voices")
+    return audio_backend.mount_root(backend, "voices", legacy=VOICES_ROOT)
 
 MAIN_CHARACTERS = "main_characters"
 GENERIC_VOICES = "generic_voices"

@@ -59,7 +59,7 @@ EMOTION_VOICE_ALIASES = {"urgent": "tense"}
 # Derived from the same override lib/emotion_conversion.py uses, so the two
 # cannot drift -- and so lib/series_migration.py's copy of this path resolves
 # identically, which nothing used to enforce (issue #11).
-_OUTPUT_ROOT = vault.env_path("AUDIOBOOK_TTS_OUTPUT", "/mnt/SteamSSD/ai-tts/output") / "narration"
+_OUTPUT_ROOT = audio_backend.legacy_root("output") / "narration"
 # The TTS server's own /output mount, one level up from _OUTPUT_ROOT --
 # _generate_units_batched needs the bare mount root since it also serves
 # the dry-run's "_dry_run/..." prefix, a sibling of "narration/...", not a
@@ -69,13 +69,11 @@ _OUTPUT_MOUNT_ROOT = _OUTPUT_ROOT.parent
 
 def _mount_root(backend: str = None) -> Path:
     """Where the TTS servers of `backend` (default: the project's) write their
-    /output, on this side of the mount. Qwen's is _OUTPUT_MOUNT_ROOT -- kept as
-    the module constant it always was, which tests patch -- Breeze's is its own
-    ai-tts link (audio_backend.LINKS)."""
+    /output, on this side of the mount: <project>/<backend>/audio, or
+    _OUTPUT_MOUNT_ROOT -- which tests patch -- for Qwen with no project loaded
+    (audio_backend.mount_root)."""
     backend = audio_backend.resolve(backend)
-    if backend == audio_backend.DEFAULT:
-        return _OUTPUT_MOUNT_ROOT
-    return audio_backend.mount_root(backend, "output")
+    return audio_backend.mount_root(backend, "output", legacy=_OUTPUT_MOUNT_ROOT)
 
 # Hard cap on items per batch. This is a ceiling, not the real budget --
 # BATCH_CHAR_BUDGET below is what actually decides batch composition,
