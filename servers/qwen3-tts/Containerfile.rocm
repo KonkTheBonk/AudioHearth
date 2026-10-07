@@ -51,6 +51,9 @@ RUN pip install --no-cache-dir -r requirements.txt -c requirements.rocm.lock.txt
 RUN python -c "import torch,sys; v=torch.__version__; print('torch', v, 'hip', torch.version.hip); sys.exit(0 if '+rocm10.0' in v and torch.version.hip else 1)"
 
 COPY server/ /app/
+# The presets name container paths only (/models/<model>), so they ship in the
+# image: a fresh install has nothing to mount here. A mount still overrides it.
+COPY config.ini /config.ini
 
 # HSA_TOOLS_DISABLE_REGISTER=1: ROCm's runtime otherwise busy-spins one CPU core
 # forever (measured in ai-stack's comfyui; ROCm/ROCm #6298).

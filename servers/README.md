@@ -48,6 +48,26 @@ automatically (projects.server_project, tts.with_project).
   git sha1 for small files) -- written from what is on disk by `tools/lock_models.py`. The setup step downloads and
   verifies against it. (seed-vc's BigVGAN 44k entry includes ~3.4 GB that is probably never loaded; unverified.)
 
+## Publishing the images
+
+`tools/images.py` builds, checks and pushes them, and writes `images.json` (what the setup wizard reads):
+
+```bash
+python servers/tools/images.py build      # from the committed files; refuses uncommitted build inputs
+python servers/tools/images.py check      # every package in the image at its locked version, nothing extra
+python servers/tools/images.py push       # docker.io/konkthebonk/audiobook-studio:<id>-<commit>, digest into images.json
+```
+
+One private repository holds every image, a tag each; `<commit>` is the last commit touching that image's inputs, so
+an unchanged server keeps its tag. `images.json` lists each image by digest with its size, port, VRAM estimate, the GPU
+architectures its torch build carries (`torch._C._cuda_getArchFlags()`), its model ids, and every model from
+`models.lock.json`. The llama.cpp images are listed by their upstream digests and never pushed.
+
+Checked 2026-10-08 on the rebuilt images: all seven match their locks exactly; each server starts and answers `/health`
+with an EMPTY models folder (Qwen needed its `config.ini` baked in -- it was a host mount); with the models mounted
+read-only, the per-project tests pass on both cards (Qwen 11/11, seed-vc 4/4, Breeze 9/9). CUDA archs: sm_70-sm_120
+for Qwen and Breeze (torch 2.9.1+cu128), sm_50-sm_90 for seed-vc (torch 2.4.0 -- no RTX 50-series).
+
 ## Licences
 
 See [NOTICE.md](NOTICE.md). The seed-vc images contain GPL-3.0 code; Breeze's weights make every output non-commercial.

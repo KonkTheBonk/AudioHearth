@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Build, check and publish the app's container images, and write images.json.
+
+    python servers/tools/images.py build [ID ...]    build from the committed files
+    python servers/tools/images.py check [ID ...]    every locked package at its locked version?
+    python servers/tools/images.py push  [ID ...]    push, then record the digest in images.json
+    python servers/tools/images.py write             rewrite images.json (models, probes) keeping digests
+
+Run from anywhere; podman only (the development machine). IDs default to every
+image in IMAGES.
+
+One registry repository holds every image, one tag each (Docker Hub's free plan
+allows one private repository): `<repo>:<id>-<commit>`, where <commit> is the
+last commit that touched the image's build inputs -- an unchanged server keeps
+its tag across releases. A build refuses a working tree with uncommitted
+changes to those inputs, so a tag always names what was built.
+
+images.json is what the setup wizard reads (local/Install_Plan.md, step 3): per
+image its kind, vendor, reference BY DIGEST, size, the GPU architectures its
+torch build carries, the VRAM it needs and the model ids it loads; and every
+model file from models.lock.json. The upstream llama.cpp images are listed by
+the digest compose already pins; nothing of theirs is pushed.
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SERVERS = REPO_ROOT / "servers"
+IMAGES_JSON = SERVERS / "images.json"
+MODELS_LOCK = SERVERS / "models.lock.json"
+REGISTRY_REPO = "docker.io/konkthebonk/audiobook-studio"
+
+# The studio image is built from the repository minus what .dockerignore keeps
+# out; these are the paths whose commits change it.
+STUDIO_INPUTS = [".", ":!servers", ":!desktop", ":!tests", ":!local", ":!CLAUDE.md", ":!AGENTS.md", ":!.venv"]
+
+# vram_gib: rough peak while working, from the development machine (Install_Plan.md).
+IMAGES = [
+    {"id": "studio", "kind": "studio", "vendor": None, "port": 8000,
+     "context": ".", "file": "deploy/studio/Containerfile", "inputs": STUDIO_INPUTS},
+    {"id": "breeze-tts-cuda", "kind": "breeze", "vendor": "nvidia", "port": 7860, "vram_gib": 7.7,
+     "context": "servers/breeze-tts", "file": "servers/breeze-tts/Containerfile"},
+    {"id": "breeze-tts-rocm", "kind": "breeze", "vendor": "amd", "port": 7860, "vram_gib": 7.7,
+     "context": "servers/breeze-tts", "file": "servers/breeze-tts/Containerfile.rocm"},
+    {"id": "qwen3-tts-cuda", "kind": "qwen", "vendor": "nvidia", "port": 8090, "vram_gib": 7,
+     "context": "servers/qwen3-tts", "file": "servers/qwen3-tts/Containerfile"},
+    {"id": "qwen3-tts-rocm", "kind": "qwen", "vendor": "amd", "port": 8090, "vram_gib": 7,
+     "context": "servers/qwen3-tts", "file": "servers/qwen3-tts/Containerfile.rocm"},
+    {"id": "seed-vc-cuda", "kind": "seed-vc", "vendor": "nvidia", "port": 8091, "vram_gib": 5,
+     "context": "servers/seed-vc", "file": "servers/seed-vc/Containerfile"},
+    {"id": "seed-vc-rocm", "kind": "seed-vc", "vendor": "amd", "port": 8091, "vram_gib": 5,
+     "context": "servers/seed-vc", "file": "servers/seed-vc/Containerfile.rocm"},
+]
+# Upstream, never pushed: the digests servers/docker-compose.yaml pins.
+UPSTREAM = [
+    {"id": "llm-cuda", "kind": "llm", "vendor": "nvidia", "port": 8080, "vram_gib": 7, "min_driver": 580,
+     "ref": "ghcr.io/ggml-org/llama.cpp:server-cuda13-b11028"
+            "@sha256:4dd12366f8219cc77e608fce27b8efcaa44c581692ecacfb957c4429741b7306"},
+    {"id": "llm-rocm", "kind": "llm", "vendor": "amd", "port": 8080, "vram_gib": 7,
+     "ref": "ghcr.io/ggml-org/llama.cpp:server-rocm-b11028"
+            "@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a"},
+]
+LOCKS = {"nvidia": "requirements.lock.txt", "amd": "requirements.rocm.lock.txt"}
+PROBE = ("import json, torch; print(json.dumps({'torch': torch.__version__, 'cuda': torch.version.cuda, "
+         "'hip': torch.version.hip, 'archs': torch._C._cuda_getArchFlags().split()}))")
+
+
+def run(argv, **kw):
+    return subprocess.run(argv, cwd=REPO_ROOT, text=True, capture_output=True, **kw)
+
+
+def inputs(image):
+    return image.get("inputs") or [image["context"]]
+
+
+def commit_of(image):
+    dirty = run(["git", "status", "--porcelain", "--", *inputs(image)]).stdout.strip()
+    if dirty:
+        sys.exit(f"{image['id']}: uncommitted changes in its build inputs -- commit first:\n{dirty}")
+    return run(["git", "log", "-1", "--format=%h", "--", *inputs(image)]).stdout.strip()
+
+
+def local_tag(image):
+    return f"localhost/abs-{image['id']}:{commit_of(image)}"
+
+
+def remote_tag(image):
+    return f"{REGISTRY_REPO}:{image['id']}-{commit_of(image)}"
+
+
+def selected(ids):
+    known = {i["id"]: i for i in IMAGES}
+    unknown = [i for i in ids if i not in known]
+    if unknown:
+        sys.exit(f"Unknown image(s) {unknown}; known: {list(known)}")
+    return [known[i] for i in ids] if ids else IMAGES
+
+
+def build(images):
+    for image in images:
+        tag = local_tag(image)
+        print(f"build {image['id']} -> {tag}", flush=True)
+        r = subprocess.run(["podman", "build", "-f", image["file"], "-t", tag, image["context"]], cwd=REPO_ROOT)
+        if r.returncode:
+            sys.exit(f"{image['id']}: build failed")
+
+
+def frozen(tag):
+    """Installed packages in the image, name -> version (pip's normalised names)."""
+    r = run(["podman", "run", "--rm", "--entrypoint", "python", tag, "-m", "pip", "list", "--format=freeze"])
+    if r.returncode:
+        sys.exit(f"{tag}: pip list failed: {r.stderr[-500:]}")
+    return dict(_pin(line) for line in r.stdout.splitlines() if "==" in line)
+
+
+def _pin(line):
+    name, version = line.strip().split("==", 1)
+    return re.sub(r"[-_.]+", "-", name).lower(), version
+
+
+def check(images):
+    """A rebuilt image must hold exactly the locked versions; a package the lock
+    does not name is reported too (it came from somewhere unpinned)."""
+    failed = False
+    for image in images:
+        if image["kind"] == "studio":
+            lock = REPO_ROOT / "deploy/studio/requirements.lock.txt"
+        else:
+            lock = REPO_ROOT / image["context"] / LOCKS[image["vendor"]]
+        want = dict(_pin(l) for l in lock.read_text().splitlines() if "==" in l and not l.startswith("#"))
+        have = frozen(local_tag(image))
+        if image["kind"] == "studio":     # the base image's own pip and friends are not in the app's lock
+            have = {k: v for k, v in have.items() if k in want}
+        wrong = {k: (want[k], have.get(k)) for k in want if have.get(k) != want[k]}
+        extra = sorted(set(have) - set(want))
+        print(f"{image['id']}: {len(want)} locked, {len(wrong)} differ, {len(extra)} not in the lock")
+        for k, (w, h) in sorted(wrong.items()):
+            print(f"    {k}: lock {w}, image {h}")
+        for k in extra:
+            print(f"    {k}=={have[k]} (not in the lock)")
+        failed |= bool(wrong or extra)
+    if failed:
+        sys.exit(1)
+
+
+def probe(tag):
+    r = run(["podman", "run", "--rm", "--entrypoint", "python", tag, "-c", PROBE])
+    if r.returncode:
+        sys.exit(f"{tag}: torch probe failed: {r.stderr[-500:]}")
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def size_of(tag):
+    return int(run(["podman", "image", "inspect", "--format", "{{.Size}}", tag]).stdout.strip())
+
+
+def load():
+    return json.loads(IMAGES_JSON.read_text()) if IMAGES_JSON.exists() else {"images": []}
+
+
+def push(images):
+    data = load()
+    pushed = {e["id"]: e for e in data["images"]}
+    for image in images:
+        local, remote = local_tag(image), remote_tag(image)
+        print(f"push {image['id']} -> {remote}", flush=True)
+        subprocess.run(["podman", "tag", local, remote], cwd=REPO_ROOT, check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            digestfile = Path(tmp) / "digest"
+            r = subprocess.run(["podman", "push", "--digestfile", str(digestfile), remote], cwd=REPO_ROOT)
+            if r.returncode:
+                sys.exit(f"{image['id']}: push failed")
+            digest = digestfile.read_text().strip()
+        pushed[image["id"]] = {"id": image["id"], "tag": remote.rsplit(":", 1)[1],
+                               "ref": f"{REGISTRY_REPO}@{digest}", "size": size_of(local)}
+        if image["kind"] != "studio":
+            pushed[image["id"]]["torch"] = probe(local)
+        data["images"] = list(pushed.values())
+        write(data)                        # after every push: an interrupted run keeps what it did
+
+
+def write(data=None):
+    data = data or load()
+    pushed = {e["id"]: e for e in data["images"]}
+    lock = json.loads(MODELS_LOCK.read_text())
+    out = []
+    for image in IMAGES:
+        if image["id"] not in pushed:
+            continue
+        entry = {k: image[k] for k in ("id", "kind", "vendor", "port") if k in image}
+        if "vram_gib" in image:
+            entry["vram_gib"] = image["vram_gib"]
+        entry.update({k: v for k, v in pushed[image["id"]].items() if k not in entry})
+        entry["models"] = [m["id"] for m in lock["models"] if image["kind"] in m["backends"]]
+        out.append(entry)
+    for image in UPSTREAM:
+        entry = dict(image)
+        entry["models"] = [m["id"] for m in lock["models"] if image["kind"] in m["backends"]]
+        out.append(entry)
+    version = json.loads((REPO_ROOT / "desktop/package.json").read_text())["version"]
+    IMAGES_JSON.write_text(json.dumps({"schema": 1, "app_version": version, "images": out,
+                                       "models": lock["models"]}, indent=1) + "\n")
+    print(f"wrote {IMAGES_JSON.relative_to(REPO_ROOT)}: {len(out)} images, {len(lock['models'])} models")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["build", "check", "push", "write"])
+    parser.add_argument("ids", nargs="*")
+    args = parser.parse_args()
+    if args.command == "write":
+        return write()
+    images = selected(args.ids)
+    {"build": build, "check": check, "push": push}[args.command](images)
+
+
+if __name__ == "__main__":
+    main()

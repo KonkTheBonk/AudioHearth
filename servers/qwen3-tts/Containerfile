@@ -17,10 +17,16 @@ COPY requirements.txt requirements.lock.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt
 
 COPY server/ /app/
+# The presets name container paths only (/models/<model>), so they ship in the
+# image: a fresh install has nothing to mount here. A mount still overrides it.
+COPY config.ini /config.ini
 
 # HF_HOME lands on the mounted models volume so any incidental download
 # survives a container rebuild instead of being baked into a layer.
+# HF_HUB_OFFLINE: the models are downloaded by the app and mounted read-only;
+# nothing is fetched at run time (as in Containerfile.rocm).
 ENV HF_HOME=/models/.hf \
+    HF_HUB_OFFLINE=1 \
     PYTHONUNBUFFERED=1 \
     TTS_CONFIG=/config.ini \
     TTS_VOICES_DIR=/voices \
