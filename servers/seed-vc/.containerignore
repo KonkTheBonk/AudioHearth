@@ -1,0 +1,9 @@
+# Hand backups, caches and stray weights never belong in an image.
+*.bak*
+**/*.bak*
+**/__pycache__
+**/*.pyc
+*.bin
+**/*.bin
+*.safetensors
+**/*.safetensors

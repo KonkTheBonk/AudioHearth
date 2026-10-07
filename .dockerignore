@@ -17,3 +17,5 @@ endpoints.json
 *.log
 CLAUDE.md
 AGENTS.md
+# The model servers have their own images (servers/*/Containerfile*).
+servers/

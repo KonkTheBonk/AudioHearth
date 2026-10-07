@@ -142,11 +142,14 @@ services:
   # first request, and POST /models/unload releases it. A plain `-m` server would
   # pin 12 GB on the DISPLAY card permanently.
   #
-  # Image: ai-stack's localhost/llama-combined:11028 (build 11028, the production
-  # build), restricted to one vendor per container. Weights read-only from
-  # ai-stack's models directory -- one copy on disk, shared.
+  # Images: upstream llama.cpp build b11028, one per vendor, pinned by digest.
+  # (Until 2026-10-07 both ran ai-stack's llama-combined:11028 -- the same ROCm
+  # image with b11028's CUDA backend copied in, so the same code. Verified on the
+  # stock pair: router mode, the Gemma preset id, MTP drafts accepted on both.)
+  # CUDA 13 needs NVIDIA driver >= 580. Weights read-only from ai-stack's models
+  # directory -- one copy on disk, shared.
   llm-4070:
-    image: localhost/llama-combined:11028
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b11028@sha256:4dd12366f8219cc77e608fce27b8efcaa44c581692ecacfb957c4429741b7306
     command: "--models-preset /presets/active-4070.ini --models-max 1 --host 0.0.0.0 --port 8080 --flash-attn on --sleep-idle-seconds 900"
     ports:
       - "127.0.0.1:8092:8080"
@@ -164,12 +167,11 @@ services:
     restart: unless-stopped
 
   # Same as llm-4070, R9700 only. /dev/kfd is REQUIRED by ROCm (bare "no usable
-  # GPU" without it); /dev/dri gives the render node. No NVIDIA device: CUDA in
-  # this image then finds no card, which is the point.
+  # GPU" without it); /dev/dri gives the render node.
   # DO NOT add group_add: [render, video] -- see ai-stack's compose: names resolve
   # against the CONTAINER's /etc/group and the container never starts.
   llm-r9700:
-    image: localhost/llama-combined:11028
+    image: ghcr.io/ggml-org/llama.cpp:server-rocm-b11028@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a
     command: "--models-preset /presets/active-r9700.ini --models-max 1 --host 0.0.0.0 --port 8080 --flash-attn on --sleep-idle-seconds 900"
     ports:
       - "127.0.0.1:8093:8080"

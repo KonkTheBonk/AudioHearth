@@ -8,7 +8,7 @@
 # both images. Recipe = ai-stack's comfyui-image (the stack validated on this
 # R9700): plain Python + AMD's ROCm 10.0 torch wheels, which bundle the ROCm
 # runtime. ROCm 10, not 7.2: 7.2's fp32 GEMM corrupts results on gfx1201.
-FROM docker.io/library/python:3.12-slim-bookworm
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:1aaa65a85fda306ffb8b910824d4e93bdce61e212c7e87168123ea3073b41a1a
 
 # libsndfile1/ffmpeg: soundfile + librosa (as in the CUDA images).
 # libatomic1: the ROCm torch wheel needs it and python:slim lacks it.
@@ -20,14 +20,34 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # [device-gfx1201] = only the R9700's device libraries. Installed BEFORE the
 # requirements so pip never swaps in a CUDA build of torch.
-RUN pip install --no-cache-dir --index-url https://stable.repo.amd.com/rocm/whl-next/ \
-        "torch[device-gfx1201]==2.13.0+rocm10.0.0" \
-        "torchaudio==2.11.0.2+rocm10.0.0"
+# The whole set, exact versions, --no-deps: what the images built on 2026-10-01/02
+# carry (torch[device-gfx1201] and its dependency closure, read from them). The
+# index publishes no hashes; the pushed image digest is the integrity anchor.
+RUN pip install --no-cache-dir --no-deps --index-url https://stable.repo.amd.com/rocm/whl-next/ \
+        "amd-torch-device-gfx12-0==2.13.0+rocm10.0.0" \
+        "amd-torch-device-gfx1201==2.13.0+rocm10.0.0" \
+        "filelock==3.32.3" \
+        "fsspec==2026.7.0" \
+        "Jinja2==3.1.6" \
+        "MarkupSafe==3.0.3" \
+        "mpmath==1.3.0" \
+        "networkx==3.6.1" \
+        "rocm-bootstrap==0.1.0" \
+        "rocm-sdk-core==10.0.0" \
+        "rocm-sdk-device-gfx1201==10.0.0" \
+        "rocm-sdk-libraries==10.0.0" \
+        "rocm==10.0.0" \
+        "setuptools==81.0.0" \
+        "sympy==1.14.0" \
+        "torch==2.13.0+rocm10.0.0" \
+        "torchaudio==2.11.0.2+rocm10.0.0" \
+        "triton==3.8.0+git4cff872c.rocm10.0.0" \
+        "typing_extensions==4.16.0"
 # ---- END SHARED PREFIX -------------------------------------------------------
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements.rocm.lock.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.rocm.lock.txt
 
 # Guard: whatever the requirements pulled, torch must still be the ROCm build.
 RUN python -c "import torch,sys; v=torch.__version__; print('torch', v, 'hip', torch.version.hip); sys.exit(0 if '+rocm10.0' in v and torch.version.hip else 1)"

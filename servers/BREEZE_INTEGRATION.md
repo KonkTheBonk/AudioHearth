@@ -68,7 +68,7 @@ relying on numpy's safe default.
 ```
 qwen3-tts/   config.ini  Containerfile  requirements.txt  server/
 seed-vc/                 Containerfile  requirements.txt  server/vendor/
-breeze-tts/  <-- currently a GIT CLONE with uncommitted local edits
+breeze-tts/  <-- vendored since 2026-10-02 (was a git clone; see breeze-tts/BUILD_PROVENANCE.txt)
 ```
 
 The wrapper is where they normalise each engine to a common API. Routes they

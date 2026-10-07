@@ -98,6 +98,10 @@ podman build -f deploy/studio/Containerfile -t localhost/audiobook-studio:dev .
 
 `AUDIOBOOK_STATE_DIR` names the folder holding what the server writes about the machine (`web/config.json`, `endpoints.json`, the local bad-seed lists, logs). It keeps a checkout's layout and defaults to the checkout. This first version runs exactly as `./run.sh` does on the machine it was built for: host network, the host's folders at their own paths, and the host's Podman socket so it can recreate the model servers. It is not portable yet.
 
+### The model servers
+
+`servers/` holds the model servers the app talks to (Qwen3-TTS, seed-vc, Breeze TTS 2), each with a CUDA and a ROCm image, and the LLM presets for the upstream llama.cpp images. Base images, Python packages and the llama.cpp builds are pinned; `servers/models.lock.json` lists every model file with its source, revision and checksum. Licences: [servers/NOTICE.md](servers/NOTICE.md). Details: [servers/README.md](servers/README.md).
+
 ## Tests
 
 There is no test framework or test dependency. Each file is self-contained and runs directly; its docstring says what it covers.

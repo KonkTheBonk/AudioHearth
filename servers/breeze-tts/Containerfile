@@ -6,7 +6,7 @@
 # shares layers with qwen3-tts. For the incoming R9700, override with a ROCm
 # PyTorch base -- that is the whole intended porting path, and it is viable
 # precisely because eager attention removed the CUDA-only dependency.
-ARG BASE_IMAGE=docker.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime
+ARG BASE_IMAGE=docker.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime@sha256:7b324d212a4450795b49edba9949b7cdc72429148a64e974334bfe5774d51385
 FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -20,8 +20,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY requirements.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements.lock.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt
 
 COPY server/ ./server/
 

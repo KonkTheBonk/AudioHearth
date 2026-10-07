@@ -1,7 +1,7 @@
 # Matches seed-vc's own torch==2.4.0 pin exactly. Runtime, not devel: BigVGAN's
 # CUDA kernel is opt-in via use_cuda_kernel, which seed_vc_wrapper leaves False,
 # so nothing here needs nvcc.
-FROM docker.io/pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
+FROM docker.io/pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime@sha256:393fa73fbcfd290b46483cebc29a284fcc10d5be493e3d4844f9781152c2daa4
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libsndfile1 ffmpeg \
@@ -9,8 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements.lock.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt
 
 COPY server/ /app/
 

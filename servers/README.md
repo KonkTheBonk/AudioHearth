@@ -1,3 +1,49 @@
+# Model servers
+
+The model servers Audiobook Studio talks to over HTTP, one image per server and GPU vendor. Until 2026-10-07 this was
+a separate repository (`ai-tts`, no remote) on one disk; it was brought in with its history (`git log -- servers/`).
+The live stack on the development machine still runs from `/mnt/SteamSSD/ai-tts` until the setup step
+(local/Install_Plan.md) replaces it -- make server changes HERE, not there.
+
+| server | images (CUDA / ROCm) | port | what it does |
+|---|---|---|---|
+| `qwen3-tts/` | `Containerfile` / `Containerfile.rocm` | 8090 | Qwen3-TTS: voice design, cloning, narration |
+| `seed-vc/` | `Containerfile` / `Containerfile.rocm` | 8091 | emotion packs (voice conversion) |
+| `breeze-tts/` | `Containerfile` / `Containerfile.rocm` | 7860 | Breeze TTS 2: design, directed cloning, CAMPPlus similarity |
+| LLM | upstream llama.cpp b11028, by digest | 8080 | Gemma 4 12B QAT + MTP draft, router mode (`llm/presets-*.ini`) |
+
+`docker-compose.yaml` is the development machine's stack (both GPUs); the setup step will generate a compose file per
+machine instead. `compose.studio.yaml` runs the web app's container (stage A).
+
+## Build inputs are pinned
+
+- **Base images by digest** -- the exact bases the working images of 2026-10-01/02 were built on.
+- **Python packages:** `requirements.txt` says what is wanted; `requirements.lock.txt` (CUDA) and
+  `requirements.rocm.lock.txt` (ROCm) are constraints listing every package in the working image, read from it with
+  `pip list`. Regenerate them from a rebuilt image that has been verified, never by hand.
+- **The ROCm torch layer** (shared prefix, byte-identical in the three `Containerfile.rocm`) installs an exact list with
+  `--no-deps`. AMD's index (`whl-next`) publishes no hashes and may drop old wheels: the pushed image digest is what
+  keeps a build reproducible.
+- **apt packages are not pinned.** The base digest fixes the distribution release; Debian point updates still move
+  `apt-get install` slightly. Accepted.
+- **LLM:** stock `ghcr.io/ggml-org/llama.cpp` `server-cuda13-b11028` and `server-rocm-b11028` by digest. They replace
+  ai-stack's `llama-combined:11028` (the ROCm image with b11028's CUDA backend copied in -- the same code). Checked
+  2026-10-07 with the live presets: router mode, model id, and the same 1,700-token answer token for token, with
+  identical MTP draft acceptance and speed (4070 ~149 tok/s, R9700 ~109 tok/s on both images). CUDA 13 needs NVIDIA
+  driver >= 580.
+- **Models:** `models.lock.json` lists every file each backend loads -- Hugging Face repo, revision, size, sha256 (or
+  git sha1 for small files) -- written from what is on disk by `tools/lock_models.py`. The setup step downloads and
+  verifies against it. (seed-vc's BigVGAN 44k entry includes ~3.4 GB that is probably never loaded; unverified.)
+
+## Licences
+
+See [NOTICE.md](NOTICE.md). The seed-vc images contain GPL-3.0 code; Breeze's weights make every output non-commercial.
+
+---
+
+The notes below are the original ai-tts README (written when it served Qwen3-TTS alone). Paths in it refer to the old
+`ai-tts/` layout.
+
 # ai-tts — containerized Qwen3-TTS server
 
 A sidecar for the [ai-audiobook](../ai-audiobook) pipeline, following the same
