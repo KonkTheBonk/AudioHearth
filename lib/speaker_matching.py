@@ -15,6 +15,7 @@ detection logic below.
 """
 import json
 import re
+import vault
 from collections import defaultdict
 from difflib import get_close_matches
 from pathlib import Path
@@ -501,7 +502,7 @@ def tally_speaking_lines(vault_path: Path, book_name: str, characters: list, lab
              "unmatched": {raw_speaker: line_count}}.
     """
     index = build_alias_index(characters)
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     presence = build_presence(characters, script_dir)
     counts, chars, chapters, unmatched = {}, {}, {}, {}
     for script_path in sorted(script_dir.glob("Chapter *.json")):
@@ -555,9 +556,9 @@ def collect_unmatched_speaker_samples(vault_path: Path, book_name: str, characte
     Returns {raw_speaker: {"lines": [str, ...], "chapters": [str, ...], "line_count": int}}.
     """
     index = build_alias_index(characters)
-    presence = build_presence(characters, vault_path / book_name / "script")
+    presence = build_presence(characters, vault.book_dir(vault_path, book_name) / "script")
     orphans = {}
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     for script_path in sorted(script_dir.glob("Chapter *.json")):
         label = script_path.stem.removeprefix("Chapter ").strip()
         if labels is not None and label not in labels:

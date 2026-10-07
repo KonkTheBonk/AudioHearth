@@ -366,7 +366,7 @@ def test_a_line_rechunked_meanwhile_is_not_written():
 
 def test_breeze_rewrites_stack_on_the_shared_layer_and_reach_only_breeze():
     project = projects.create(_tmp(), "P")
-    path = project / BOOK / "script" / "Chapter 1.json"
+    path = projects.llm_dir(project, BOOK) / "script" / "Chapter 1.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps([
         {"speaker": "JOHN", "text": "Yes!", "emotion": "joyful"},
@@ -394,7 +394,7 @@ def test_breeze_rewrites_stack_on_the_shared_layer_and_reach_only_breeze():
     assert "aye" in seen["instructions"][0] and "Vocal events" not in seen["instructions"][0]
     assert "Vocal events" in seen["instructions"][1] and "aye" not in seen["instructions"][1], \
         "a run must use only its own layer's prompts"
-    assert (project / BOOK / "script" / "patches" / "breeze" / "accepted" / "Chapter 1.json").is_file()
+    assert (projects.llm_dir(project, BOOK) / "script" / "patches" / "breeze" / "accepted" / "Chapter 1.json").is_file()
 
     import os
     saved_env = os.environ.get("AUDIOBOOK_PROJECT")

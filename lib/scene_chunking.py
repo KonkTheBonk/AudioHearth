@@ -12,6 +12,7 @@ import pacing
 import resource_monitor
 import speaker_matching
 import validation
+import vault
 
 
 def _print_event(event: dict) -> None:
@@ -388,7 +389,7 @@ def phase_4_status(text: str, chapters: list, vault_path: Path, book_name: str) 
     a page reload or server restart with no other record of the run.
     """
     units = character_modeling.merge_short_chapters(chapters, text=text)
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     result = []
     for unit in units:
         label = unit["label"]
@@ -411,7 +412,7 @@ def resolve_script_path(vault_path: Path, book_name: str, label: str):
     audio-serving endpoints use applies here: resolve, then require the
     result to still sit inside script/.
     """
-    root = (vault_path / book_name / "script").resolve()
+    root = (vault.book_dir(vault_path, book_name) / "script").resolve()
     candidate = (root / f"Chapter {label}.json").resolve()
     if not candidate.is_relative_to(root) or not candidate.is_file():
         return None
@@ -428,7 +429,7 @@ def reset_chapter_chunking(vault_path: Path, book_name: str, label: str) -> dict
     sixty. Removing the .json and its .hash marker is exactly what makes
     run_phase_4 treat that unit as pending again.
     """
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     removed = []
     for suffix in (".json", ".json.hash"):
         path = script_dir / f"Chapter {label}{suffix}"
@@ -444,7 +445,7 @@ def reset_chunking(vault_path: Path, book_name: str) -> None:
     character_modeling.reset_book for this stage. Leaves everything
     upstream (chapters, characters.json) untouched.
     """
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     if script_dir.exists():
         shutil.rmtree(script_dir)
 
@@ -478,7 +479,7 @@ def run_phase_4(
     # 5-slot preset running 3 workers. See issue #15.
     workers = workers or llm.parallel_slots(model)
 
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     script_dir.mkdir(parents=True, exist_ok=True)
     results = {}
 

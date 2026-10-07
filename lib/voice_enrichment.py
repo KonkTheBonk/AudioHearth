@@ -45,6 +45,7 @@ import llm
 import resource_monitor
 import validation
 import voice_instruct
+import vault
 
 ENRICH_PROMPT_TEMPLATE = llm.load_prompt("prompt_to_enrich_voice_profile")
 # For a character enriched before Breeze existed: drafts its Breeze design from
@@ -485,7 +486,7 @@ def enrich_cast(
     Returns {"enriched": N, "already": N, "failed": [names]}.
     """
     resource_monitor.ensure_tts_not_loaded()
-    characters_path = vault_path / book_name / "characters.json"
+    characters_path = vault.book_dir(vault_path, book_name) / "characters.json"
     characters = json.loads(characters_path.read_text(encoding="utf-8"))
 
     def needs(c):

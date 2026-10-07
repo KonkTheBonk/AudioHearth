@@ -78,7 +78,7 @@ def _project(script_lines=()):
     Yields (project, requests)."""
     project = projects.create(Path(tempfile.mkdtemp()), "P")
     audio_backend.set_active(project, "breeze")
-    voices, output = project / "breeze" / "voices", project / "breeze" / "audio"
+    voices, output = projects.voices_dir(project, "breeze"), projects.audio_dir(project, "breeze")
     env = {"AUDIOBOOK_PROJECT": str(project), "AUDIOBOOK_BREEZE_VOICES": str(voices),
            "AUDIOBOOK_BREEZE_OUTPUT": str(output)}
     saved_env = {k: os.environ.get(k) for k in env}
@@ -88,10 +88,10 @@ def _project(script_lines=()):
         folder = voices / BOOK / category / name
         _wav(folder / "neutral.wav")
         (folder / "neutral.reference.txt").write_text("words")
-    script = project / BOOK / "script" / "Chapter 1.json"
+    script = projects.llm_dir(project, BOOK) / "script" / "Chapter 1.json"
     script.parent.mkdir(parents=True)
     script.write_text(json.dumps(list(script_lines)), encoding="utf-8")
-    (project / BOOK / "characters.json").write_text(json.dumps(CAST), encoding="utf-8")
+    (projects.llm_dir(project, BOOK) / "characters.json").write_text(json.dumps(CAST), encoding="utf-8")
     audio_setup.write(project)       # endpoints.json: both Breeze cards on
 
     requests, lock = [], threading.Lock()
@@ -193,10 +193,11 @@ def test_a_chapter_renders_reuses_and_rerenders_only_directed_lines_on_a_new_cfg
     with _project(lines) as (project, requests):
         result = narration.generate_chapter_narration(project, BOOK, "1", CAST)
         assert result["status"] == "done", result
-        manifest = json.loads((project / "breeze" / BOOK / "narration" / "Chapter 1.manifest.json").read_text())
+        manifest = json.loads((projects.narration_dir(project, BOOK, "breeze") / "Chapter 1.manifest.json").read_text())
         assert len(manifest["chunks"]) == 3 and all(c["status"] == "done" for c in manifest["chunks"])
-        assert (project / "breeze" / BOOK / "narration" / "Chapter 1.wav").is_file()
-        assert not (project / "qwen" / BOOK).exists(), "nothing lands in the Qwen tree"
+        assert (projects.narration_dir(project, BOOK, "breeze") / "Chapter 1.wav").is_file()
+        qwen = projects.narration_dir(project, BOOK, "qwen")
+        assert not qwen.exists() or not any(qwen.iterdir()), "nothing lands in the Qwen tree"
 
         rendered = sum(len(r["items"]) for r in requests)
         narration.generate_chapter_narration(project, BOOK, "1", CAST)
@@ -229,7 +230,7 @@ def test_a_runaway_is_retried_alone_then_as_a_plain_clone():
         assert result["status"] == "done", result
         seeds = [(c[0]["seed"], bool(c[0].get("instruction"))) for c in calls]
         assert seeds == [(1001, True), (1001, True), (1002, True), (1003, True), (1001, False)], seeds
-        warnings = errlog.recent(kind="narration_warning", path=project / "logs" / "errors.jsonl")
+        warnings = errlog.recent(kind="narration_warning", path=projects.logs_dir(project) / "errors.jsonl")
         assert len(warnings) == 1 and "plain clone" in warnings[0]["message"], warnings
         assert warnings[0]["label"] == "1" and warnings[0]["chunk"] == 0 and warnings[0]["character"] == "Anna"
 
@@ -261,7 +262,7 @@ def test_an_out_of_memory_batch_is_split():
         breeze_tts.synthesize_items = small_card
         result = narration.generate_chapter_narration(project, BOOK, "1", CAST)
         assert result["status"] == "done" and result["done_chunks"] == 8, result
-        splits = errlog.recent(kind="narration_warning", path=project / "logs" / "errors.jsonl")
+        splits = errlog.recent(kind="narration_warning", path=projects.logs_dir(project) / "errors.jsonl")
         assert splits and all("split" in w["message"] and w["labels"] == ["1"] for w in splits), splits
 
 

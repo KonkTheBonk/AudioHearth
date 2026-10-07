@@ -20,6 +20,7 @@ import test_breeze_narration as tb   # noqa: E402  (pins env and stubs before li
 import numpy as np                   # noqa: E402
 import breeze_tts                    # noqa: E402
 import narration                     # noqa: E402
+import projects                      # noqa: E402
 import pacing                        # noqa: E402
 
 RATE = 24000
@@ -76,7 +77,7 @@ def test_pacing_on_trims_and_gaps():
 
 
 def _render(project, settings=None):
-    out = project / "breeze" / "audio"
+    out = projects.audio_dir(project, "breeze")
 
     def render(items, base_url=None):
         for item in items:
@@ -122,7 +123,7 @@ def test_a_chapter_of_silent_clips_still_assembles():
     """Pacing trims silence, so it has nothing to work with here; the render
     must still finish (spliced as-is, with a warning) rather than fail."""
     with tb._project(_lines()) as (project, _requests):
-        out = project / "breeze" / "audio"
+        out = projects.audio_dir(project, "breeze")
 
         def render(items, base_url=None):
             for item in items:

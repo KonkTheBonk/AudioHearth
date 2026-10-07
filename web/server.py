@@ -71,6 +71,7 @@ import text_hygiene
 import tts
 import tts_mounts
 import vault
+import vault as vault_lib   # where a function's own `vault` names a path
 import vocal_events
 import voice_enrichment
 import voice_packs
@@ -337,8 +338,10 @@ def _tts_containers() -> list:
 
 
 def _book_dir(name: str) -> Path:
-    """Everything about one book: its text, upload, notes, cast, script,
-    narration and export.
+    """One book's SOURCE data: its text, chapter and volume lists, uploads,
+    covers, export settings, hygiene report (projects.source_dir --
+    Data/Source_Data/ in the book layout). Notes, cast and scripts are
+    vault.book_dir's; narration and exports audio_backend's.
 
     Takes the name rather than reading the loaded book from config, because
     several endpoints ask about a book that is NOT the loaded one -- the
@@ -346,7 +349,7 @@ def _book_dir(name: str) -> Path:
     volume of a named book.
     """
     active = projects.active_project()
-    path = projects.book_dir(active, name) if active is not None else config.output_dir()
+    path = projects.source_dir(active, name) if active is not None else config.output_dir()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -485,7 +488,7 @@ def _convert_upload(dest: Path) -> tuple:
 
 
 def _characters_path(book_name: str) -> Path:
-    return config.vault_path() / book_name / "characters.json"
+    return vault.book_dir(config.vault_path(), book_name) / "characters.json"
 
 
 # The port a direct (non-tunnel) browser is expected to reach this on. The
@@ -615,6 +618,9 @@ def list_projects(root: str | None = None):
     return {"root": chosen, "projects": projects.discover(chosen),
             "current": str(active) if active else None,
             "mounts": tts_mounts.current_targets(),
+            # Where the stack's Qwen voices link should point for the loaded
+            # project (layout-aware); the UI warns when "mounts" disagrees.
+            "voices_mount": str(projects.voices_dir(active, "qwen")) if active else None,
             # A project made before the book named its own folder keeps its
             # notes at the project root, where nothing looks for them now.
             # Not an error -- the data is intact and one move fixes it -- but
@@ -965,18 +971,20 @@ def _project_paths(project: Path) -> list:
     book = projects.book_of(project)
     rows = []
     if book:
-        rows += [("source text & upload", projects.book_dir(project, book)),
-                 ("notes, cast, scripts", projects.book_dir(project, book))]
+        rows += [("source text, chapters, uploads, covers", projects.source_dir(project, book)),
+                 ("notes, cast, scripts", projects.llm_dir(project, book))]
     legacy = dict(projects.legacy_audio_layout(project))
     for backend in projects.BACKENDS:
         label = audio_backend.LABELS[backend]
         for kind, path in (("reference clips", projects.voices_dir(project, backend)),
-                           ("rendered chunks", projects.audio_dir(project, backend))):
+                           ("rendered clips", projects.audio_dir(project, backend))):
             # Not moved yet: show where it is now, not where it is going.
             old = next((src for src, dst in legacy.items() if dst == path), None)
             rows.append((f"{label}: {kind}", old or path))
         if book:
-            rows.append((f"{label}: chapters & export", audio_backend.book_audio_dir(project, book, backend)))
+            rows.append((f"{label}: chapter audio", audio_backend.narration_dir(project, book, backend)))
+            rows.append((f"{label}: exports", audio_backend.export_dir(project, book, backend)))
+    rows.append(("logs", projects.logs_dir(project)))
     return [{"what": what, "path": str(path)} for what, path in rows]
 
 
@@ -999,7 +1007,10 @@ def get_project_settings():
     manifest = projects.manifest_path(project)
     return {"project": str(project), "manifest": str(manifest) if manifest else None,
             "paths": _project_paths(project),
-            "legacy_layout": bool(projects.legacy_audio_layout(project)),
+            # Not in the book layout yet: loading the project moves it (by rename).
+            "legacy_layout": bool(projects.legacy_audio_layout(project) or projects.book_layout_moves(project)),
+            # What the stack's Qwen voices link should point at (the paths popup compares).
+            "voices_mount": str(projects.voices_dir(project, "qwen")),
             "stages": settings["stages"],
             "cast_tiering": settings["cast_tiering"],
             "narration": {**settings["narration"], "effective_min_chunk_chars": narration.min_chunk_chars()}}
@@ -1364,7 +1375,7 @@ def _load_characters_or_none(name: str) -> list | None:
 def _export_dir(name: str) -> Path:
     """Default destination: beside the narration it was made from -- in the
     active backend's audio tree, so a Breeze export never lands among Qwen's."""
-    return audio_backend.book_audio_dir(config.vault_path(), name) / "export"
+    return audio_backend.export_dir(config.vault_path(), name)
 
 
 def _resolve_destination(name: str, custom: str = None) -> Path:
@@ -1410,7 +1421,7 @@ def _cover_roots(name: str) -> list:
     covers were written to before it existed (each backend's, and the book
     folder's own on the old layout)."""
     roots = [_covers_dir(name), _book_dir(name) / "export"]
-    roots += [d / "export" for _, d in audio_backend.book_audio_dirs(config.vault_path(), name)]
+    roots += [export for _, _, export in audio_backend.book_audio_trees(config.vault_path(), name)]
     return roots
 
 
@@ -1750,13 +1761,16 @@ def _book_has_downstream_work(name: str) -> bool:
     to those offsets. chapters.json deliberately doesn't count -- it is
     regenerated in one free click, and the apply path clears it.
     """
-    book_dir = config.vault_path() / name
+    book_dir = vault.book_dir(config.vault_path(), name)
     if not book_dir.is_dir():
         return False
     if (book_dir / "characters.json").is_file() or (book_dir / "Characters").is_dir():
         return True
+    # A narration folder that exists and holds anything: the book layout makes
+    # every backend's empty Narration/ up front.
     if (book_dir / "script").is_dir() or any(
-            (d / "narration").is_dir() for _, d in audio_backend.book_audio_dirs(config.vault_path(), name)):
+            narration.is_dir() and any(narration.iterdir())
+            for _, narration, _ in audio_backend.book_audio_trees(config.vault_path(), name)):
         return True
     return any(book_dir.glob("Chapter *"))
 
@@ -4312,7 +4326,7 @@ def unresolved_speakers():
     # handed a random villager voice, is exactly what a human should still
     # get a look at. Identified as archetype entries Phase B never owned
     # (no consolidated page) -- precisely what resolve_orphan_speakers adds.
-    characters_dir = vault / name / "Characters"
+    characters_dir = vault_lib.book_dir(vault, name) / "Characters"
     by_name = {c.get("name"): c for c in characters}
     auto = []
     for c in characters:
@@ -4333,7 +4347,7 @@ def unresolved_speakers():
     if auto:
         wanted = {lbl: a for a in auto for lbl in a["labels"]}
         found = {}
-        for script_path in sorted((vault / name / "script").glob("Chapter *.json")):
+        for script_path in sorted((vault_lib.book_dir(vault, name) / "script").glob("Chapter *.json")):
             if script_path.stem.removeprefix("Chapter ").strip() not in live:
                 continue  # stranded script from an earlier labelling scheme
             try:
@@ -4824,7 +4838,7 @@ def _chunked_labels(name: str) -> list:
     """Labels of every chapter that actually has a script on disk."""
     text = _book_text_path(name).read_text(encoding="utf-8")
     units = scene_chunking.phase_4_status(text, _read_chapters(name), config.vault_path(), name)
-    script_dir = config.vault_path() / name / "script"
+    script_dir = vault.book_dir(config.vault_path(), name) / "script"
     return [u["unit"] for u in units if (script_dir / f"Chapter {u['unit']}.json").is_file()]
 
 
@@ -5369,7 +5383,7 @@ def unresolved_speakers():
     total = 0
     for label in live:
         try:
-            total += len(json.loads((vault / name / "script" / f"Chapter {label}.json").read_text(encoding="utf-8")))
+            total += len(json.loads((vault_lib.book_dir(vault, name) / "script" / f"Chapter {label}.json").read_text(encoding="utf-8")))
         except (json.JSONDecodeError, OSError):
             pass
     return {

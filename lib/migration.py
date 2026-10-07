@@ -29,6 +29,7 @@ fine. So this checks the count and re-registers only what is genuinely
 missing, rather than pushing 1,500 clips back over HTTP to prove a point.
 """
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -184,31 +185,38 @@ def migrate(book_name: str, projects_root=None, vault_path=None, data_dir=None,
     project_dir = projects.create(root, book_name)
     _report(progress_callback, f"created {project_dir}", step="create")
 
-    # 1 + 2. Notes and source text land in the SAME folder -- the book's own,
-    # `<project>/<book name>/`, which is what `vault_path / book_name`
-    # resolves to now that vault.default_vault() returns the project. They
-    # were two separate trees only because they used to live on two different
-    # filesystems. See lib/projects.py.
-    book_dst = projects.book_dir(project_dir, book_name)
-    book_dst.mkdir(parents=True, exist_ok=True)
+    # 1 + 2. Notes into the project's LLM data, the source text into its
+    # source data (the book layout, lib/projects.py).
+    notes_dst = projects.llm_dir(project_dir, book_name)
+    source_dst = projects.source_dir(project_dir, book_name)
+    notes_dst.mkdir(parents=True, exist_ok=True)
 
     _report(progress_callback, f"moving notes from {src['notes']}...", step="notes")
-    _move_into(src["notes"], book_dst, progress_callback)
+    _move_into(src["notes"], notes_dst, progress_callback)
     src["notes"].rmdir()
 
     # The vault kept narration/ and export/ inside the notes tree; in a project
     # they belong to the Qwen audio tree (projects.BACKENDS) -- everything
     # rendered before Breeze existed was rendered by Qwen.
-    projects.move_to_backend_layout(project_dir, book_name, progress_callback)
+    for sub, dst in (("narration", projects.narration_dir(project_dir, book_name, "qwen")),
+                     ("export", projects.export_dir(project_dir, book_name, "qwen"))):
+        moved_from = notes_dst / sub
+        if moved_from.is_dir():
+            if dst.is_dir() and not any(dst.iterdir()):
+                dst.rmdir()
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(moved_from, dst)
+            _report(progress_callback, f"moved {sub}/ into the Qwen audio tree", step="notes")
 
     _report(progress_callback, "moving the book text and upload...", step="book")
+    source_dst.mkdir(parents=True, exist_ok=True)
     for path in sorted(src["book"].glob(_BOOK_FILE_GLOB.format(name=book_name))):
-        shutil.move(str(path), str(book_dst / path.name))
+        shutil.move(str(path), str(source_dst / path.name))
     upload_src = src["book"] / "_uploads"
     if upload_src.is_dir():
-        (book_dst / "_uploads").mkdir(exist_ok=True)
+        (source_dst / "_uploads").mkdir(exist_ok=True)
         for path in sorted(upload_src.glob(f"{book_name}.*")):
-            shutil.move(str(path), str(book_dst / "_uploads" / path.name))
+            shutil.move(str(path), str(source_dst / "_uploads" / path.name))
 
     # 3 + 4. the two shared TTS trees
     _report(progress_callback, "moving reference clips...", step="voices")

@@ -87,15 +87,19 @@ def vault_path() -> Path:
 
 
 def output_dir() -> Path:
-    """The project folder, or `web/data/` on an install with no project.
+    """The project's Source_Data/ (the project folder itself before the book
+    layout), or `web/data/` on an install with no project.
 
-    Book-specific files do NOT live directly here -- they live in a folder
-    named after the book, which server.py's `_book_dir(name)` resolves. This
-    is only for the handful of things that belong to the install rather than
-    to a book, such as the voice-clip upload staging area.
+    Book-specific files go through server.py's `_book_dir(name)`. This is only
+    for the handful of things that are not tied to a named book, such as the
+    voice-clip upload staging area -- inside the project's data, never next to
+    its Data/ folder.
     """
     active = projects.active_project()
-    path = active if active is not None else Path(load()["output_dir"])
+    if active is not None:
+        path = projects.data_dir(active) / projects.SOURCE_DIR if projects.uses_book_layout(active) else active
+    else:
+        path = Path(load()["output_dir"])
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -10,9 +10,9 @@ Resolution order:
   1. $AUDIOBOOK_VAULT -- an explicit override, and the right answer for a
      deployment or a second machine.
   2. The loaded PROJECT, when one is loaded. Every notes path in the codebase
-     is the same join -- `vault_path / book_name / ...`, in about twenty
-     places -- so what this returns decides where a book's notes land, and
-     returning the project makes them land in `<project>/<book>/`.
+     goes through book_dir(vault_path, book_name) below, in about sixty
+     places, so what this returns decides where a book's notes land: a
+     project's own LLM_Data/ (the book layout, lib/projects.py).
 
      It used to return the project's PARENT, which forced `book_name` to
      equal the project folder's name for the join to resolve inside the
@@ -62,6 +62,25 @@ def default_vault() -> Path:
         if configured:
             return Path(configured).expanduser()
     return FALLBACK
+
+
+def book_dir(vault_path, book_name: str) -> Path:
+    """Where a book's notes, cast and scripts live: a project's LLM data
+    (projects.llm_dir -- `Data/LLM_Data/` in the book layout, `<project>/<book>/`
+    before it), or `<vault>/<book>/` on the old vault layout."""
+    vault_path = Path(vault_path)
+    if projects.is_project(vault_path):
+        return projects.llm_dir(vault_path, book_name)
+    return vault_path / book_name
+
+
+def source_dir(vault_path, book_name: str) -> Path:
+    """Where a book's source text, chapter list, uploads and covers live:
+    projects.source_dir in a project, else the same folder as its notes."""
+    vault_path = Path(vault_path)
+    if projects.is_project(vault_path):
+        return projects.source_dir(vault_path, book_name)
+    return vault_path / book_name
 
 
 def env_path(var: str, default: str) -> Path:

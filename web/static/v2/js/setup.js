@@ -285,11 +285,12 @@ export async function pathsView(onChange) {
   const legacyNotes = projects.legacy_notes;
   if (settings?.project) {
     const rows = (settings.paths || []).map(p => [p.what, p.path]).concat([["settings", settings.manifest || `${settings.project}/`]]);
-    const expected = projects.current ? `${projects.current}/qwen/voices` : null;
-    const mountOff = expected && projects.mounts && projects.mounts.voices !== expected;
+    // Only where this install manages a stack: without one there is no link at all.
+    const expected = projects.voices_mount;
+    const mountOff = expected && projects.mounts && projects.mounts.voices && projects.mounts.voices !== expected;
     const el = openModal({
       title: "Project paths", wide: true, lede: "This project supplies its own paths. Everything lives inside its folder.",
-      body: `${settings.legacy_layout ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">This project's audio is still on the layout from before the two audio backends. Loading it moves it into <code>qwen/</code> -- a rename; nothing re-renders -- and sets up the Breeze folders. Until then the Breeze voice and narration steps cannot run.</div><button class="btn sm primary" id="pp-move">Move it now</button></div>` : ""}
+      body: `${settings.legacy_layout ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">This project is still on an older folder layout. Loading it moves everything into <code>Data/</code> -- source, LLM data, each audio backend's voices, clips and narration, exports, logs -- by rename; nothing re-renders.</div><button class="btn sm primary" id="pp-move">Move it now</button></div>` : ""}
         ${legacyNotes ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">This project keeps its notes at the project root, from before the book named its own folder. Moving them down puts every note where the steps look for it.</div><button class="btn sm primary" id="pp-notes">Move the notes</button></div>` : ""}
         ${mountOff ? `<div class="callout warn" style="margin-bottom:12px"><div class="body">The TTS voices mount points at <code>${esc(projects.mounts.voices)}</code>, not this project. Load the project again to rebind it.</div></div>` : ""}
         <dl class="kv mono small" style="grid-template-columns:260px 1fr">${rows.map(([k, v]) => `<dt style="font-family:var(--sans)">${esc(k)}</dt><dd style="overflow-wrap:anywhere">${esc(v)}</dd>`).join("")}</dl>

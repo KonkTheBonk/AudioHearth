@@ -47,19 +47,161 @@ def _sandbox_config(path: Path):
     return previous
 
 
+def _pre_book_layout_project(root: Path, name: str) -> Path:
+    """A project as create() made them before the book layout (2026-10-07):
+    the manifest, and each backend's two mount folders at <project>/<backend>/."""
+    project = Path(root) / name
+    for backend in projects.BACKENDS:
+        for sub in (projects.VOICES_DIR, projects.AUDIO_DIR):
+            (project / backend / sub).mkdir(parents=True, exist_ok=True)
+    projects.save(project, {"name": name, "created": "2026-10-01T00:00:00"})
+    return project
+
+
 def _tmp() -> Path:
     return Path(tempfile.mkdtemp())
 
 
 # -- the project folder ------------------------------------------------------
 
-def test_create_makes_the_four_subfolders_and_a_manifest():
+def test_create_makes_the_book_layout_and_a_manifest():
     root = _tmp()
     project = projects.create(root, "A Book")
-    for sub in projects.SUBDIRS:
-        assert (project / sub).is_dir(), sub
-    assert (project / f"A Book{projects.MANIFEST_SUFFIX}").is_file()
-    assert projects.is_project(project)
+    data = project / "Data"
+    expected = {"Source_Data", "LLM_Data", "Logs", "TTS_Data", "Output",
+                "TTS_Data/Qwen", "TTS_Data/Breeze2", "Output/Qwen", "Output/Breeze2"}
+    expected |= {f"TTS_Data/{b}/{sub}" for b in ("Qwen", "Breeze2") for sub in ("Voices", "Clips", "Narration")}
+    assert {p.relative_to(data).as_posix() for p in data.rglob("*") if p.is_dir()} == expected
+    assert {p.name for p in project.iterdir()} == {"Data", f"A Book{projects.MANIFEST_SUFFIX}"}
+    assert projects.is_project(project) and projects.uses_book_layout(project)
+    assert projects.voices_dir(project, "breeze") == data / "TTS_Data" / "Breeze2" / "Voices"
+    assert projects.audio_dir(project, "qwen") == data / "TTS_Data" / "Qwen" / "Clips"
+    assert projects.export_dir(project, "any book", "breeze") == data / "Output" / "Breeze2"
+    assert projects.logs_dir(project) == data / "Logs"
+
+
+BOOK = "A Book"
+
+
+def _split_layout_project() -> Path:
+    """A project as the backend split left it (2026-10-02 .. 10-07): the book's
+    folder holding source and LLM data together, <backend>/{voices,audio} and
+    <backend>/<book>/{narration,export}, logs/ at the top."""
+    project = _pre_book_layout_project(_tmp(), "Proj")
+    projects.save(project, {"source": {"title": BOOK}})
+    book = project / BOOK
+    files = {
+        f"{BOOK}/{BOOK}.txt": "text", f"{BOOK}/{BOOK}.chapters.json": "[]", f"{BOOK}/{BOOK}.export.json": "{}",
+        f"{BOOK}/{BOOK}.hygiene.json": "{}", f"{BOOK}/_uploads/{BOOK}.epub": "epub", f"{BOOK}/covers/cover-v1.jpg": "jpg",
+        f"{BOOK}/script/Chapter 1.json": "[]", f"{BOOK}/script/patches/breeze/accepted/Chapter 1.json": "{}",
+        f"{BOOK}/Characters/Jax.md": "jax", f"{BOOK}/characters.json": "[]", f"{BOOK}/.clusters.json": "{}",
+        f"{BOOK}/Chapter 1/Jax.md": "note", f"{BOOK}/Chapter 1/.done.json": "{}",
+        f"qwen/voices/{BOOK}/main_characters/Jax/neutral.wav": "RIFF-jax",
+        f"qwen/voices/{BOOK}/main_characters/Jax/neutral.reference.txt": "hello",
+        f"qwen/audio/narration/{BOOK}/1/raw/0000.wav": "RIFF-chunk",
+        f"qwen/{BOOK}/narration/Chapter 1.manifest.json": '{"chunks": []}',
+        f"qwen/{BOOK}/export/{BOOK}.m4b": "m4b",
+        f"breeze/voices/{BOOK}/main_characters/Jax/neutral.wav": "RIFF-bz",
+        f"breeze/audio/_design/x.wav": "RIFF-design",
+        "logs/errors.jsonl": "{}",
+    }
+    for rel, content in files.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_text(content)
+    assert not projects.uses_book_layout(project) and book.is_dir()
+    return project
+
+
+def test_a_split_project_moves_into_the_book_layout_by_rename():
+    """By rename, so nothing is copied; the voices folder moves whole, so every
+    registry name -- part of every rendered chunk's hash -- is unchanged."""
+    project = _split_layout_project()
+    clip = project / "qwen" / "voices" / BOOK / "main_characters" / "Jax" / "neutral.wav"
+    registry_name = clip.relative_to(project / "qwen" / "voices").with_suffix("").as_posix()
+    inode = clip.stat().st_ino
+    assert projects.llm_dir(project, BOOK) == project / BOOK, "unmoved: still answered where it is"
+
+    result = projects.move_to_book_layout(project)
+
+    data = project / "Data"
+    assert projects.uses_book_layout(project) and not (project / "Data.partial").exists()
+    moved = projects.voices_dir(project, "qwen") / BOOK / "main_characters" / "Jax" / "neutral.wav"
+    assert moved == data / "TTS_Data" / "Qwen" / "Voices" / BOOK / "main_characters" / "Jax" / "neutral.wav"
+    assert moved.stat().st_ino == inode, "renamed, never copied"
+    assert moved.relative_to(projects.voices_dir(project, "qwen")).with_suffix("").as_posix() == registry_name
+    assert (moved.parent / "neutral.reference.txt").is_file(), "the sidecar travels with the clip"
+    source, llm = data / "Source_Data", data / "LLM_Data"
+    for name in (f"{BOOK}.txt", f"{BOOK}.chapters.json", f"{BOOK}.export.json", f"{BOOK}.hygiene.json",
+                 f"_uploads/{BOOK}.epub", "covers/cover-v1.jpg"):
+        assert (source / name).is_file(), name
+    for name in ("script/Chapter 1.json", "script/patches/breeze/accepted/Chapter 1.json", "Characters/Jax.md",
+                 "characters.json", ".clusters.json", "Chapter 1/Jax.md", "Chapter 1/.done.json"):
+        assert (llm / name).is_file(), name
+    assert (data / "TTS_Data/Qwen/Clips/narration" / BOOK / "1/raw/0000.wav").is_file()
+    assert (data / "TTS_Data/Qwen/Narration/Chapter 1.manifest.json").is_file()
+    assert (data / "Output/Qwen" / f"{BOOK}.m4b").is_file()
+    assert (data / "TTS_Data/Breeze2/Voices" / BOOK / "main_characters/Jax/neutral.wav").is_file()
+    assert (data / "TTS_Data/Breeze2/Clips/_design/x.wav").is_file()
+    assert (data / "Logs/errors.jsonl").is_file()
+    # Every folder of the layout exists, the old ones are gone, nothing was left behind.
+    assert (data / "TTS_Data/Breeze2/Narration").is_dir() and (data / "Output/Breeze2").is_dir()
+    assert {p.name for p in project.iterdir()} == {"Data", f"Proj{projects.MANIFEST_SUFFIX}"}, sorted(project.iterdir())
+    assert result["left"] == []
+    assert projects.book_of(project) == BOOK
+    assert projects.move_to_book_layout(project)["moved"] == [], "a second run moves nothing"
+
+
+def test_a_move_that_stopped_part_way_resumes():
+    """Data/ appears in one rename at the end: until then the project reads as
+    unmoved -- what is already staged is not lost, the next run finishes it."""
+    project = _split_layout_project()
+    real_rename, calls = os.rename, {"n": 0}
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 5:
+            raise OSError("disk went away")
+        return real_rename(src, dst)
+
+    projects.os.rename = flaky
+    try:
+        projects.move_to_book_layout(project)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("the injected failure did not happen")
+    finally:
+        projects.os.rename = real_rename
+    assert not projects.uses_book_layout(project) and (project / "Data.partial").is_dir()
+    projects.move_to_book_layout(project)
+    assert projects.uses_book_layout(project) and not (project / "Data.partial").exists()
+    assert (project / "Data/LLM_Data/script/Chapter 1.json").is_file()
+    assert (project / "Data/TTS_Data/Qwen/Voices" / BOOK / "main_characters/Jax/neutral.wav").is_file()
+    assert {p.name for p in project.iterdir()} == {"Data", f"Proj{projects.MANIFEST_SUFFIX}"}
+
+
+def test_the_book_move_refuses_rather_than_merges_or_strands():
+    project = _split_layout_project()
+    clash = project / "Data.partial" / "LLM_Data" / "script" / "Chapter 9.json"
+    clash.parent.mkdir(parents=True)
+    clash.write_text("another copy")
+    try:
+        projects.move_to_book_layout(project)
+    except FileExistsError as e:
+        assert "script" in str(e)
+    else:
+        raise AssertionError("two copies of a folder were merged")
+    assert (project / BOOK / "script" / "Chapter 1.json").is_file(), "a refused move leaves the data alone"
+
+    old = _pre_book_layout_project(_tmp(), "Older")
+    (old / "characters.json").write_text("[]")           # notes still at the top level
+    try:
+        projects.move_to_book_layout(old)
+    except RuntimeError as e:
+        assert "notes" in str(e)
+    else:
+        raise AssertionError("notes at the top level would have been stranded outside Data/")
+    assert not projects.uses_book_layout(old)
 
 
 def test_create_refuses_an_existing_project():
@@ -380,7 +522,7 @@ def test_a_book_keeps_its_own_name_inside_a_differently_named_project():
         # ...and its notes land inside the project, not beside it.
         import vault as vault_mod
         assert vault_mod.default_vault() == project
-        assert projects.book_dir(project, "The_High_Crusade").parent == project
+        assert vault_mod.book_dir(project, "The_High_Crusade") == project / "Data" / "LLM_Data"
     finally:
         projects.CONFIG_PATH, web_config.CONFIG_PATH = saved, saved_web
         if pinned is not None:
@@ -406,7 +548,7 @@ def test_a_pre_existing_project_is_recognised_and_relocated():
     now, so `vault_path / book_name` points one level deeper and nothing
     finds them until they move."""
     root = _tmp()
-    project = projects.create(root, "SpaceCrusade")
+    project = _pre_book_layout_project(root, "SpaceCrusade")
     (project / "script").mkdir()
     (project / "script" / "Chapter 1.json").write_text("[]", encoding="utf-8")
     (project / "characters.json").write_text("[]", encoding="utf-8")
@@ -417,7 +559,7 @@ def test_a_pre_existing_project_is_recognised_and_relocated():
 
     assert projects.notes_at_project_root(project)
     result = projects.relocate_notes(project, "The_High_Crusade")
-    book = projects.book_dir(project, "The_High_Crusade")
+    book = project / "The_High_Crusade"
 
     assert (book / "script" / "Chapter 1.json").is_file()
     assert (book / "characters.json").is_file()
@@ -436,10 +578,10 @@ def test_relocating_refuses_rather_than_merging_over_existing_output():
     """Two copies of a stage's output, and nothing here can tell which is
     current -- picking wrong is silent."""
     root = _tmp()
-    project = projects.create(root, "SpaceCrusade")
+    project = _pre_book_layout_project(root, "SpaceCrusade")
     (project / "script").mkdir()
     (project / "script" / "Chapter 1.json").write_text("new", encoding="utf-8")
-    book = projects.book_dir(project, "A Book")
+    book = project / "A Book"
     (book / "script").mkdir(parents=True)
     (book / "script" / "Chapter 1.json").write_text("keep me", encoding="utf-8")
     try:
@@ -715,14 +857,13 @@ def _migrate(layout, root=None):
 
 
 def test_migration_puts_notes_in_the_books_own_folder():
-    """vault.default_vault() returns the PROJECT, so
-    `vault_path / book_name / "script"` is `<project>/<book>/script` -- that
-    has to be the real script directory or every reader looks in the wrong
-    place. The book naming its own folder is what lets the project be called
-    something else without tearing in half."""
+    """vault.default_vault() returns the PROJECT, and vault.book_dir() its
+    LLM_Data/ -- that has to be the real script directory or every reader
+    looks in the wrong place."""
     layout = _legacy_layout()
     project = Path(_migrate(layout)["project_dir"])
-    book = projects.book_dir(project, layout["book"])
+    book = projects.llm_dir(project, layout["book"])
+    assert book == project / "Data" / "LLM_Data"
     assert (book / "characters.json").is_file()
     assert (book / "script" / "Chapter 1.json").is_file()
     assert (book / "Characters").is_dir()
@@ -743,7 +884,8 @@ def test_migration_moves_only_this_book_out_of_the_shared_trees():
 def test_migration_takes_the_book_files_and_leaves_the_neighbours():
     layout = _legacy_layout()
     project = Path(_migrate(layout)["project_dir"])
-    book_dir = projects.book_dir(project, layout["book"])
+    book_dir = projects.source_dir(project, layout["book"])
+    assert book_dir == project / "Data" / "Source_Data"
     assert (book_dir / f"{layout['book']}.txt").is_file()
     assert (book_dir / f"{layout['book']}.chapters.json").is_file()
     assert (book_dir / "_uploads" / f"{layout['book']}.epub").is_file()

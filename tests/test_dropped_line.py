@@ -24,6 +24,7 @@ import test_breeze_narration as tb   # noqa: E402  (pins env and stubs before li
 import numpy as np                   # noqa: E402
 import breeze_tts                    # noqa: E402
 import narration                     # noqa: E402
+import projects                      # noqa: E402
 
 SPEAKERS = ["Narrator", "Anna", "Bo"]
 
@@ -33,7 +34,7 @@ def _seconds_for(text: str) -> float:
 
 
 def _fake_tts(project):
-    out = project / "breeze" / "audio"
+    out = projects.audio_dir(project, "breeze")
 
     def render(items, base_url=None):
         for item in items:
@@ -55,7 +56,7 @@ def _lines(skip=()):
 
 
 def _write_script(project, lines):
-    (project / tb.BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
+    (projects.llm_dir(project, tb.BOOK) / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
 
 
 def _check_clips(project, label):

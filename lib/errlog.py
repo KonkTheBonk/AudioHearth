@@ -45,7 +45,8 @@ TRACEBACK_CHARS = 4000
 
 
 def log_dir() -> Path:
-    """`<project>/logs/`, or the gitignored `local/` when no project is loaded.
+    """The project's logs folder (projects.logs_dir -- `Data/Logs/` in the book
+    layout), or the gitignored `local/` when no project is loaded.
 
     Imported lazily: `projects` reads config, and this module is imported from
     places that run before the app is wired up.
@@ -55,7 +56,7 @@ def log_dir() -> Path:
 
         active = projects.active_project()
         if active is not None:
-            return Path(active) / LOG_DIR_NAME
+            return projects.logs_dir(active)
     except Exception:
         pass
     # `local/` is gitignored, so a pre-project install still gets a log and it

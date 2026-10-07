@@ -18,6 +18,7 @@ import resource_monitor
 import speaker_matching
 import validation
 import voice_paths
+import vault
 from speaker_matching import GENERIC_ALIASES
 
 EXTRACT_PROMPT_TEMPLATE = llm.load_prompt("prompt_to_extract_characters")
@@ -545,7 +546,7 @@ def _is_real_character(character: dict) -> bool:
 
 def write_character_note(vault_path: Path, book_name: str, chapter_label: str, character: dict) -> Path:
     """Write one character's note for one extraction unit: <vault>/<book>/Chapter <label>/<Character>.md"""
-    folder = vault_path / book_name / f"Chapter {chapter_label}"
+    folder = vault.book_dir(vault_path, book_name) / f"Chapter {chapter_label}"
     folder.mkdir(parents=True, exist_ok=True)
     name = character.get("name", "unknown")
     note_path = folder / f"{_safe_filename(name)}.md"
@@ -569,7 +570,7 @@ def write_character_note(vault_path: Path, book_name: str, chapter_label: str, c
 
 
 def _index_path(vault_path: Path, book_name: str) -> Path:
-    return vault_path / book_name / "Characters.md"
+    return vault.book_dir(vault_path, book_name) / "Characters.md"
 
 
 def _rolling_entry(character: dict) -> str:
@@ -621,7 +622,7 @@ def read_character_index(vault_path: Path, book_name: str) -> str:
 
 
 def _phase_a_marker_path(vault_path: Path, book_name: str, label: str) -> Path:
-    return vault_path / book_name / f"Chapter {label}" / ".done.json"
+    return vault.book_dir(vault_path, book_name) / f"Chapter {label}" / ".done.json"
 
 
 def _phase_a_unit_done(vault_path: Path, book_name: str, label: str, unit_text: str) -> bool:
@@ -677,7 +678,7 @@ def cast_note_issues(vault_path: Path, book_name: str) -> list:
     touches the cast: the rot it detects accumulated silently across three
     labelling generations because nothing ever compared the two.
     """
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     characters_path = book_dir / "characters.json"
     if not characters_path.is_file():
         return []
@@ -824,7 +825,7 @@ def restamp_note_hashes(vault_path: Path, book_name: str) -> dict:
     data["notes_hash"] = _hash_notes(notes)
     fileio.atomic_write_text(checkpoint, json.dumps(data, indent=2, ensure_ascii=False))
 
-    characters_dir = vault_path / book_name / "Characters"
+    characters_dir = vault.book_dir(vault_path, book_name) / "Characters"
     by_hash = _notes_by_member_hash(characters_dir)
     # Hash matching cannot work here -- the pages still carry the OLD hashes
     # while this computes new ones -- so a page renamed by the model, with no
@@ -878,7 +879,7 @@ def phase_b_status(vault_path: Path, book_name: str) -> dict:
     # "pending" consolidations they really are.
     repair_cluster_coverage(clusters, notes)
 
-    characters_dir = vault_path / book_name / "Characters"
+    characters_dir = vault.book_dir(vault_path, book_name) / "Characters"
     by_hash = _notes_by_member_hash(characters_dir)
     result = []
     for cluster in clusters:
@@ -926,7 +927,7 @@ def reset_book(vault_path: Path, book_name: str) -> None:
     for resuming or redoing *processing*, not for discarding stale files
     on disk.
     """
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     for chapter_dir in book_dir.glob("Chapter *"):
         shutil.rmtree(chapter_dir)
     characters_dir = book_dir / "Characters"
@@ -1057,7 +1058,7 @@ def run_phase_a(
         unit_text = text[unit["start"]:unit["end"]]
         if skip_existing and _phase_a_unit_done(vault_path, book_name, label, unit_text):
             completed += 1
-            results[label] = sorted((vault_path / book_name / f"Chapter {label}").glob("*.md"))
+            results[label] = sorted((vault.book_dir(vault_path, book_name) / f"Chapter {label}").glob("*.md"))
         else:
             pending.append(unit)
 
@@ -1271,7 +1272,7 @@ def stale_note_folders(vault_path: Path, book_name: str, labels) -> list:
     the cast entirely.
     """
     labels = set(labels)
-    return [p for p in sorted((vault_path / book_name).glob("Chapter *"))
+    return [p for p in sorted((vault.book_dir(vault_path, book_name)).glob("Chapter *"))
             if p.is_dir() and p.name.replace("Chapter ", "", 1) not in labels]
 
 
@@ -1283,7 +1284,7 @@ def read_character_notes(vault_path: Path, book_name: str, labels=None) -> list:
     labelling scheme is indistinguishable from a live one on disk, and reading
     it silently duplicates its characters.
     """
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     keep = set(labels) if labels is not None else None
     notes = []
     for chapter_dir in sorted(book_dir.glob("Chapter *")):
@@ -1668,7 +1669,7 @@ def write_final_character_note(vault_path: Path, book_name: str, profile: dict, 
     `fallback`: the profile is _naive_merge's, not the model's -- written so
     the character is not lost, but with no hash, so it is not trusted.
     """
-    folder = vault_path / book_name / "Characters"
+    folder = vault.book_dir(vault_path, book_name) / "Characters"
     folder.mkdir(parents=True, exist_ok=True)
     name = profile.get("name", "unknown")
     note_path = folder / f"{_safe_filename(name)}.md"
@@ -1727,7 +1728,7 @@ def _parse_final_note(path: Path) -> dict:
 
 
 def _clusters_checkpoint_path(vault_path: Path, book_name: str) -> Path:
-    return vault_path / book_name / ".clusters.json"
+    return vault.book_dir(vault_path, book_name) / ".clusters.json"
 
 
 def _load_clusters_checkpoint(vault_path: Path, book_name: str, notes: list, progress_callback=None):
@@ -1944,7 +1945,7 @@ def run_phase_b(
       redone, one character at a time, not nuked wholesale up front.
     """
     resource_monitor.ensure_tts_not_loaded()
-    characters_dir = vault_path / book_name / "Characters"
+    characters_dir = vault.book_dir(vault_path, book_name) / "Characters"
 
     if force:
         _clusters_checkpoint_path(vault_path, book_name).unlink(missing_ok=True)
@@ -1962,7 +1963,7 @@ def run_phase_b(
     # (stabilize_canonical_names), and B2 needs it to preserve fields the note
     # schema doesn't carry. Both are looking at the same prior cast.
     existing_characters = []
-    _db_path = vault_path / book_name / "characters.json"
+    _db_path = vault.book_dir(vault_path, book_name) / "characters.json"
     if _db_path.is_file():
         try:
             existing_characters = json.loads(_db_path.read_text(encoding="utf-8"))
@@ -2115,7 +2116,7 @@ def run_phase_b(
     # -- B2 had genuinely re-clustered past them, characters.json just
     # never got the memo. A few extra small writes here cost nothing at
     # this scale (tens to low hundreds of characters).
-    db_path = vault_path / book_name / "characters.json"
+    db_path = vault.book_dir(vault_path, book_name) / "characters.json"
 
     # Phase B rebuilds characters.json from Characters/*.md frontmatter, and
     # that frontmatter carries only 12 keys (see write_final_character_note).
@@ -2346,7 +2347,7 @@ def backfill_disagreement_flags(vault_path: Path, book_name: str) -> dict:
     if clusters is None:
         return {"updated": [], "unmatched": [], "clusters_stale": True}
 
-    db_path = vault_path / book_name / "characters.json"
+    db_path = vault.book_dir(vault_path, book_name) / "characters.json"
     if not db_path.is_file():
         return {"updated": [], "unmatched": [], "clusters_stale": False}
     characters = json.loads(db_path.read_text(encoding="utf-8"))
@@ -2363,7 +2364,7 @@ def backfill_disagreement_flags(vault_path: Path, book_name: str) -> dict:
             unmatched.append(canonical_name)
             continue
         target.update(compute_disagreement(member_notes))
-        note_path = vault_path / book_name / "Characters" / f"{_safe_filename(canonical_name)}.md"
+        note_path = vault.book_dir(vault_path, book_name) / "Characters" / f"{_safe_filename(canonical_name)}.md"
         if note_path.is_file():
             write_final_character_note(vault_path, book_name, target, member_notes)
         updated.append(canonical_name)
@@ -2439,7 +2440,7 @@ def resolve_orphan_speakers(
     Returns {"added": [{"name", "sex", "age_bucket", "archetype", "line_count"}],
              "failed": [raw_speaker_label]}.
     """
-    characters_path = vault_path / book_name / "characters.json"
+    characters_path = vault.book_dir(vault_path, book_name) / "characters.json"
     characters = json.loads(characters_path.read_text(encoding="utf-8"))
     # `labels` must be the units that currently exist. This function WRITES to
     # characters.json, so reading a script stranded by an earlier labelling

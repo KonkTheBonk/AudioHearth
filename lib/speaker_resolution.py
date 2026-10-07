@@ -35,6 +35,7 @@ from pathlib import Path
 import fileio
 import llm
 import speaker_matching
+import vault
 from speaker_matching import GENERIC_ALIASES
 
 # How much script is shown either side of the unresolved line, budgeted in
@@ -122,9 +123,9 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
     """
     index = speaker_matching.build_alias_index(characters)
     presence = speaker_matching.build_presence(
-        characters, vault_path / book_name / "script")
+        characters, vault.book_dir(vault_path, book_name) / "script")
     found = {}
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     for path in sorted(script_dir.glob("Chapter *.json")):
         label = path.stem.replace("Chapter ", "", 1)
         if labels is not None and label not in labels:
@@ -331,7 +332,7 @@ def apply_resolutions(vault_path: Path, book_name: str, resolutions: dict,
     scheme is rewritten too.
     """
     changed = {"lines": 0, "units": []}
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     by_unit = {}
     for (unit, idx), name in resolutions.items():
         if name:
@@ -520,7 +521,7 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
     entries = collect_unresolved(vault_path, book_name, characters, labels=labels)
     # Built once, from Phase A plus the script -- see cast_block on why the raw
     # chapters_present is not good enough to show the model.
-    presence = speaker_matching.build_presence(characters, vault_path / book_name / "script")
+    presence = speaker_matching.build_presence(characters, vault.book_dir(vault_path, book_name) / "script")
     todo = [o for e in entries for o in occurrences(e)]
     if not todo:
         report("No unresolved speakers -- nothing to do.")

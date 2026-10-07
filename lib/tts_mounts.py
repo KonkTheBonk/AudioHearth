@@ -5,10 +5,13 @@ seed-vc) and `./breeze-voices` and `./breeze-output` (Breeze TTS 2). All four
 are SYMLINKS into the loaded project, one pair per audio backend (see
 lib/audio_backend.py):
 
-    ai-tts/voices         ->  <project>/qwen/voices
-    ai-tts/output         ->  <project>/qwen/audio
-    ai-tts/breeze-voices  ->  <project>/breeze/voices
-    ai-tts/breeze-output  ->  <project>/breeze/audio
+    ai-tts/voices         ->  <project>/Data/TTS_Data/Qwen/Voices
+    ai-tts/output         ->  <project>/Data/TTS_Data/Qwen/Clips
+    ai-tts/breeze-voices  ->  <project>/Data/TTS_Data/Breeze2/Voices
+    ai-tts/breeze-output  ->  <project>/Data/TTS_Data/Breeze2/Clips
+
+(projects.voices_dir / audio_dir; a project not yet in the book layout has
+them at <project>/<backend>/{voices,audio} until it moves.)
 
 Verified against this podman (2026-08-23): the mount source recorded on the
 container is the symlink path, and podman resolves it host-side at container
@@ -114,8 +117,8 @@ def repoint(project_dir) -> dict:
     project_dir = Path(project_dir)
     if not projects.is_project(project_dir):
         raise ValueError(f"{project_dir} is not a project (no {projects.MANIFEST_SUFFIX} manifest).")
-    for name, (backend, subdir) in LINKS.items():
-        target = projects.backend_dir(project_dir, backend) / subdir
+    for name in LINKS:
+        target = audio_backend._project_folder(project_dir, name)
         target.mkdir(parents=True, exist_ok=True)
         path = link_path(name)
         if path.exists() and not path.is_symlink():
@@ -377,10 +380,11 @@ def verify_bound(project_dir, expected: int = None) -> dict:
 def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list = ()) -> dict:
     """Repoint the mounts at `project_dir` and rebind the containers.
 
-    A project still on the pre-split layout (audio at the project root) is
-    moved into its Qwen tree first -- with the containers DOWN, because one of
-    them may have exactly those folders mounted (it is the loaded project when
-    it is loaded again), and renaming a live bind-mount source wedged podman.
+    A project not yet in the book layout is moved into it first (a pre-split
+    one through the backend layout on the way) -- with the containers DOWN,
+    because one of them may have exactly those folders mounted (it is the
+    loaded project when it is loaded again), and renaming a live bind-mount
+    source wedged podman.
 
     `restart=False` is for migration, which stops the containers itself
     before it starts moving files, and for tests. `extra`/`stop`: see
@@ -389,13 +393,15 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
     project_dir = Path(project_dir)
     if TTS_ROOT is None:
         restart = False            # nothing is mounted, so nothing to stop or rebind
-    if projects.legacy_audio_layout(project_dir):
+    if projects.legacy_audio_layout(project_dir) or projects.book_layout_moves(project_dir):
         if restart:
             if extra is None:
                 running = {service_of(c) for c in (project_containers(running_only=True) or [])}
                 extra = [s for s in EXTRA_TTS_SERVICES if s in running]
             stop_containers()
-        projects.move_to_backend_layout(project_dir)
+        if projects.legacy_audio_layout(project_dir):
+            projects.move_to_backend_layout(project_dir)
+        projects.move_to_book_layout(project_dir)
     projects.ensure_backend_dirs(project_dir)
     if TTS_ROOT is None:
         return {}

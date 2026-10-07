@@ -70,23 +70,27 @@ Generated data is never corrected by hand. If a step produced something wrong, t
 
 ## A project on disk
 
-One project is one folder. Text work is shared, and each audio backend has its own tree:
+One project is one folder, holding one book. Text work is shared, and each audio backend has its own tree:
 
 ```
 <project>/
   <project>.absp                    the manifest: settings, backend choice, seeds in use
-  <book>/
-    <book>.txt, <book>.chapters.json
-    Chapter <label>/<Name>.md       Phase A: one note per character per unit
-    Characters/<Name>.md            Phase B: one page per character
-    characters.json                 the cast, as data
-    script/Chapter <label>.json     the script; patches/ holds accepted rewrites
-    pacing.json, covers/
-  qwen/    voices/  audio/  <book>/narration/  <book>/export/
-  breeze/  voices/  audio/  <book>/narration/  <book>/export/
+  Data/
+    Source_Data/                    <book>.txt, <book>.chapters.json, _uploads/, covers/
+    LLM_Data/
+      Chapter <label>/<Name>.md     Phase A: one note per character per unit
+      Characters/<Name>.md          Phase B: one page per character
+      characters.json               the cast, as data
+      script/Chapter <label>.json   the script; patches/ holds accepted rewrites
+      pacing.json
+    TTS_Data/
+      Qwen/     Voices/  Clips/  Narration/
+      Breeze2/  Voices/  Clips/  Narration/
+    Output/Qwen/, Output/Breeze2/   finished exports
+    Logs/
 ```
 
-The model servers mount `voices/` and `audio/` of the loaded project's active backend. A clip's path under `voices/` is its name on the server, so **a voice is registered by existing on disk**. Switching projects remounts those folders, which is why it waits for any running job to finish.
+The model servers see the active backend's `Voices/` and `Clips/`. A clip's path under `Voices/` is its name on the server, so **a voice is registered by existing on disk**. Switching projects remounts those folders, which is why it waits for any running job to finish. A project made before this layout moves into it, by rename, the next time it is loaded; nothing re-renders.
 
 ## 1. Import
 

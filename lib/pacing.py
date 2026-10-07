@@ -29,6 +29,7 @@ blending them doubles the voice.
 import contextlib
 import re
 import wave
+import vault
 from pathlib import Path
 
 import numpy as np
@@ -347,7 +348,7 @@ SETTINGS_FILE = "pacing.json"
 
 
 def settings_path(vault_path: Path, book_name: str) -> Path:
-    return Path(vault_path) / book_name / SETTINGS_FILE
+    return vault.book_dir(vault_path, book_name) / SETTINGS_FILE
 
 
 def load_settings(vault_path: Path, book_name: str) -> dict:

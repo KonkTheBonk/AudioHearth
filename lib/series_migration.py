@@ -33,6 +33,7 @@ from pathlib import Path
 import audio_backend
 import character_modeling
 import fileio
+import vault
 
 # Must resolve to exactly narration._OUTPUT_ROOT: a rename here that lands
 # somewhere else corrupts the tree it is renaming. The same legacy_root on
@@ -41,18 +42,18 @@ import fileio
 NARRATION_OUTPUT_ROOT = audio_backend.legacy_root("output") / "narration"
 
 
-def _audio_trees(book_dir: Path, book_name: str) -> list:
+def _audio_trees(vault_path: Path, book_name: str) -> list:
     """[(narration dir, rendered-chunk dir)] for EVERY audio backend's tree --
     not just the active one. A label renamed in one tree and not the other
     strands the other backend's audio under a label nothing computes any more.
     NARRATION_OUTPUT_ROOT is Qwen's clip root with no project loaded (tests
     patch it)."""
     trees = []
-    for backend, folder in audio_backend.book_audio_dirs(book_dir.parent, book_name):
+    for backend, narration, _ in audio_backend.book_audio_trees(vault_path, book_name):
         out = audio_backend.mount_root(backend, "output", legacy=NARRATION_OUTPUT_ROOT)
         # mount_root hands `legacy` back as is -- already the narration folder.
         clips = out if out is NARRATION_OUTPUT_ROOT else out / "narration"
-        trees.append((folder / "narration", clips / book_name))
+        trees.append((narration, clips / book_name))
     return trees
 
 
@@ -92,9 +93,10 @@ def renumber_label_map(labels: list, new_volume: int) -> dict:
             if lbl != character_modeling.volume_prefix(new_volume) + _bare_label(lbl)}
 
 
-def _stage_renames(book_dir: Path, book_name: str, label_map: dict) -> tuple:
+def _stage_renames(vault_path: Path, book_name: str, label_map: dict) -> tuple:
     """(renames, conflicts) for one label map. A conflict means the target
     already exists and is not itself being renamed away in the same pass."""
+    book_dir = vault.book_dir(vault_path, book_name)
     renames, conflicts = [], []
     sources = {f"Chapter {old}" for old in label_map}
 
@@ -112,7 +114,7 @@ def _stage_renames(book_dir: Path, book_name: str, label_map: dict) -> tuple:
         stage(book_dir / f"Chapter {old}", book_dir / f"Chapter {new}")
         stage(book_dir / "script" / f"Chapter {old}.json", book_dir / "script" / f"Chapter {new}.json")
         stage(book_dir / "script" / f"Chapter {old}.json.hash", book_dir / "script" / f"Chapter {new}.json.hash")
-        for narration, clips in _audio_trees(book_dir, book_name):
+        for narration, clips in _audio_trees(vault_path, book_name):
             stage(narration / f"Chapter {old}.manifest.json", narration / f"Chapter {new}.manifest.json")
             stage(narration / f"Chapter {old}.wav", narration / f"Chapter {new}.wav")
             stage(clips / old, clips / new)
@@ -123,8 +125,8 @@ def _stage_renames(book_dir: Path, book_name: str, label_map: dict) -> tuple:
 def plan_migration(vault_path: Path, book_name: str, text: str, chapters: list) -> dict:
     """Everything the first-append migration would do, without doing it."""
     label_map = _label_map(text, chapters)
-    book_dir = vault_path / book_name
-    renames, conflicts = _stage_renames(book_dir, book_name, label_map)
+    book_dir = vault.book_dir(vault_path, book_name)
+    renames, conflicts = _stage_renames(vault_path, book_name, label_map)
 
     rewrites = []
     if (book_dir / "characters.json").is_file():
@@ -140,10 +142,10 @@ def volume_impact(vault_path: Path, book_name: str, labels: list) -> dict:
     """What removing/replacing a volume would destroy -- the numbers behind
     the UI's typed confirmation. Read-only. Audio is counted across every
     backend's tree, since removal deletes from all of them."""
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     clips = seconds = scripted = 0
     chapters_with_audio = 0
-    trees = _audio_trees(book_dir, book_name)
+    trees = _audio_trees(vault_path, book_name)
     for label in labels:
         has_audio = False
         for narration, _ in trees:
@@ -181,7 +183,7 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
     shared with the other books, and a character who only appeared in the
     removed book keeps their voice so re-adding it costs no regeneration.
     """
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     removed = 0
     for label in labels:
         targets = [
@@ -189,7 +191,7 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
             book_dir / "script" / f"Chapter {label}.json",
             book_dir / "script" / f"Chapter {label}.json.hash",
         ]
-        for narration, clips in _audio_trees(book_dir, book_name):
+        for narration, clips in _audio_trees(vault_path, book_name):
             targets += [narration / f"Chapter {label}.manifest.json",
                         narration / f"Chapter {label}.wav",
                         clips / label]
@@ -216,12 +218,12 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
     """
     if not label_map:
         return {"renamed": 0, "rewritten": 0}
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     targets = set(label_map.values())
     needs_two_phase = any(src in targets for src in label_map)
 
     def do(mapping):
-        renames, conflicts = _stage_renames(book_dir, book_name, mapping)
+        renames, conflicts = _stage_renames(vault_path, book_name, mapping)
         if conflicts:
             raise RuntimeError(f"Refusing to rename: target already exists, e.g. {conflicts[0]}")
         done = []
@@ -239,7 +241,7 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
     # with the whole book sitting under __mig__ names and no way back.
     # Checking the real map first means that failure happens while everything
     # is still at its original name.
-    _, final_conflicts = _stage_renames(book_dir, book_name, label_map)
+    _, final_conflicts = _stage_renames(vault_path, book_name, label_map)
     if final_conflicts:
         raise RuntimeError(f"Refusing to rename: target already exists, e.g. {final_conflicts[0]}")
 
@@ -375,7 +377,7 @@ def _refresh_reuse_hashes(vault_path: Path, book_name: str) -> int:
     sorted(book_dir.glob("Chapter *")) and a whole volume's folders move
     together, preserving their relative order.
     """
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     notes = character_modeling.read_character_notes(vault_path, book_name)
     clusters_path = character_modeling._clusters_checkpoint_path(vault_path, book_name)
     refreshed = 0
@@ -410,7 +412,7 @@ def _refresh_reuse_hashes(vault_path: Path, book_name: str) -> int:
 def backup_shared_files(vault_path: Path, book_name: str) -> None:
     """Snapshot the two files whose loss would be unrecoverable. Everything
     else touched by a migration is either regenerable or a plain rename."""
-    book_dir = vault_path / book_name
+    book_dir = vault.book_dir(vault_path, book_name)
     for name in ("characters.json", ".clusters.json"):
         src = book_dir / name
         if src.is_file():

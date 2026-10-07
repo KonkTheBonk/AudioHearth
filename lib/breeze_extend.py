@@ -31,6 +31,7 @@ from pathlib import Path
 import fileio
 import llm
 import validation
+import vault
 
 PROMPT_TEMPLATE = llm.load_prompt("prompt_to_extend_script_direction")
 BATCH_LINES = 40
@@ -85,7 +86,7 @@ def draft_direction(line: dict) -> str:
 
 
 def script_path(vault_path: Path, book_name: str, label: str) -> Path:
-    return Path(vault_path) / book_name / "script" / f"Chapter {label}.json"
+    return vault.book_dir(vault_path, book_name) / "script" / f"Chapter {label}.json"
 
 
 def _read_lines(path: Path) -> list:

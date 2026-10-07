@@ -96,6 +96,12 @@ def link_names(backend: str) -> dict:
             for name, (b, sub, _) in LINKS.items() if b == backend}
 
 
+def _project_folder(project_dir, name: str) -> Path:
+    """The project folder link `name` stands for (projects.voices_dir/audio_dir)."""
+    backend, sub, _ = LINKS[name]
+    return (projects.voices_dir if sub == projects.VOICES_DIR else projects.audio_dir)(project_dir, backend)
+
+
 def legacy_root(name: str) -> Path:
     """The machine-wide tree that link `name` stands for when no project is
     loaded (the old vault layout): its env override, else the link itself in
@@ -130,19 +136,19 @@ def mount_root(backend: str, kind: str, legacy: Path = None) -> Path:
         return vault.env_path(env, "")
     project = projects.active_project()
     if project is not None:
-        return projects.backend_dir(project, backend) / LINKS[name][1]
+        return _project_folder(project, name)
     if legacy is not None and backend == DEFAULT:
         return legacy
     raise BackendError(f"No project is loaded -- the {LABELS[backend]} folders belong to a project. "
                        f"Open or create one first (Step 1).")
 
 
-def book_audio_dir(vault_path, book_name: str, backend: str = None) -> Path:
-    """The folder holding one book's narration/ and export/ for `backend`.
+def _book_audio(vault_path, book_name: str, backend: str, kind: str) -> Path:
+    """`kind` ("narration" or "export") of one book for `backend`.
 
-    Inside a project that is `<project>/<backend>/<book>/`. On the old vault
-    layout (no project loaded, or a test's plain directory) it is the book's
-    own folder, as it always was -- and only Qwen exists there.
+    In a project: projects.narration_dir / export_dir. On the old vault
+    layout (no project loaded, or a test's plain directory) the book's own
+    folder, as it always was -- and only Qwen exists there.
     """
     vault_path = Path(vault_path)
     if not projects.is_project(vault_path):
@@ -150,25 +156,36 @@ def book_audio_dir(vault_path, book_name: str, backend: str = None) -> Path:
         # Qwen here whatever the loaded project is switched to.
         if backend is not None and validate(backend) != DEFAULT:
             raise BackendError(f"{LABELS[backend]} needs a project -- this book is still on the old vault layout.")
-        return vault_path / book_name
+        return vault_path / book_name / kind
     backend = resolve(backend)
     # A project whose audio has not been moved into qwen/ yet (it moves on the
     # next load, with the containers stopped) keeps working where it is:
     # reading the empty qwen/ tree instead would report the book unrendered
     # and re-render it.
     if backend == DEFAULT and projects.book_audio_is_legacy(vault_path, book_name):
-        return vault_path / book_name
-    return projects.backend_book_dir(vault_path, book_name, backend)
+        return vault_path / book_name / kind
+    if kind == "narration":
+        return projects.narration_dir(vault_path, book_name, backend)
+    return projects.export_dir(vault_path, book_name, backend)
 
 
-def book_audio_dirs(vault_path, book_name: str) -> list:
-    """[(backend, folder)] for every backend that can exist here -- for the
-    label-keyed operations (renumbering, deleting a volume) that must reach
-    every tree, not just the active one."""
-    vault_path = Path(vault_path)
-    if not projects.is_project(vault_path):
-        return [(DEFAULT, vault_path / book_name)]
-    return [(b, book_audio_dir(vault_path, book_name, b)) for b in BACKENDS]
+def narration_dir(vault_path, book_name: str, backend: str = None) -> Path:
+    """One book's chapter audio and narration manifests for `backend`
+    (default: the loaded project's)."""
+    return _book_audio(vault_path, book_name, backend, "narration")
+
+
+def export_dir(vault_path, book_name: str, backend: str = None) -> Path:
+    """One book's finished exports for `backend` (default: the loaded project's)."""
+    return _book_audio(vault_path, book_name, backend, "export")
+
+
+def book_audio_trees(vault_path, book_name: str) -> list:
+    """[(backend, narration dir, export dir)] for every backend that can exist
+    here -- for the label-keyed operations (renumbering, deleting a volume)
+    that must reach every tree, not just the active one."""
+    backends = BACKENDS if projects.is_project(vault_path) else (DEFAULT,)
+    return [(b, narration_dir(vault_path, book_name, b), export_dir(vault_path, book_name, b)) for b in backends]
 
 
 def require_job(kind: str) -> None:

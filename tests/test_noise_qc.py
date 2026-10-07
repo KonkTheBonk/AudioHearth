@@ -19,6 +19,7 @@ import test_breeze_narration as tb   # noqa: E402  (pins env and stubs before li
 import numpy as np                   # noqa: E402
 import breeze_tts                    # noqa: E402
 import narration                     # noqa: E402
+import projects                      # noqa: E402
 import noise_qc                      # noqa: E402
 
 RATE = 24000
@@ -68,7 +69,7 @@ def test_check_denoise_and_restore_a_rendered_chapter():
     lines = [tb._line("NARRATOR", f"Narration line {i} that goes on for a little while.") if i % 2 else
              tb._line("ANNA", f"Spoken line {i}.", "tense", "Clipped.") for i in range(8)]
     with tb._project(lines) as (project, requests):
-        out = project / "breeze" / "audio"
+        out = projects.audio_dir(project, "breeze")
 
         def render(items, base_url=None):
             for n, item in enumerate(items):

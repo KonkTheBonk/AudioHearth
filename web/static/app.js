@@ -404,9 +404,10 @@ async function refreshProjects() {
   // restart, or a switch that half-failed. The symptom is that everything
   // renders into the wrong project's folder, which is silent, so say it.
   const warn = document.getElementById("mount-warning");
-  // The Qwen link: <project>/qwen/voices since the backend split.
-  const expected = info.current ? `${info.current}/qwen/voices` : null;
-  warn.textContent = (expected && info.mounts.voices !== expected)
+  // The Qwen link, as the server computes it for the project's layout. No
+  // link at all = an install that manages no stack: nothing to disagree.
+  const expected = info.voices_mount;
+  warn.textContent = (expected && info.mounts.voices && info.mounts.voices !== expected)
     ? `The TTS voices mount points at ${info.mounts.voices}, not this project. Load the project again to rebind it.`
     : "";
 
@@ -2175,9 +2176,8 @@ async function restoreProjectSettings() {
     const rows = (settings.paths || []).map(p => [p.what, p.path]);
     rows.push(["settings", settings.manifest || `${dir}/`]);
     const legacyNote = settings.legacy_layout
-      ? `<div class="ab-resume-banner" style="margin:8px 0">This project's audio is still on the layout from before
-           the two audio backends. Loading it moves it into <code>qwen/</code> (a rename -- nothing re-renders) and
-           sets up the Breeze folders; until then Breeze voice and narration steps cannot run.
+      ? `<div class="ab-resume-banner" style="margin:8px 0">This project is still on an older folder layout.
+           Loading it moves everything into <code>Data/</code> (a rename -- nothing re-renders).
            <button class="btn btn-primary" id="move-layout-btn" style="margin-left:8px">Move it now</button></div>`
       : "";
     document.getElementById("project-paths-list").innerHTML = legacyNote + rows

@@ -58,6 +58,7 @@ from pathlib import Path
 import fileio
 import llm
 import validation
+import vault
 
 # Lines per LLM call. Small enough that one bad batch costs little and the
 # model keeps every line's full text in view; large enough that a 400-line
@@ -160,7 +161,7 @@ def _scope(scope: str) -> str:
 
 
 def prompts_path(vault_path: Path, book_name: str) -> Path:
-    return vault_path / book_name / "enhancement_prompts.json"
+    return vault.book_dir(vault_path, book_name) / "enhancement_prompts.json"
 
 
 def read_prompts(vault_path: Path, book_name: str) -> list:
@@ -325,7 +326,7 @@ def delete_prompt(vault_path: Path, book_name: str, prompt_id: str) -> bool:
 
 
 def enhanced_dir(vault_path: Path, book_name: str) -> Path:
-    return vault_path / book_name / "script" / "enhanced"
+    return vault.book_dir(vault_path, book_name) / "script" / "enhanced"
 
 
 def enhanced_path(vault_path: Path, book_name: str, label: str) -> Path:
@@ -371,7 +372,7 @@ def patch_dir(vault_path: Path, book_name: str, state: str, scope: str = "both")
     and a patch file matching that pattern would be counted as an extra
     chapter, doubling every speaking-line tally and corrupting cast tiering.
     """
-    root = vault_path / book_name / "script" / "patches"
+    root = vault.book_dir(vault_path, book_name) / "script" / "patches"
     return (root if _scope(scope) == "both" else root / scope) / state
 
 
@@ -380,7 +381,7 @@ def events_layer_file(vault_path: Path, book_name: str, label: str) -> Path:
     top of the accepted Breeze rewrites. Same patch shape, so flatten() and
     its stale-entry refusal apply unchanged. Under script/patches/, never
     beside the chapter scripts -- see patch_dir."""
-    return vault_path / book_name / "script" / "patches" / "events" / f"Chapter {label}.json"
+    return vault.book_dir(vault_path, book_name) / "script" / "patches" / "events" / f"Chapter {label}.json"
 
 
 def read_events_layer(vault_path: Path, book_name: str, label: str) -> dict:
@@ -573,7 +574,7 @@ def sample_lines(vault_path: Path, book_name: str, labels: list, count: int = CH
     Sampled across chapters rather than from one, so a single unusual scene
     doesn't decide the verdict.
     """
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     picked = []
     if not labels:
         return picked
@@ -870,7 +871,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                                  json.dumps(completed, indent=2, ensure_ascii=False))
     _record_completed()
 
-    script_dir = vault_path / book_name / "script"
+    script_dir = vault.book_dir(vault_path, book_name) / "script"
     chapters, total, incomplete, rejected_total = [], 0, [], 0
     refused_batches, total_batches, refusal_sample = 0, 0, None
     for step, label in enumerate(covered, start=1):

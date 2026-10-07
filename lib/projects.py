@@ -7,14 +7,24 @@ under `web/data/`, notes in the Obsidian vault, reference clips under
 for browsing and expensive for everything else: see issues #7, #8, #11, #35.
 
     <projects root>/                 user-chosen, DEFAULT_PROJECTS_ROOT
-      <project>/
+      <project>/                     one book per project
         <project>.absp               this manifest
-        <book>/                      source text, notes, Characters/, script/
-        qwen/                        Qwen3-TTS + seed-vc audio (see BACKENDS)
-          voices/                    reference clips   -> bind-mounted at /voices
-          audio/                     rendered audio    -> bind-mounted at /output
-          <book>/narration, export/
-        breeze/                      the same, for Breeze TTS 2
+        Data/
+          Source_Data/               source text, chapters, uploads, covers
+          LLM_Data/                  notes (Chapter …/), Characters/, cast, script/
+          TTS_Data/
+            Qwen/                    Qwen3-TTS + seed-vc (see BACKENDS)
+              Voices/                reference clips    -> the servers' /voices
+              Clips/                 rendered clips     -> the servers' /output
+              Narration/             chapter audio + manifests
+            Breeze2/                 the same, for Breeze TTS 2
+          Output/Qwen/, Output/Breeze2/   exports
+          Logs/
+
+That is the BOOK layout (2026-10-07). Projects made before it keep working
+where they are -- every path function below answers for the layout the
+project is actually in -- and move into it by rename on their next load
+(move_to_book_layout).
 
 `.absp` is ordinary JSON. The extension exists so a file picker can filter for
 it and so it is never confused with the dozen other .json files a project
@@ -253,17 +263,31 @@ def save(project_dir, values) -> dict:
 
 
 # -- layout ------------------------------------------------------------------
+# The book layout (module docstring). Folder names are what the user sees on
+# disk; the backend ids stay "qwen"/"breeze" everywhere in code and manifests.
 
-def book_dir(project_dir, book_name: str) -> Path:
-    """Everything about one book: its text, upload, notes, cast, script,
-    narration and export.
+DATA_DIR = "Data"
+SOURCE_DIR = "Source_Data"
+LLM_DIR = "LLM_Data"
+TTS_DIR = "TTS_Data"
+OUTPUT_DIR = "Output"
+LOGS_DIR = "Logs"
+BACKEND_FOLDERS = {"qwen": "Qwen", "breeze": "Breeze2"}
+TTS_VOICES, TTS_CLIPS, TTS_NARRATION = "Voices", "Clips", "Narration"
+# What in a book's folder is SOURCE rather than LLM output. Everything else
+# the old book folder held -- notes, Characters/, cast, script/ -- is LLM_Data.
+SOURCE_SUBDIRS = ("_uploads", "covers")
+SOURCE_SUFFIXES = (".txt", ".chapters.json", ".volumes.json", ".export.json", ".hygiene.json")
 
-    Takes the book name rather than reading it from config, so a caller
-    asking about a book that is not the loaded one -- the resumability
-    inventory does exactly that -- gets the right folder instead of the
-    active book's.
-    """
-    return Path(project_dir) / book_name
+
+def data_dir(project_dir) -> Path:
+    return Path(project_dir) / DATA_DIR
+
+
+def uses_book_layout(project_dir) -> bool:
+    """Whether the project is in the book layout. Data/ appears in one rename
+    at the end of the move (move_to_book_layout), so it is never half there."""
+    return data_dir(project_dir).is_dir()
 
 
 def _backend(backend: str) -> str:
@@ -272,21 +296,71 @@ def _backend(backend: str) -> str:
     return backend
 
 
-def backend_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
+def _old_backend_dir(project_dir, backend: str) -> Path:
+    """`<project>/<backend>/`: the audio tree between the backend split
+    (2026-10-02) and the book layout."""
     return Path(project_dir) / _backend(backend)
 
 
+def source_dir(project_dir, book_name: str) -> Path:
+    """The book's source text, chapter list, uploads and covers."""
+    if uses_book_layout(project_dir):
+        return data_dir(project_dir) / SOURCE_DIR
+    return Path(project_dir) / book_name
+
+
+def llm_dir(project_dir, book_name: str) -> Path:
+    """The book's notes, cast and scripts -- what `vault.book_dir` answers
+    inside a project."""
+    if uses_book_layout(project_dir):
+        return data_dir(project_dir) / LLM_DIR
+    return Path(project_dir) / book_name
+
+
+def backend_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
+    if uses_book_layout(project_dir):
+        return data_dir(project_dir) / TTS_DIR / BACKEND_FOLDERS[_backend(backend)]
+    return _old_backend_dir(project_dir, backend)
+
+
 def voices_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
-    return backend_dir(project_dir, backend) / VOICES_DIR
+    """Reference clips -- the servers' /voices. Registry names are relative
+    to this folder."""
+    if uses_book_layout(project_dir):
+        return backend_dir(project_dir, backend) / TTS_VOICES
+    return _old_backend_dir(project_dir, backend) / VOICES_DIR
 
 
 def audio_dir(project_dir, backend: str = DEFAULT_BACKEND) -> Path:
-    return backend_dir(project_dir, backend) / AUDIO_DIR
+    """Rendered clips -- the servers' /output."""
+    if uses_book_layout(project_dir):
+        return backend_dir(project_dir, backend) / TTS_CLIPS
+    return _old_backend_dir(project_dir, backend) / AUDIO_DIR
 
 
-def backend_book_dir(project_dir, book_name: str, backend: str = DEFAULT_BACKEND) -> Path:
-    """Where one backend keeps a book's narration/ and export/."""
-    return backend_dir(project_dir, backend) / book_name
+def narration_dir(project_dir, book_name: str, backend: str = DEFAULT_BACKEND) -> Path:
+    """Chapter audio and narration manifests."""
+    if uses_book_layout(project_dir):
+        return backend_dir(project_dir, backend) / TTS_NARRATION
+    return _old_backend_dir(project_dir, backend) / book_name / "narration"
+
+
+def export_dir(project_dir, book_name: str, backend: str = DEFAULT_BACKEND) -> Path:
+    """Finished exports -- apart per backend, because Breeze's are non-commercial."""
+    if uses_book_layout(project_dir):
+        return data_dir(project_dir) / OUTPUT_DIR / BACKEND_FOLDERS[_backend(backend)]
+    return _old_backend_dir(project_dir, backend) / book_name / "export"
+
+
+def logs_dir(project_dir) -> Path:
+    if uses_book_layout(project_dir):
+        return data_dir(project_dir) / LOGS_DIR
+    return Path(project_dir) / "logs"
+
+
+def is_source_entry(name: str, book_name: str) -> bool:
+    """Whether an entry of an old book folder is source data (else LLM data)."""
+    return name in SOURCE_SUBDIRS or any(name == f"{book_name}{suffix}" for suffix in SOURCE_SUFFIXES)
 
 
 def legacy_audio_layout(project_dir, book_name: str = None) -> list:
@@ -298,23 +372,27 @@ def legacy_audio_layout(project_dir, book_name: str = None) -> list:
     """
     project_dir = Path(project_dir)
     moves = []
+    if uses_book_layout(project_dir):
+        return moves
     for sub in LEGACY_SUBDIRS:
         src = project_dir / sub
         if src.is_dir() and not src.is_symlink():
-            moves.append((src, backend_dir(project_dir, DEFAULT_BACKEND) / sub))
+            moves.append((src, _old_backend_dir(project_dir, DEFAULT_BACKEND) / sub))
     book_name = book_name or book_of(project_dir)
     if book_name:
         for sub in BOOK_AUDIO_DIRS:
-            src = book_dir(project_dir, book_name) / sub
+            src = project_dir / book_name / sub
             if src.is_dir() and not src.is_symlink():
-                moves.append((src, backend_book_dir(project_dir, book_name, DEFAULT_BACKEND) / sub))
+                moves.append((src, _old_backend_dir(project_dir, DEFAULT_BACKEND) / book_name / sub))
     return moves
 
 
 def book_audio_is_legacy(project_dir, book_name: str) -> bool:
     """Whether this book's narration/export still sit in the book folder,
     i.e. move_to_backend_layout has not run for it yet."""
-    folder = book_dir(project_dir, book_name)
+    if uses_book_layout(project_dir):
+        return False
+    folder = Path(project_dir) / book_name
     return any((folder / sub).is_dir() and not (folder / sub).is_symlink() for sub in BOOK_AUDIO_DIRS)
 
 
@@ -362,8 +440,106 @@ def move_to_backend_layout(project_dir, book_name: str = None, progress_callback
 def ensure_backend_dirs(project_dir) -> None:
     """Both backends' mount folders, so either set of links can point at them."""
     for backend in BACKENDS:
-        for sub in (VOICES_DIR, AUDIO_DIR):
-            (backend_dir(project_dir, backend) / sub).mkdir(parents=True, exist_ok=True)
+        voices_dir(project_dir, backend).mkdir(parents=True, exist_ok=True)
+        audio_dir(project_dir, backend).mkdir(parents=True, exist_ok=True)
+
+
+def _book_layout_dirs(root: Path) -> list:
+    """Every folder of the book layout, under a would-be Data/ at `root`."""
+    dirs = [root / SOURCE_DIR, root / LLM_DIR, root / LOGS_DIR]
+    for folder in BACKEND_FOLDERS.values():
+        dirs += [root / TTS_DIR / folder / sub for sub in (TTS_VOICES, TTS_CLIPS, TTS_NARRATION)]
+        dirs.append(root / OUTPUT_DIR / folder)
+    return dirs
+
+
+PARTIAL_SUFFIX = ".partial"
+
+
+def book_layout_moves(project_dir, book_name: str = None) -> list:
+    """[(source, destination under Data.partial/)] that move_to_book_layout
+    would make. Empty for a project already in the book layout."""
+    project_dir = Path(project_dir)
+    if uses_book_layout(project_dir):
+        return []
+    staged = project_dir / (DATA_DIR + PARTIAL_SUFFIX)
+    moves = []
+    book_name = book_name or book_of(project_dir)
+    if book_name and (project_dir / book_name).is_dir():
+        for entry in sorted((project_dir / book_name).iterdir()):
+            if entry.name in BOOK_AUDIO_DIRS:
+                continue          # pre-split audio: move_to_backend_layout's
+            area = SOURCE_DIR if is_source_entry(entry.name, book_name) else LLM_DIR
+            moves.append((entry, staged / area / entry.name))
+    for backend, folder in BACKEND_FOLDERS.items():
+        old = _old_backend_dir(project_dir, backend)
+        tts = staged / TTS_DIR / folder
+        moves += [(old / VOICES_DIR, tts / TTS_VOICES), (old / AUDIO_DIR, tts / TTS_CLIPS)]
+        if book_name:
+            moves += [(old / book_name / "narration", tts / TTS_NARRATION),
+                      (old / book_name / "export", staged / OUTPUT_DIR / folder)]
+    moves.append((project_dir / "logs", staged / LOGS_DIR))
+    return [(src, dst) for src, dst in moves if src.exists() and not src.is_symlink()]
+
+
+def move_to_book_layout(project_dir, book_name: str = None, progress_callback=None) -> dict:
+    """Move a project into the book layout -- once, by rename.
+
+    Staged: everything goes into `Data.partial/`, which becomes `Data/` in one
+    rename at the end, so uses_book_layout() never sees half a move; a move
+    that stops part-way resumes from where it was on the next call. Nothing is
+    copied and nothing re-renders: voice registry names are relative to the
+    voices folder, which moves whole, and narration manifests hold hashes and
+    indices, never paths.
+
+    Run move_to_backend_layout first (a pre-split project) -- its audio still
+    sits inside the book folder. The caller must have STOPPED the containers:
+    renaming a live bind-mount source once wedged podman.
+
+    Refuses rather than merges when a destination already holds files.
+    """
+    project_dir = Path(project_dir)
+    if uses_book_layout(project_dir):
+        return {"moved": []}
+    if legacy_audio_layout(project_dir, book_name):
+        raise RuntimeError("This project's audio is still in the pre-split layout -- "
+                           "move_to_backend_layout has to run first.")
+    if notes_at_project_root(project_dir):
+        # Moved now, they would be left at the root where nothing looks.
+        raise RuntimeError("This project's notes are still at its top level -- move them into the "
+                           "book's folder first (Step 1 -> Paths -> Move it now).")
+    book_name = book_name or book_of(project_dir)
+    moves = book_layout_moves(project_dir, book_name)
+    clashes = [str(dst) for _, dst in moves if dst.exists() and not _is_empty_dir(dst)]
+    if clashes:
+        raise FileExistsError(
+            f"{', '.join(clashes)} already hold files -- two copies of the same data, and nothing "
+            f"can tell which is current. Resolve by hand.")
+    staged = project_dir / (DATA_DIR + PARTIAL_SUFFIX)
+    moved = []
+    for src, dst in moves:
+        if dst.exists():
+            dst.rmdir()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, dst)
+        moved.append(f"{src.relative_to(project_dir)} -> {DATA_DIR}/{dst.relative_to(staged)}")
+        if progress_callback:
+            progress_callback({"message": f"moved {moved[-1]}"})
+    for d in _book_layout_dirs(staged):
+        d.mkdir(parents=True, exist_ok=True)
+    os.rename(staged, data_dir(project_dir))
+    # What the moves emptied. Anything still holding files stays where it is
+    # and is reported -- nothing here deletes data.
+    left = []
+    candidates = [_old_backend_dir(project_dir, b) / book_name for b in BACKENDS if book_name]
+    candidates += [_old_backend_dir(project_dir, b) for b in BACKENDS]
+    candidates += [project_dir / book_name] if book_name else []
+    for d in candidates:
+        if _is_empty_dir(d):
+            d.rmdir()
+        elif d.exists():
+            left.append(str(d.relative_to(project_dir)))
+    return {"moved": moved, "left": left}
 
 
 # -- creation and discovery --------------------------------------------------
@@ -383,7 +559,8 @@ def create(root, name: str) -> Path:
     project_dir = Path(root) / name
     if is_project(project_dir):
         raise FileExistsError(f"{project_dir} is already a project.")
-    ensure_backend_dirs(project_dir)
+    for d in _book_layout_dirs(data_dir(project_dir)):
+        d.mkdir(parents=True, exist_ok=True)
     save(project_dir, {"name": name, "created": _now()})
     return project_dir
 
@@ -491,10 +668,16 @@ def book_of(project_dir) -> str | None:
     """
     project_dir = Path(project_dir)
     title = (load(project_dir).get("source") or {}).get("title") or ""
+    if uses_book_layout(project_dir):
+        source = data_dir(project_dir) / SOURCE_DIR
+        if title and (source / f"{title}.txt").is_file():
+            return title
+        found = sorted(p.stem for p in source.glob("*.txt")) if source.is_dir() else []
+        return found[0] if len(found) == 1 else (title or None)
     if title and (project_dir / title / f"{title}.txt").is_file():
         return title
     found = sorted(d.name for d in project_dir.iterdir()
-                   if d.is_dir() and d.name not in SUBDIRS + LEGACY_SUBDIRS
+                   if d.is_dir() and d.name not in SUBDIRS + LEGACY_SUBDIRS + (DATA_DIR,)
                    and (d / f"{d.name}.txt").is_file())
     if len(found) == 1:
         return found[0]
@@ -515,6 +698,8 @@ def notes_at_project_root(project_dir) -> bool:
     notes moved down one level before anything can find them.
     """
     project_dir = Path(project_dir)
+    if uses_book_layout(project_dir):
+        return False
     return any((project_dir / marker).exists() for marker in _NOTE_MARKERS)
 
 
@@ -532,8 +717,8 @@ def relocate_notes(project_dir, book_name: str, progress_callback=None) -> dict:
     project_dir = Path(project_dir)
     if not book_name:
         raise ValueError("Which book these notes belong to has to be known to move them.")
-    keep = {*SUBDIRS, *LEGACY_SUBDIRS, book_name}
-    dst = book_dir(project_dir, book_name)
+    keep = {*SUBDIRS, *LEGACY_SUBDIRS, book_name, "logs"}
+    dst = project_dir / book_name
     moved, clashes = [], []
     entries = [e for e in sorted(project_dir.iterdir())
                if e.name not in keep and e.suffix != MANIFEST_SUFFIX]

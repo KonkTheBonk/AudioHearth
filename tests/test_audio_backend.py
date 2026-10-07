@@ -121,9 +121,10 @@ def test_no_project_means_qwen():
     finally:
         projects.active_project = saved
     legacy = _tmp()
-    assert audio_backend.book_audio_dir(legacy, BOOK, "qwen") == legacy / BOOK
+    assert audio_backend.narration_dir(legacy, BOOK, "qwen") == legacy / BOOK / "narration"
+    assert audio_backend.export_dir(legacy, BOOK, "qwen") == legacy / BOOK / "export"
     try:
-        audio_backend.book_audio_dir(legacy, BOOK, "breeze")
+        audio_backend.narration_dir(legacy, BOOK, "breeze")
     except audio_backend.BackendError:
         pass
     else:
@@ -212,6 +213,12 @@ def test_loading_an_old_project_moves_it_with_the_containers_down():
     assert Path(os.readlink(tts_root / "voices")) == projects.voices_dir(project, "qwen")
     assert Path(os.readlink(tts_root / "breeze-output")) == projects.audio_dir(project, "breeze")
     assert not projects.legacy_audio_layout(project)
+    # On through the backend layout into the book layout, in the same stop.
+    assert projects.uses_book_layout(project)
+    assert (projects.voices_dir(project, "qwen") / BOOK / "main_characters" / "Jax" / "neutral.wav").is_file()
+    assert (projects.narration_dir(project, BOOK, "qwen") / "Chapter 1.manifest.json").is_file()
+    assert (projects.llm_dir(project, BOOK) / "script" / "Chapter 1.json").is_file()
+    assert (projects.source_dir(project, BOOK) / f"{BOOK}.txt").is_file()
 
 
 def test_an_unmoved_project_keeps_narrating_where_it_is():
@@ -219,10 +226,14 @@ def test_an_unmoved_project_keeps_narrating_where_it_is():
     Reading the empty qwen/ tree would report the book unrendered and send a
     render job into a full re-render."""
     project = _old_layout_project()
-    assert audio_backend.book_audio_dir(project, BOOK, "qwen") == project / BOOK
-    assert audio_backend.book_audio_dir(project, BOOK, "breeze") == projects.backend_book_dir(project, BOOK, "breeze")
+    assert audio_backend.narration_dir(project, BOOK, "qwen") == project / BOOK / "narration"
+    assert audio_backend.narration_dir(project, BOOK, "breeze") == project / "breeze" / BOOK / "narration"
     projects.move_to_backend_layout(project)
-    assert audio_backend.book_audio_dir(project, BOOK, "qwen") == projects.backend_book_dir(project, BOOK, "qwen")
+    assert audio_backend.narration_dir(project, BOOK, "qwen") == project / "qwen" / BOOK / "narration"
+    assert audio_backend.export_dir(project, BOOK, "qwen") == project / "qwen" / BOOK / "export"
+    projects.move_to_book_layout(project)
+    assert audio_backend.narration_dir(project, BOOK, "qwen") == project / "Data" / "TTS_Data" / "Qwen" / "Narration"
+    assert audio_backend.export_dir(project, BOOK, "breeze") == project / "Data" / "Output" / "Breeze2"
 
 
 def test_a_plain_folder_is_qwen_whatever_the_loaded_project_says():
@@ -232,7 +243,7 @@ def test_a_plain_folder_is_qwen_whatever_the_loaded_project_says():
     audio_backend.set_active(project, "breeze")
     legacy = _tmp()
     with _active(project):
-        assert audio_backend.book_audio_dir(legacy, BOOK) == legacy / BOOK
+        assert audio_backend.narration_dir(legacy, BOOK) == legacy / BOOK / "narration"
 
 
 def test_audio_folders_are_the_projects_own_whatever_a_stack_links():
@@ -275,12 +286,12 @@ def test_every_audio_path_follows_the_switch():
     os.environ["AUDIOBOOK_BREEZE_OUTPUT"] = str(breeze_output)
     try:
         with _active(project):
-            assert narration._narration_dir(project, BOOK) == projects.backend_book_dir(project, BOOK, "qwen") / "narration"
+            assert narration._narration_dir(project, BOOK) == projects.narration_dir(project, BOOK, "qwen")
             assert voice_paths.root() == projects.voices_dir(project, "qwen")
             assert narration._mount_root() == projects.audio_dir(project, "qwen")
 
             audio_backend.set_active(project, "breeze")
-            assert narration._narration_dir(project, BOOK) == projects.backend_book_dir(project, BOOK, "breeze") / "narration"
+            assert narration._narration_dir(project, BOOK) == projects.narration_dir(project, BOOK, "breeze")
             assert voice_paths.root() == breeze_voices
             assert voice_paths.folder(BOOK, "main_characters", "Jax") == breeze_voices / BOOK / "main_characters" / "Jax"
             assert narration._local_output_dir(BOOK, "1") == breeze_output / "narration" / BOOK / "1"
@@ -327,16 +338,16 @@ def test_renumbering_a_volume_renames_every_tree():
     os.environ["AUDIOBOOK_BREEZE_OUTPUT"] = str(breeze_out)
     try:
         for backend in projects.BACKENDS:
-            d = projects.backend_book_dir(project, BOOK, backend) / "narration"
-            d.mkdir(parents=True)
+            d = projects.narration_dir(project, BOOK, backend)
+            d.mkdir(parents=True, exist_ok=True)
             (d / "Chapter 3.manifest.json").write_text("{}")
         (qwen_clips / BOOK / "3").mkdir(parents=True)
         (breeze_out / "narration" / BOOK / "3").mkdir(parents=True)
-        renames, conflicts = series_migration._stage_renames(project / BOOK, BOOK, {"3": "B2 3"})
+        renames, conflicts = series_migration._stage_renames(project, BOOK, {"3": "B2 3"})
         targets = {str(dst) for _, dst in renames}
         assert not conflicts, conflicts
         for backend in projects.BACKENDS:
-            assert str(projects.backend_book_dir(project, BOOK, backend) / "narration" / "Chapter B2 3.manifest.json") in targets, backend
+            assert str(projects.narration_dir(project, BOOK, backend) / "Chapter B2 3.manifest.json") in targets, backend
         assert str(qwen_clips / BOOK / "B2 3") in targets
         assert str(breeze_out / "narration" / BOOK / "B2 3") in targets
     finally:
@@ -389,8 +400,8 @@ def test_a_cover_left_behind_by_the_move_is_still_found():
     project = projects.create(_tmp(), "P")
     with _active(project):
         book = server._book_dir("B")
-        moved = projects.backend_book_dir(project, "B", "qwen") / "export" / "cover-v1.jpg"
-        moved.parent.mkdir(parents=True)
+        moved = projects.export_dir(project, "B", "qwen") / "cover-v1.jpg"
+        moved.parent.mkdir(parents=True, exist_ok=True)
         moved.write_bytes(b"jpg")
         stale = {"cover": str(book / "export" / "cover-v1.jpg")}
         assert server._cover_file("B", stale) == moved.resolve()

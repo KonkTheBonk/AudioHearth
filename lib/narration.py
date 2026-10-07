@@ -169,18 +169,18 @@ def _presence(book_name: str, characters: list, script_dir: Path = None) -> dict
     incomplete one is not a cheaper approximation -- it is a different answer.
     """
     if script_dir is None:
-        script_dir = vault.default_vault() / book_name / "script"
+        script_dir = vault.book_dir(vault.default_vault(), book_name) / "script"
     return build_presence(characters, script_dir)
 
 
 def _script_path(vault_path: Path, book_name: str, label: str) -> Path:
-    return vault_path / book_name / "script" / f"Chapter {label}.json"
+    return vault.book_dir(vault_path, book_name) / "script" / f"Chapter {label}.json"
 
 
 def _narration_dir(vault_path: Path, book_name: str) -> Path:
     """Manifests, chapter wavs and the accepted flags -- in the active backend's
-    audio tree (audio_backend.book_audio_dir), not among the book's notes."""
-    return audio_backend.book_audio_dir(vault_path, book_name) / "narration"
+    audio tree (audio_backend.narration_dir), not among the book's notes."""
+    return audio_backend.narration_dir(vault_path, book_name)
 
 
 def _manifest_path(vault_path: Path, book_name: str, label: str) -> Path:
@@ -1849,7 +1849,7 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
     # silently-dropped speaker is most dangerous, because nothing else on
     # screen suggests anything is missing.
     if presence is None:
-        presence = _presence(book_name, characters, vault_path / book_name / "script")
+        presence = _presence(book_name, characters, vault.book_dir(vault_path, book_name) / "script")
     base["unmatched"] = unmatched_speakers(lines, characters, alias_index, label, presence)
     base["stale_patch"] = _STALE_PATCHES.get((str(vault_path), book_name, label), [])
     state = accepted_state(vault_path, book_name, label, lines)
@@ -1951,7 +1951,7 @@ def book_narration_status(text: str, chapters: list, characters: list, vault_pat
     alias_index = build_alias_index(characters)
     # Built once for the same reason alias_index is: it globs every script in
     # the book, so per-chapter construction is that cost squared.
-    presence = _presence(book_name, characters, vault_path / book_name / "script")
+    presence = _presence(book_name, characters, vault.book_dir(vault_path, book_name) / "script")
     return [
         chapter_status(vault_path, book_name, unit["label"], characters, registered_voices,
                        alias_index, presence)
