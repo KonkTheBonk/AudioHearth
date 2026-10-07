@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 import endpoints
+import tts
 
 # See tts.py's note on the same pair: the address lives in endpoints.py, and
 # every base_url parameter below defaults to None ("resolve at call time")
@@ -59,6 +60,7 @@ class SeedVCError(RuntimeError):
 
 def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
+    payload = tts.with_project(payload)
     try:
         response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT)
     except httpx.HTTPError as e:
@@ -120,7 +122,14 @@ def convert_batch(
     started = time.monotonic()
     result = _post("/v1/convert", payload, base_url)
     print(f"  [seed-vc] converted {len(sources)} clip(s) onto {target!r} in {time.monotonic() - started:.1f}s")
-    return [clip["path"] for clip in result["clips"]]
+    return [clip_rel(clip) for clip in result["clips"]]
+
+
+def clip_rel(clip: Dict[str, Any]) -> str:
+    """Where a converted clip landed, relative to the server's output folder --
+    the app joins it onto its own view of that folder. A server older than
+    the `rel` field reports a /output path."""
+    return clip.get("rel") or Path(clip["path"]).relative_to("/output").as_posix()
 
 
 def pairwise_similarity(names: List[str], base_url: str = None) -> List[Dict[str, Any]]:

@@ -437,8 +437,8 @@ def generate_emotion_pack(
 
     converted = []
     registered = []
-    for emotion, container_path, source_file in zip(emotions, paths, sources):
-        src = _output_root() / Path(container_path).relative_to("/output")
+    for emotion, rel, source_file in zip(emotions, paths, sources):
+        src = _output_root() / rel       # relative to the output folder (seed_vc.clip_rel)
         dst = folder / f"{emotion}.wav"
         src.rename(dst)
         _downsample_to_anchor_rate(dst, target_path)
@@ -567,8 +567,7 @@ def regenerate_emotion_clip(
             progress_callback({"message": f"{name} [{emotion}]: FAILED -- {e}"})
         raise
 
-    container_path = result["clips"][0]["path"]
-    src = _output_root() / Path(container_path).relative_to("/output")
+    src = _output_root() / seed_vc.clip_rel(result["clips"][0])
     dst = folder / f"{emotion}.wav"
     src.replace(dst)  # overwrite -- this is an explicit regenerate, not a first-time write
 

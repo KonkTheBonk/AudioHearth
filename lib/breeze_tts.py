@@ -66,6 +66,7 @@ def _resolve(base_url: str = None) -> str:
 
 def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
+    payload = tts.with_project(payload)
     try:
         response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT)
     except httpx.TimeoutException as e:
@@ -81,10 +82,10 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
     return response.json()
 
 
-def _get(path: str, base_url: str = None) -> Dict[str, Any]:
+def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
     try:
-        response = httpx.get(f"{base_url}{path}", timeout=30)
+        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30)
         response.raise_for_status()
     except httpx.HTTPError as e:
         raise BreezeTTSError(f"Cannot reach the Breeze server at {base_url} ({e})")
@@ -145,7 +146,7 @@ def wait_for_restart(base_url: str, timeout: float = 180.0) -> bool:
 def list_voices(base_url: str = None) -> List[Dict[str, Any]]:
     """Every clip under the server's /voices, by registry name, with whether
     its transcript sidecar exists (without one the server refuses to clone)."""
-    return _get("/v1/voices", base_url)["voices"]
+    return _get("/v1/voices", base_url, tts._project_params())["voices"]
 
 
 def design(description: str, text: str, output_path: str, seed: int, cfg_scale: float = None,

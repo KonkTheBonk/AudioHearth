@@ -69,6 +69,8 @@ from seed_vc_wrapper import SeedVCWrapper  # noqa: E402
 from modules.bigvgan import bigvgan  # noqa: E402
 from modules.campplus.DTDNN import CAMPPlus  # noqa: E402
 
+import project_roots  # noqa: E402
+
 VOICES_DIR = Path(os.environ.get("SEEDVC_VOICES_DIR", "/voices"))
 OUTPUT_DIR = Path(os.environ.get("SEEDVC_OUTPUT_DIR", "/output"))
 IDLE_UNLOAD = int(os.environ.get("SEEDVC_IDLE_UNLOAD_SECONDS", "600"))
@@ -416,32 +418,44 @@ class ConvertRequest(BaseModel):
                                    # toward the target, which is the flattening
                                    # this pipeline is trying to avoid
     pitch_shift: float = 0.0
+    # The project whose folders this request reads and writes, under
+    # PROJECTS_DIR (project_roots.py). None = the fixed /voices and /output.
+    project: Optional[str] = None
 
 
-def _resolve_input(path: str) -> str:
-    """Resolve a caller-supplied input path, confined to /voices and /output."""
+def _roots(project: Optional[str]) -> tuple:
+    """(voices root, output root) for a request -- seed-vc is Qwen's, so the
+    project's Qwen folders. 400 for a project this server cannot serve."""
+    try:
+        return project_roots.roots(project, "Qwen", VOICES_DIR, OUTPUT_DIR)
+    except project_roots.ProjectError as e:
+        raise HTTPException(400, str(e))
+
+
+def _resolve_input(path: str, voices: Path = VOICES_DIR, output: Path = OUTPUT_DIR) -> str:
+    """Resolve a caller-supplied input path, confined to the voices and output roots."""
     candidate = Path(path)
-    roots = [VOICES_DIR.resolve(), OUTPUT_DIR.resolve()]
+    roots = [voices.resolve(), output.resolve()]
     if candidate.is_absolute():
         resolved = candidate.resolve()
     else:
-        resolved = (VOICES_DIR / path).resolve()
+        resolved = (voices / path).resolve()
         if not resolved.is_file():
-            alt = (OUTPUT_DIR / path).resolve()
+            alt = (output / path).resolve()
             if alt.is_file():
                 resolved = alt
     if not any(r == resolved or r in resolved.parents for r in roots):
-        raise HTTPException(400, f"input path must be inside {VOICES_DIR} or {OUTPUT_DIR}")
+        raise HTTPException(400, f"input path must be inside {voices} or {output}")
     if not resolved.is_file():
         raise HTTPException(404, f"no audio at {resolved}")
     return str(resolved)
 
 
-def _resolve_output(path: str, index: int, count: int) -> Path:
-    root = OUTPUT_DIR.resolve()
+def _resolve_output(path: str, index: int, count: int, output: Path = OUTPUT_DIR) -> Path:
+    root = output.resolve()
     resolved = (root / path.lstrip("/")).resolve()
     if resolved != root and root not in resolved.parents:
-        raise HTTPException(400, f"output_path must stay inside {OUTPUT_DIR}")
+        raise HTTPException(400, f"output_path must stay inside {output}")
     if count > 1:
         resolved = resolved.with_name(f"{resolved.stem}_{index:04d}{resolved.suffix or '.wav'}")
     elif not resolved.suffix:
@@ -458,7 +472,9 @@ def health():
     # see the difference either hides a working feature or offers one that
     # 400s.
     return {"status": "ok", "loaded_v1": engine.loaded, "loaded_v2": engine_v2.loaded,
-            "f0_enabled": ENABLE_F0}
+            "f0_enabled": ENABLE_F0,
+            # Whether a request may name its project (project_roots.py).
+            "projects": project_roots.PROJECTS_DIR is not None}
 
 
 @app.post("/v1/unload")
@@ -468,15 +484,16 @@ def unload():
 
 
 @app.get("/v1/voices")
-def list_voices():
+def list_voices(project: Optional[str] = None):
+    voices = _roots(project)[0]
     # Recursive: callers may organize /voices into subfolders (e.g.
     # "<book>/main_characters/<character>.wav") -- the relative path
     # (not just the trailing filename) is what a caller needs back to
     # round-trip against _resolve_input, which already supports nested
     # relative paths.
     return {
-        "voices": sorted(p.relative_to(VOICES_DIR).as_posix() for p in VOICES_DIR.rglob("*.wav")),
-        "voices_dir": str(VOICES_DIR),
+        "voices": sorted(p.relative_to(voices).as_posix() for p in voices.rglob("*.wav")),
+        "voices_dir": str(voices),
     }
 
 
@@ -484,6 +501,7 @@ class SimilarityRequest(BaseModel):
     names: List[str] = Field(
         ..., description="Voice clip filenames (or paths) under /voices to compare pairwise, min 2."
     )
+    project: Optional[str] = None
 
 
 @app.post("/v1/similarity")
@@ -498,7 +516,8 @@ def similarity(request: SimilarityRequest):
     """
     if len(request.names) < 2:
         raise HTTPException(400, "need at least two names to compare")
-    resolved = {name: _resolve_input(name) for name in request.names}
+    voices, output = _roots(request.project)
+    resolved = {name: _resolve_input(name, voices, output) for name in request.names}
     embeddings = {name: similarity_encoder.embed(path) for name, path in resolved.items()}
     pairs = [
         {"a": a, "b": b, "score": round(float(embeddings[a] @ embeddings[b]), 4)}
@@ -537,8 +556,9 @@ def convert(request: ConvertRequest):
             "extra weights and VRAM).",
         )
 
-    target = _resolve_input(request.target)
-    resolved_sources = [_resolve_input(s) for s in sources]
+    voices, output = _roots(request.project)
+    target = _resolve_input(request.target, voices, output)
+    resolved_sources = [_resolve_input(s, voices, output) for s in sources]
 
     started = time.monotonic()
     clips: List[Dict[str, Any]] = []
@@ -568,9 +588,12 @@ def convert(request: ConvertRequest):
                 "duration": round(len(wav) / sr, 3),
             }
             if request.output_path:
-                out = _resolve_output(request.output_path, index, len(resolved_sources))
+                out = _resolve_output(request.output_path, index, len(resolved_sources), output)
                 sf.write(str(out), wav, sr, subtype=request.subtype)
                 entry["path"] = str(out)
+                # Relative to the output root: what a client joins onto its
+                # own view of that folder, whichever mount this container used.
+                entry["rel"] = project_roots.relative(out, output)
             clips.append(entry)
     except torch.cuda.OutOfMemoryError as e:
         raise HTTPException(507, f"Out of GPU memory: {e}")

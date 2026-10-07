@@ -851,6 +851,23 @@ def projects_root() -> Path:
     return DEFAULT_PROJECTS_ROOT
 
 
+def server_project(project_dir=None) -> str | None:
+    """The loaded project as the model servers name it: its folder's path
+    under the projects root, the one folder those servers mount
+    (servers/*/server/project_roots.py). Every request to them carries it, so
+    a server reads and writes this project's folders and a project switch
+    needs no container restart. None with no project loaded, or one outside
+    the projects root -- the request then falls back to the server's fixed
+    mounts, as a server without the projects folder always does."""
+    project = Path(project_dir) if project_dir is not None else active_project()
+    if project is None:
+        return None
+    try:
+        return project.resolve().relative_to(projects_root().resolve()).as_posix()
+    except ValueError:
+        return None
+
+
 def stack_root() -> Path | None:
     """The model-server stack folder this app manages with podman-compose
     (the compose file, the LLM presets, the per-project links), or None when

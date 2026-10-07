@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 import endpoints
+import projects
 
 # Kept as a name because it reads better in docs and error text than the
 # lookup does; the address itself now lives in endpoints.py so the settings
@@ -87,8 +88,21 @@ class TTSError(RuntimeError):
     """A TTS request failed. Carries the server's own message where there is one."""
 
 
+def with_project(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """`payload` naming the loaded project (projects.server_project), unless it
+    names one already. A server that does not know the field ignores it."""
+    project = payload.get("project") or projects.server_project()
+    return {**payload, "project": project} if project else payload
+
+
+def _project_params() -> Dict[str, str]:
+    project = projects.server_project()
+    return {"project": project} if project else {}
+
+
 def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
+    payload = with_project(payload)
     try:
         response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT)
     except httpx.TimeoutException as e:
@@ -112,10 +126,10 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
     return response.json()
 
 
-def _get(path: str, base_url: str = None) -> Dict[str, Any]:
+def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
     try:
-        response = httpx.get(f"{base_url}{path}", timeout=30)
+        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30)
         response.raise_for_status()
     except httpx.HTTPError as e:
         raise TTSError(f"Cannot reach the TTS server at {base_url} ({e})")
@@ -298,7 +312,7 @@ def generate_voice_design(
 
 
 def list_voices(base_url: str = None) -> List[Dict[str, Any]]:
-    return _get("/v1/voices", base_url)["voices"]
+    return _get("/v1/voices", base_url, _project_params())["voices"]
 
 
 def voice_exists(name: str, base_url: str = None) -> bool:
@@ -342,7 +356,7 @@ def delete_voice(name: str, base_url: str = None) -> None:
     """
     base_url = _resolve(base_url)
     try:
-        response = httpx.delete(f"{base_url}/v1/voices/{name}", timeout=30)
+        response = httpx.delete(f"{base_url}/v1/voices/{name}", params=_project_params() or None, timeout=30)
         if response.status_code == 404:
             return
         response.raise_for_status()

@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+import project_roots
 from engine import TTSEngine
 
 CONFIG_PATH = os.environ.get("TTS_CONFIG", "/config.ini")
@@ -76,6 +77,9 @@ class GenerationParams(BaseModel):
 
     # Write to /output/<output_path> and return the path instead of base64.
     output_path: Optional[str] = None
+    # The project whose folders this request reads and writes, under
+    # PROJECTS_DIR (project_roots.py). None = the fixed /voices and /output.
+    project: Optional[str] = None
     # PCM_16 keeps clips a third the size of float32 at no audible cost for
     # speech; override to FLOAT if something downstream wants full precision.
     subtype: str = "PCM_16"
@@ -118,6 +122,7 @@ class VoiceCloneRequest(GenerationParams):
 
 class RegisterVoiceRequest(BaseModel):
     name: str
+    project: Optional[str] = None
     reference_text: str = Field(..., description="Exact transcript of the reference audio")
     audio_b64: Optional[str] = None
     audio_path: Optional[str] = Field(None, description="Path to an existing wav, as an alternative to audio_b64")
@@ -161,7 +166,16 @@ def _encode_wav(wav: np.ndarray, sample_rate: int, subtype: str) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def _resolve_output_path(output_path: str, index: int, count: int) -> Path:
+def _roots(project: Optional[str]) -> tuple:
+    """(voices root, output root) for a request; 400 for a project this
+    server cannot serve."""
+    try:
+        return project_roots.roots(project, "Qwen", Path(VOICES_DIR), OUTPUT_DIR)
+    except project_roots.ProjectError as e:
+        raise HTTPException(400, str(e))
+
+
+def _resolve_output_path(output_path: str, index: int, count: int, output_root: Path = OUTPUT_DIR) -> Path:
     """Map a client-supplied output path into /output, refusing escapes.
 
     The client names files; it does not get to choose where on the container
@@ -170,11 +184,11 @@ def _resolve_output_path(output_path: str, index: int, count: int) -> Path:
     index is appended so one request can't have every clip overwrite the same
     file.
     """
-    root = OUTPUT_DIR.resolve()
+    root = output_root.resolve()
     resolved = (root / output_path.lstrip("/")).resolve()
 
     if resolved != root and root not in resolved.parents:
-        raise HTTPException(400, f"output_path must stay inside {OUTPUT_DIR}")
+        raise HTTPException(400, f"output_path must stay inside {output_root}")
 
     if count > 1:
         resolved = resolved.with_name(f"{resolved.stem}_{index:04d}{resolved.suffix or '.wav'}")
@@ -193,12 +207,16 @@ def _build_response(
     elapsed: float,
 ) -> Dict[str, Any]:
     clips: List[Dict[str, Any]] = []
+    output_root = _roots(params.project)[1]
     for index, wav in enumerate(wavs):
         entry: Dict[str, Any] = {"duration": round(len(wav) / sample_rate, 3)}
         if params.output_path:
-            path = _resolve_output_path(params.output_path, index, len(wavs))
+            path = _resolve_output_path(params.output_path, index, len(wavs), output_root)
             sf.write(str(path), wav, sample_rate, subtype=params.subtype)
             entry["path"] = str(path)
+            # Relative to the output root: what a client joins onto its own
+            # view of that folder, whichever mount this container used.
+            entry["rel"] = project_roots.relative(path, output_root)
         else:
             entry["audio_b64"] = _encode_wav(wav, sample_rate, params.subtype)
         clips.append(entry)
@@ -277,7 +295,9 @@ def out_of_memory(request, exc):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "loaded_model": engine.loaded_model, "started": STARTED}
+    return {"status": "ok", "loaded_model": engine.loaded_model, "started": STARTED,
+            # Whether a request may name its project (project_roots.py).
+            "projects": project_roots.PROJECTS_DIR is not None}
 
 
 @app.get("/v1/models")
@@ -328,12 +348,14 @@ def custom_voice(request: CustomVoiceRequest):
 
 @app.post("/v1/voice_clone")
 def voice_clone(request: VoiceCloneRequest):
+    voices_root = _roots(request.project)[0]
     _seed(request)
     started = time.monotonic()
     wavs, sample_rate, model_name = _handle(
         engine.generate_voice_clone,
         request.model,
         voice=request.voice,
+        voices_root=voices_root,
         ref_audio=request.ref_audio,
         ref_text=request.ref_text,
         x_vector_only_mode=request.x_vector_only_mode,
@@ -346,10 +368,11 @@ def voice_clone(request: VoiceCloneRequest):
 
 
 @app.get("/v1/voices")
-def list_voices():
+def list_voices(project: Optional[str] = None):
+    voices_root = _roots(project)[0]
     return {
-        "voices": engine.voices.list(),
-        "cached_prompts": engine.cached_voice_prompts(),
+        "voices": engine.registry(voices_root).list(),
+        "cached_prompts": engine.cached_voice_prompts(voices_root),
     }
 
 
@@ -372,9 +395,10 @@ def register_voice(request: RegisterVoiceRequest):
     if wav.ndim > 1:
         wav = wav.mean(axis=1)
 
-    path = engine.voices.save(request.name, wav, sample_rate, request.reference_text)
+    voices_root = _roots(request.project)[0]
+    path = engine.registry(voices_root).save(request.name, wav, sample_rate, request.reference_text)
     # A re-registered voice must not keep serving the old clip's prompt.
-    engine.drop_cached_prompt(request.name)
+    engine.drop_cached_prompt(request.name, voices_root)
     return {"name": request.name, "path": str(path), "duration": round(len(wav) / sample_rate, 2)}
 
 
@@ -388,6 +412,7 @@ def design_and_register(request: DesignAndRegisterRequest):
     if is_batch and not (len(texts) == len(names) == len(instructs)):
         raise HTTPException(400, f"Batch size mismatch: text={len(texts)}, name={len(names)}, instruct={len(instructs)}")
 
+    voices_root = _roots(request.project)[0]
     _seed(request)
     started = time.monotonic()
     wavs, sample_rate, model_name = _handle(
@@ -401,8 +426,8 @@ def design_and_register(request: DesignAndRegisterRequest):
 
     items = []
     for name, wav, text in zip(names, wavs, texts):
-        path = engine.voices.save(name, wav, sample_rate, text)
-        engine.drop_cached_prompt(name)
+        path = engine.registry(voices_root).save(name, wav, sample_rate, text)
+        engine.drop_cached_prompt(name, voices_root)
         items.append({"name": name, "path": str(path), "duration": round(len(wav) / sample_rate, 2)})
 
     elapsed = round(time.monotonic() - started, 2)
@@ -421,9 +446,10 @@ def design_and_register(request: DesignAndRegisterRequest):
 
 
 @app.delete("/v1/voices/{name:path}")
-def delete_voice(name: str):
-    engine.drop_cached_prompt(name)
-    if not engine.voices.delete(name):
+def delete_voice(name: str, project: Optional[str] = None):
+    voices_root = _roots(project)[0]
+    engine.drop_cached_prompt(name, voices_root)
+    if not engine.registry(voices_root).delete(name):
         raise HTTPException(404, f"No registered voice named {name!r}")
     return {"deleted": name}
 

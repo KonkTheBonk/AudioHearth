@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+import project_roots
 from engine import BATCH_CHARS, ENGINE, MAX_BATCH
 
 VOICES_ROOT = Path(os.environ.get("BREEZE_VOICES_ROOT", "/voices"))
@@ -67,15 +68,24 @@ def _wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
-def _resolve_voice(voice: str) -> tuple:
+def _roots(project: Optional[str]) -> tuple:
+    """(voices root, output root) for a request; 400 for a project this
+    server cannot serve (project_roots.py)."""
+    try:
+        return project_roots.roots(project, "Breeze2", VOICES_ROOT, OUTPUT_ROOT)
+    except project_roots.ProjectError as e:
+        raise HTTPException(400, str(e))
+
+
+def _resolve_voice(voice: str, voices_root: Path = VOICES_ROOT) -> tuple:
     """Registry name -> (wav path, transcript). 400s with a usable message.
 
     Path-traversal guarded: `voice` arrives from a client and is joined onto
     VOICES_ROOT, so the resolved path is checked to still be inside it. Same
     posture as voice_paths.resolve_clip_path on the pipeline side.
     """
-    wav = (VOICES_ROOT / f"{voice}.wav").resolve()
-    if not wav.is_relative_to(VOICES_ROOT.resolve()):
+    wav = (voices_root / f"{voice}.wav").resolve()
+    if not wav.is_relative_to(voices_root.resolve()):
         raise HTTPException(400, f"voice {voice!r} resolves outside the voices root")
     if not wav.is_file():
         raise HTTPException(404, f"no clip for voice {voice!r}")
@@ -89,16 +99,20 @@ def _resolve_voice(voice: str) -> tuple:
     return wav, sidecar.read_text(encoding="utf-8").strip()
 
 
-def _emit(pcm: bytes, output_path: Optional[str], suffix: str = "", info: Optional[dict] = None) -> dict:
+def _emit(pcm: bytes, output_path: Optional[str], suffix: str = "", info: Optional[dict] = None,
+          output_root: Path = OUTPUT_ROOT) -> dict:
     rate = ENGINE.sample_rate()
     entry = {"seconds": round(len(pcm) / 2 / rate, 3), "sample_rate": rate, **(info or {})}
     if output_path:
-        dest = (OUTPUT_ROOT / f"{output_path}{suffix}.wav").resolve()
-        if not dest.is_relative_to(OUTPUT_ROOT.resolve()):
+        dest = (output_root / f"{output_path}{suffix}.wav").resolve()
+        if not dest.is_relative_to(output_root.resolve()):
             raise HTTPException(400, "output_path escapes the output root")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(_wav_bytes(pcm, rate))
         entry["path"] = str(dest)
+        # Relative to the output root: what a client joins onto its own view
+        # of that folder, whichever mount this container used.
+        entry["rel"] = project_roots.relative(dest, output_root)
     return entry
 
 
@@ -153,7 +167,9 @@ def health() -> dict:
     """Answers before the model is loaded, deliberately -- the container spends
     most of its life up and idle, and a health check must not force a load."""
     return {"status": "ok", "loaded": ENGINE.loaded(), "sample_rate": ENGINE.sample_rate(),
-            "started": STARTED}
+            "started": STARTED,
+            # Whether a request may name its project (project_roots.py).
+            "projects": project_roots.PROJECTS_DIR is not None}
 
 
 @app.get("/v1/models")
@@ -173,13 +189,14 @@ def unload() -> dict:
 
 
 @app.get("/v1/voices")
-def list_voices() -> dict:
-    if not VOICES_ROOT.is_dir():
+def list_voices(project: Optional[str] = None) -> dict:
+    voices_root = _roots(project)[0]
+    if not voices_root.is_dir():
         return {"voices": []}
     return {"voices": [
-        {"name": str(p.relative_to(VOICES_ROOT).with_suffix("")),
+        {"name": str(p.relative_to(voices_root).with_suffix("")),
          "has_reference_text": (p.parent / f"{p.stem}.reference.txt").is_file()}
-        for p in sorted(VOICES_ROOT.rglob("*.wav"))
+        for p in sorted(voices_root.rglob("*.wav"))
     ]}
 
 
@@ -236,23 +253,24 @@ class SimilarityRequest(BaseModel):
     # Clips under /voices, with or without ".wav" -- seed-vc's callers pass the
     # filename, the registry name is the same string without it.
     names: list[str]
+    project: Optional[str] = None
 
 
-def _resolve_clip(name: str) -> Path:
+def _resolve_clip(name: str, voices_root: Path = VOICES_ROOT, output_root: Path = OUTPUT_ROOT) -> Path:
     """Same rules as seed-vc's _resolve_input: an absolute path must lie inside
     /voices or /output; a relative one is tried under /voices, then /output --
     the drift check compares a rendered clip (output) with its anchor (voices)."""
     if not name.endswith(".wav"):
         name = f"{name}.wav"
-    roots = [VOICES_ROOT.resolve(), OUTPUT_ROOT.resolve()]
+    roots = [voices_root.resolve(), output_root.resolve()]
     if Path(name).is_absolute():
         path = Path(name).resolve()
     else:
-        path = (VOICES_ROOT / name).resolve()
-        if not path.is_file() and (OUTPUT_ROOT / name).resolve().is_file():
-            path = (OUTPUT_ROOT / name).resolve()
+        path = (voices_root / name).resolve()
+        if not path.is_file() and (output_root / name).resolve().is_file():
+            path = (output_root / name).resolve()
     if not any(path.is_relative_to(r) for r in roots):
-        raise HTTPException(400, f"{name!r} resolves outside {VOICES_ROOT} and {OUTPUT_ROOT}")
+        raise HTTPException(400, f"{name!r} resolves outside {voices_root} and {output_root}")
     if not path.is_file():
         raise HTTPException(404, f"no clip {name!r}")
     return path
@@ -265,7 +283,8 @@ def similarity(req: SimilarityRequest) -> dict:
     without recomputing embeddings)."""
     if len(req.names) < 2:
         raise HTTPException(400, "need at least two names to compare")
-    paths = {name: _resolve_clip(name) for name in req.names}
+    voices_root, output_root = _roots(req.project)
+    paths = {name: _resolve_clip(name, voices_root, output_root) for name in req.names}
     embeddings = {name: SIMILARITY.embed(path) for name, path in paths.items()}
     return {"pairs": [
         {"a": a, "b": b, "score": round(float(embeddings[a] @ embeddings[b]), 4)}
@@ -287,6 +306,7 @@ class CloneRequest(BaseModel):
     cfg_scale: Optional[float] = None
     max_seconds: Optional[float] = None
     language: Optional[str] = None  # accepted and ignored; single bilingual model
+    project: Optional[str] = None   # project_roots.py; None = the fixed /voices and /output
 
 
 @app.post("/v1/voice_clone")
@@ -298,7 +318,8 @@ def voice_clone(req: CloneRequest) -> dict:
     generate. That is the real throughput difference against qwen3-tts and it is
     not hidden here.
     """
-    wav, ref_text = _resolve_voice(req.voice)
+    voices_root, output_root = _roots(req.project)
+    wav, ref_text = _resolve_voice(req.voice, voices_root)
     texts = [req.text] if isinstance(req.text, str) else list(req.text)
     clips = []
     for i, one in enumerate(texts):
@@ -306,7 +327,7 @@ def voice_clone(req: CloneRequest) -> dict:
             one, ref_audio_path=wav, ref_text=ref_text, instruction=req.instruction,
             seed=req.seed, cfg_scale=req.cfg_scale, max_seconds=req.max_seconds,
         )
-        clips.append(_emit(pcm, req.output_path, "" if len(texts) == 1 else f"_{i:03d}", info))
+        clips.append(_emit(pcm, req.output_path, "" if len(texts) == 1 else f"_{i:03d}", info, output_root))
     return {"clips": clips}
 
 
@@ -319,6 +340,7 @@ class DesignRequest(BaseModel):
     # cfg_scale is the dial for exactly that. Upstream's guidance is 4; it trades
     # adherence against naturalness past some point, so sweep it. None = default.
     cfg_scale: Optional[float] = None
+    project: Optional[str] = None
 
 
 @app.post("/v1/voice_design")
@@ -333,10 +355,11 @@ def voice_design(req: DesignRequest) -> dict:
     """
     if not req.description.strip():
         raise HTTPException(400, "description is empty -- design needs one")
+    output_root = _roots(req.project)[1]
     pcm, info = _synthesize(
         req.text, instruction=req.description, seed=req.seed, cfg_scale=req.cfg_scale,
     )
-    return {"clips": [_emit(pcm, req.output_path, info=info)]}
+    return {"clips": [_emit(pcm, req.output_path, info=info, output_root=output_root)]}
 
 
 class Item(BaseModel):
@@ -353,6 +376,7 @@ class Item(BaseModel):
 
 class ItemsRequest(BaseModel):
     items: list[Item]
+    project: Optional[str] = None   # one project per request, for every item
 
 
 @app.post("/v1/synthesize_items")
@@ -372,6 +396,7 @@ def synthesize_items(req: ItemsRequest) -> dict:
     """
     if not req.items:
         raise HTTPException(400, "items is empty -- nothing to synthesize")
+    voices_root, output_root = _roots(req.project)
     refs = {}
     for item in req.items:
         if not item.text.strip():
@@ -380,7 +405,7 @@ def synthesize_items(req: ItemsRequest) -> dict:
             if not (item.instruction and item.instruction.strip()):
                 raise HTTPException(400, "an item has neither a voice nor an instruction")
         elif item.voice not in refs:
-            refs[item.voice] = _resolve_voice(item.voice)
+            refs[item.voice] = _resolve_voice(item.voice, voices_root)
     # Group by what must be shared within one generate(): the template (plain
     # clone, direction, design) and the cfg it runs at. Then length-sort each
     # group so a batch's members finish near together -- a batch runs as long
@@ -412,7 +437,7 @@ def synthesize_items(req: ItemsRequest) -> dict:
                     first.text, ref_audio_path=wav, ref_text=ref_text, instruction=first.instruction,
                     seed=first.seed, cfg_scale=first.cfg_scale, max_seconds=first.max_seconds,
                 )
-                clips[chunk[0]] = _emit(pcm, first.output_path, info=info)
+                clips[chunk[0]] = _emit(pcm, first.output_path, info=info, output_root=output_root)
                 continue
             requests = []
             for i in chunk:
@@ -425,7 +450,7 @@ def synthesize_items(req: ItemsRequest) -> dict:
                 max_seconds=None if None in caps else max(caps),
             )
             for i, (pcm, info) in zip(chunk, results):
-                clips[i] = _emit(pcm, req.items[i].output_path, info=info)
+                clips[i] = _emit(pcm, req.items[i].output_path, info=info, output_root=output_root)
     return {"clips": clips}
 
 

@@ -179,7 +179,10 @@ class TTSEngine:
 
     def __init__(self, config_path: str, voices_dir: str, idle_unload_seconds: int = 600):
         self.presets = load_presets(config_path)
+        # The fixed /voices mount; a request naming a project gets that
+        # project's registry instead (registry(), project_roots.py).
         self.voices = VoiceRegistry(Path(voices_dir))
+        self._registries: Dict[str, VoiceRegistry] = {str(Path(voices_dir)): self.voices}
         self.idle_unload_seconds = idle_unload_seconds
 
         # Guards every model load/unload *and* every generate call. Generation
@@ -188,7 +191,10 @@ class TTSEngine:
         self._lock = threading.RLock()
         self._model: Optional[Qwen3TTSModel] = None
         self._loaded: Optional[Preset] = None
-        self._clone_prompts: Dict[str, Any] = {}
+        # Keyed (voices root, voice name): two projects use the SAME registry
+        # names for different clips, so a name alone would hand one project's
+        # prompt to the other.
+        self._clone_prompts: Dict[tuple, Any] = {}
         self._last_used = time.monotonic()
         self._load_seconds: Optional[float] = None
 
@@ -341,10 +347,20 @@ class TTSEngine:
             self._last_used = time.monotonic()
         return wavs, sr, preset.name
 
+    def registry(self, root: Optional[Path] = None) -> VoiceRegistry:
+        """The registry of one voices root (default: the fixed mount)."""
+        if root is None:
+            return self.voices
+        key = str(root)
+        if key not in self._registries:
+            self._registries[key] = VoiceRegistry(Path(root))
+        return self._registries[key]
+
     def generate_voice_clone(
         self,
         model: Optional[str],
         voice: Optional[str] = None,
+        voices_root: Optional[Path] = None,
         ref_audio: Optional[str] = None,
         ref_text: Optional[str] = None,
         x_vector_only_mode: bool = False,
@@ -369,17 +385,19 @@ class TTSEngine:
         `_generate_voice_clone_instruct`) instead of the wrapper.
         """
         preset = self.resolve(model, "base")
+        registry = self.registry(voices_root)
         with self._lock:
             tts = self.ensure_loaded(preset)
 
             if voice:
-                prompt = self._clone_prompts.get(voice)
+                key = (str(registry.root), voice)
+                prompt = self._clone_prompts.get(key)
                 if prompt is None:
-                    if not self.voices.exists(voice):
+                    if not registry.exists(voice):
                         raise FileNotFoundError(
-                            f"Voice {voice!r} not registered -- expected {self.voices.path_for(voice)}"
+                            f"Voice {voice!r} not registered -- expected {registry.path_for(voice)}"
                         )
-                    registered_text = self.voices.read_ref_text(voice)
+                    registered_text = registry.read_ref_text(voice)
                     if registered_text is None and not x_vector_only_mode:
                         raise ValueError(
                             f"Voice {voice!r} has no {voice}.reference.txt. ICL cloning needs the "
@@ -388,11 +406,11 @@ class TTSEngine:
                         )
                     print(f"[engine] building clone prompt for voice {voice!r}", flush=True)
                     prompt = tts.create_voice_clone_prompt(
-                        ref_audio=str(self.voices.path_for(voice)),
+                        ref_audio=str(registry.path_for(voice)),
                         ref_text=registered_text,
                         x_vector_only_mode=x_vector_only_mode,
                     )
-                    self._clone_prompts[voice] = prompt
+                    self._clone_prompts[key] = prompt
                 prompt_items = prompt
             else:
                 if not ref_audio:
@@ -480,9 +498,10 @@ class TTSEngine:
                 wavs_out.append(wav)
         return wavs_out, fs
 
-    def cached_voice_prompts(self) -> List[str]:
-        return sorted(self._clone_prompts)
+    def cached_voice_prompts(self, voices_root: Optional[Path] = None) -> List[str]:
+        root = str(self.registry(voices_root).root)
+        return sorted(name for r, name in self._clone_prompts if r == root)
 
-    def drop_cached_prompt(self, voice: str) -> None:
+    def drop_cached_prompt(self, voice: str, voices_root: Optional[Path] = None) -> None:
         with self._lock:
-            self._clone_prompts.pop(voice, None)
+            self._clone_prompts.pop((str(self.registry(voices_root).root), voice), None)

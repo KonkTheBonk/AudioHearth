@@ -15,6 +15,19 @@ The live stack on the development machine still runs from `/mnt/SteamSSD/ai-tts`
 `docker-compose.yaml` is the development machine's stack (both GPUs); the setup step will generate a compose file per
 machine instead. `compose.studio.yaml` runs the web app's container (stage A).
 
+## One books folder, every project (2026-10-07)
+
+Started with `PROJECTS_DIR` (the books folder, mounted once -- e.g. `-v <books>:/projects -e PROJECTS_DIR=/projects`),
+each server serves every project in it: a request carries `project` (the project folder's path under the books
+folder) and reads and writes `<project>/Data/TTS_Data/<Qwen|Breeze2>/{Voices,Clips}`. Switching projects needs no
+restart. Without `project` a request uses the fixed `/voices` and `/output` mounts, as before. `server/project_roots.py`
+is the same file in all three servers (each is its own build context; tests/test_server_projects.py checks they match).
+Written files come back with `rel`, their path under the output folder. Qwen's clone-prompt cache is keyed by voices
+folder AND name -- two projects use the same registry names for different voices. Checked on the R9700 against a copy
+of Zenith and a second project: lists, design, clone, batch, conversion and similarity stay inside the named
+project; a project outside the books folder, or another project's voice, is refused. The app sends `project`
+automatically (projects.server_project, tts.with_project).
+
 ## Build inputs are pinned
 
 - **Base images by digest** -- the exact bases the working images of 2026-10-01/02 were built on.
