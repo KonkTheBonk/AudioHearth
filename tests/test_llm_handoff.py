@@ -251,9 +251,16 @@ LAPTOP, FAST = "http://laptop/v1", "http://worker/s/llm-amd0/v1"
 TWO = [{"url": LAPTOP, "parallel": 5}, {"url": FAST, "parallel": 5}]
 
 
+import tempfile as _tempfile
+_LEARNED = Path(_tempfile.mkdtemp()) / "llm_speeds.json"
+llm._learned_path = lambda: _LEARNED        # never the real state folder
+
+
 def _pool_state(speed=None, running=None, waiting=None, length=None):
     """Set the balancer's learned state: running = {url: [(seconds ago, tokens), ...]}."""
     now = llm.time.monotonic()
+    llm._learned["loaded"] = True              # nothing read back from disk unless a test asks
+    _LEARNED.unlink(missing_ok=True)
     llm._speed.clear(); llm._speed.update(speed or {})
     llm._length.clear(); llm._length.update(length or {})
     llm._waiting.clear(); llm._waiting.update(waiting or {})
@@ -342,6 +349,25 @@ def test_a_waiting_call_starts_as_soon_as_the_fast_card_frees_up():
         assert got == [AMD], got
         _pool_state()
     _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 300000, 5)]}, check)
+
+
+@_clean
+def test_what_was_learned_survives_a_restart():
+    """A stage that sends every call at once places them before any answer: a
+    restarted app must start from what earlier runs measured."""
+    _pool_state(running={FAST: [(1.0, 4000)]})
+    llm._note_speed(FAST, 120.0, 7000, "extract")
+    assert _LEARNED.is_file()
+    llm._speed.clear(); llm._length.clear()           # the restart
+    llm._learned["loaded"] = False
+    now = llm.time.monotonic()
+    llm._running.clear(); llm._inflight.clear()
+    llm._running[LAPTOP] = {object(): (now, 7000)}; llm._inflight[LAPTOP] = 1    # laptop busy, not measured
+    assert llm._plan(TWO, "extract", now) == ("start", FAST)
+    assert llm._speed[FAST] == {1: 120.0} and llm._length["extract"] == 7000
+    _LEARNED.write_text("not json")
+    llm._speed.clear(); llm._learned["loaded"] = False
+    llm._plan(TWO, "extract", now)                      # unreadable: ignored, no error
 
 
 @_clean
