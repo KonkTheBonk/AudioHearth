@@ -7,9 +7,9 @@
    "kind": "studio",
    "vendor": null,
    "port": 8000,
-   "tag": "studio-79ddb20",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:89f083c8228fe5c72683d4719e272a0476a2b61bd8ca3fb543750fe155684015",
-   "size": 2556625490,
+   "tag": "studio-560d234",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:7c9669d8e7846a6844e0edf509a7f0956d852a7bc7ffa6e76df6103dbc974226",
+   "size": 2553755732,
    "models": []
   },
   {
