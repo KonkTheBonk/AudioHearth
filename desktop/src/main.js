@@ -17,10 +17,13 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const backend = require("./backend");
 const { Controller, defaultSocketPath } = require("./controller");
+const { Wizard } = require("./install/wizard");
 
 const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
 const SHELL_URL = pathToFileURL(SHELL_PAGE).href;
+const SETUP_PAGE = path.join(__dirname, "pages", "setup.html");
+const SETUP_URL = pathToFileURL(SETUP_PAGE).href;
 // Test hooks, never honoured by a packaged build.
 // hidden: no window on screen; pick: the folder dialog's answer; external:
 // log links instead of opening the user's browser; userData: a scratch
@@ -35,6 +38,10 @@ const TEST = !app.isPackaged ? {
   // answers: button indexes for the next message boxes, in order; "2@4000"
   // answers 2 after four seconds, as a user would while things change.
   answers: (process.env.AUDIOBOOK_DESKTOP_TEST_ANSWERS || "").split(",").filter(Boolean),
+  // setup: open the setup wizard at start, whatever else is found.
+  setup: process.env.AUDIOBOOK_DESKTOP_SETUP === "1",
+  // images: another images.json than the checkout's (a test image list).
+  images: process.env.AUDIOBOOK_DESKTOP_TEST_IMAGES || null,
 } : {};
 if (TEST.userData) app.setPath("userData", TEST.userData);
 
@@ -102,15 +109,39 @@ async function pickServerFolder() {
   return chooseServerFolder(filePaths[0]) ? filePaths[0] : false;
 }
 
+// The install the setup wizard made (src/install/wizard.js): written only when
+// setup finished, every check passed included -- never just because a folder exists.
+const INSTALL_FILE = () => userPath("install.json");
+function readInstall() {
+  try {
+    const install = JSON.parse(fs.readFileSync(INSTALL_FILE(), "utf8"));
+    return install && install.version === 1 && backend.findStack([install.studioCompose]) ? install : null;
+  } catch { return null; }
+}
+
+// The release's image list: packed beside the app in an AppImage
+// (build.extraResources), the checkout's own in development.
+function imagesFile() {
+  if (TEST.images) return TEST.images;
+  return app.isPackaged ? path.join(process.resourcesPath, "images.json")
+    : path.resolve(__dirname, "..", "..", "servers", "images.json");
+}
+
 // What the app starts when nothing answers, in this order:
 //   $AUDIOBOOK_STUDIO_STACK  a folder with compose.studio.yaml -> the container stack
 //   $AUDIOBOOK_STUDIO_REPO   a checkout                       -> its ./run.sh
+//   the install the setup wizard made (install.json)
 //   the stack the user pointed the app at once
 //   the checkout this app sits in (development only)
 //   the checkout the user pointed the app at once
-// The installer will write the stack location; until then the app asks.
+// With none of these, the setup wizard.
 function serverSpec() {
   const settings = readSettings();
+  const install = readInstall();
+  if (install && !process.env.AUDIOBOOK_STUDIO_STACK && !process.env.AUDIOBOOK_STUDIO_REPO) {
+    return { kind: "stack", file: path.resolve(install.studioCompose), models: install.compose, project: install.project,
+      studioProject: install.studioProject, engine: install.engine };
+  }
   const options = [
     ["stack", process.env.AUDIOBOOK_STUDIO_STACK], ["repo", process.env.AUDIOBOOK_STUDIO_REPO],
     ["stack", settings.stack], ["repo", app.isPackaged ? null : path.resolve(__dirname, "..", "..")], ["repo", settings.repo],
@@ -128,6 +159,8 @@ function serverSpec() {
 function serverFromRecord() {
   let saved = null;
   try { saved = JSON.parse(fs.readFileSync(userPath("server.json"), "utf8")); } catch { return null; }
+  const spec = serverSpec();
+  if (saved.mode === "compose" && spec && spec.kind === "stack" && spec.file === saved.compose) return newServer(spec);
   if (saved.mode === "compose" && saved.compose && backend.findStack([saved.compose])) return newServer({ kind: "stack", file: saved.compose });
   if (saved.mode !== "compose" && saved.repo && backend.isRepo(saved.repo)) return newServer({ kind: "repo", repo: saved.repo });
   if (saved.mode !== "compose") return newServer({ kind: "repo", repo: null });   // a run.sh server, adopted by pid
@@ -147,18 +180,38 @@ function modelsCompose(studioFile) {
 // servers, which it does through this.
 async function ensureController(spec) {
   if (!spec || spec.kind !== "stack") return;
-  const composeFile = modelsCompose(spec.file);
+  const composeFile = spec.models || modelsCompose(spec.file);
   if (controller && controller.composeFile === composeFile) return;
   if (controller) await controller.stop();
   controller = new Controller({ socketPath: defaultSocketPath(), composeFile,
-    project: path.basename(path.dirname(composeFile)), engine: readSettings().engine || "podman" });
+    project: spec.project || path.basename(path.dirname(composeFile)), engine: spec.engine || readSettings().engine || "podman" });
   await controller.start();
 }
 
 function newServer(spec) {
   const common = { logFile: LOG_FILE(), stateFile: userPath("server.json") };
-  return spec.kind === "stack" ? new backend.ComposeServer({ composeFile: spec.file, ...common })
+  return spec.kind === "stack" ? new backend.ComposeServer({ composeFile: spec.file, engine: spec.engine, project: spec.studioProject, ...common })
     : new backend.OwnedServer({ repo: spec.repo, ...common });
+}
+
+// -- setup wizard ----------------------------------------------------------
+
+let wizard = null;
+function getWizard() {
+  if (!wizard) {
+    wizard = new Wizard({ images: JSON.parse(fs.readFileSync(imagesFile(), "utf8")), progressFile: userPath("setup.json"),
+      installFile: INSTALL_FILE(), appVersion: app.getVersion(),
+      emit: (channel, payload) => { if (win && win.webContents.getURL() === SETUP_URL) win.webContents.send(channel, payload); } });
+  }
+  return wizard;
+}
+
+function showSetup() {
+  attached = false;
+  stopMonitor();
+  status = { state: "setup" };
+  buildMenu();
+  if (win) win.loadFile(SETUP_PAGE);
 }
 
 // -- shell page status -----------------------------------------------------
@@ -210,10 +263,7 @@ async function doConnect() {
       + "The app needs that port: close the other program, then retry.");
   }
   const spec = serverSpec();
-  if (!spec) {
-    return showShell({ state: "locate", title: "Where is Audiobook Studio?", canLocate: true, canQuit: true,
-      detail: "Pick the folder with compose.studio.yaml (the model servers' folder), or an Audiobook Studio checkout (with run.sh)." });
-  }
+  if (!spec) return showSetup();
   return startServer(spec);
 }
 
@@ -499,7 +549,8 @@ async function stopModelServers(s) {
     code = await post("/api/model-servers/stop", 150000);
   }
   if (code === 200) return;
-  const project = path.basename(path.dirname(s.composeFile));
+  // The controller's project: an install names it (audiobook-models); a stack folder is its own name.
+  const project = controller ? controller.project : path.basename(path.dirname(s.composeFile));
   const r = await s.stopModelServersFromHost(project);
   if (!r.ok) {
     await ask({ type: "warning", title: "The model servers are still running", message: "The model servers could not be stopped.",
@@ -542,12 +593,12 @@ function isExternal(url) {
 
 function secure(contents) {
   contents.on("will-navigate", (event, url) => {
-    if (isStudioUrl(url) || url === SHELL_URL) return;
+    if (isStudioUrl(url) || url === SHELL_URL || url === SETUP_URL) return;
     event.preventDefault();
     if (isExternal(url)) openExternal(url);
   });
   contents.on("will-redirect", (event, url) => {
-    if (!isStudioUrl(url) && url !== SHELL_URL) event.preventDefault();
+    if (!isStudioUrl(url) && url !== SHELL_URL && url !== SETUP_URL) event.preventDefault();
   });
   contents.on("will-attach-webview", event => event.preventDefault());
   // target=_blank: Studio pages open in a second app window with the same
@@ -629,6 +680,8 @@ function buildMenu() {
       { label: "Restart the server", enabled: !!server, click: () => restartServer().catch(report) },
       { label: "Open the server log", enabled: !!server || fs.existsSync(LOG_FILE()), click: () => openLog() },
       { label: "Choose the server folder…", click: () => chooseFolderFromMenu().catch(report) },
+      // Setup changes the containers: not while this window shows a server.
+      { label: "Set up this machine…", enabled: !attached && !server, click: () => showSetup() },
       { type: "separator" },
       { role: "quit" },
     ] },
@@ -694,8 +747,38 @@ function createWindow() {
 
 function fromShell(event) { return event.senderFrame && event.senderFrame.url === SHELL_URL; }
 function fromStudio(event) { return event.senderFrame && isStudioUrl(event.senderFrame.url); }
+function fromSetup(event) { return event.senderFrame && event.senderFrame.url === SETUP_URL; }
+
+// Each wizard step, for the setup page only; every one returns the new state.
+function registerSetupIpc() {
+  const step = (name, fn) => ipcMain.handle(`setup:${name}`, (event, ...args) => (fromSetup(event) ? fn(getWizard(), ...args) : null));
+  step("state", w => w.view());
+  step("scan", w => w.scan());
+  step("preview", (w, selection) => w.preview(selection));
+  step("choose", (w, selection) => w.choose(selection));
+  step("engine", (w, name) => w.checkEngine(name));
+  step("folders", (w, dirs) => w.folders(dirs || {}));
+  step("install", w => w.install());
+  step("models", w => w.downloadModels());
+  step("cancel", w => { w.cancel(); return w.view(); });
+  step("check", w => w.check());
+  step("back", (w, to) => w.back(to));
+  step("finish", w => {
+    w.finish();
+    setImmediate(() => connect().catch(report));        // the install is now the server spec
+    return w.view();
+  });
+  step("pickFolder", async (_w, which, start) => {
+    if (TEST.pick) return TEST.pick;
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: which === "install" ? "Install folder" : "Books folder",
+      defaultPath: path.isAbsolute(start) ? start : undefined, properties: ["openDirectory", "createDirectory"] });
+    return canceled || !filePaths.length ? null : filePaths[0];
+  });
+}
 
 function registerIpc() {
+  registerSetupIpc();
   ipcMain.handle("shell:hello", event => (fromShell(event) ? status : null));
   ipcMain.handle("shell:action", async (event, action) => {
     if (!fromShell(event)) return;
@@ -835,6 +918,7 @@ if (!electronLock || !claimInstance()) {
     createWindow();
     // Before anything is found or started: a server left running as a
     // container is adopted below, and needs the controller from its first call.
+    if (TEST.setup) { showSetup(); return; }
     ensureController(serverSpec()).catch(report).finally(() => connect().catch(report));
   });
 

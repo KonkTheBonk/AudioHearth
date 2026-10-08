@@ -108,13 +108,13 @@ class _stubbed_switch:
     def __enter__(self):
         self.saved = (server.tts_mounts.switch_to, server._apply_project_files, server.projects.active_project,
                       server.config.set_project, server.narration.reset_voice_fingerprints, server.projects.book_of)
-        def switch_to(path, extra=None, stop=()):
+        def switch_to(path, extra=None, stop=(), recreate=()):
             self.calls += 1
             if self.calls <= self.fails:
                 raise self.exc
             return {"voices": str(path)}
         server.tts_mounts.switch_to = switch_to
-        server._apply_project_files = lambda path: ([], [], None)
+        server._apply_project_files = lambda path: ([], [], None, [])
         server.projects.active_project = lambda: Path("/somewhere/Same Book")
         server.config.set_project = lambda *a, **k: None
         server.narration.reset_voice_fingerprints = lambda: None

@@ -99,7 +99,7 @@ def _with_server(check):
     calls = {"switch": [], "set_project": [], "files": []}
     saved = (server.tts_mounts.switch_to, server._apply_project_files, server.config.set_project,
              server.projects.active_project, server.narration.reset_voice_fingerprints)
-    server._apply_project_files = lambda path: calls["files"].append(Path(path).name) or ([], [], None)
+    server._apply_project_files = lambda path: calls["files"].append(Path(path).name) or ([], [], None, [])
     server.config.set_project = lambda path, book_name=None: calls["set_project"].append((Path(path).name, book_name))
     server.narration.reset_voice_fingerprints = lambda: None
     try:
@@ -114,7 +114,7 @@ def test_a_switch_selects_the_new_projects_book():
 
     def check(server, calls):
         server.projects.active_project = lambda: Path("/old/Previous")
-        server.tts_mounts.switch_to = lambda path, extra=None, stop=(): calls["switch"].append(Path(path).name) or {}
+        server.tts_mounts.switch_to = lambda path, extra=None, stop=(), recreate=(): calls["switch"].append(Path(path).name) or {}
         server._switch_project(project)
         assert calls["set_project"] == [("Proj", "Book B")], calls["set_project"]
     try:
@@ -129,7 +129,7 @@ def test_a_failed_switch_goes_back_to_the_previous_project():
     def check(server, calls):
         server.projects.active_project = lambda: Path("/old/Previous")
 
-        def switch(path, extra=None, stop=()):
+        def switch(path, extra=None, stop=(), recreate=()):
             calls["switch"].append(Path(path).name)
             if Path(path).name == "Proj":
                 raise RuntimeError("podman-compose up failed")

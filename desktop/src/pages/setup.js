@@ -1,0 +1,169 @@
+"use strict";
+// The setup wizard page. Draws the state the main process keeps
+// (src/install/wizard.js) and sends it the user's choices; it runs nothing
+// itself.
+const $ = id => document.getElementById(id);
+const api = window.studioSetup;
+const KIND_LABELS = { llm: "LLM (text)", breeze: "Breeze TTS 2", tts: "Qwen3-TTS", seed_vc: "seed-vc (Qwen's emotions)" };
+const STEP_LABELS = { hardware: "Cards", engine: "Engine", folders: "Folders", install: "Install", models: "Models", check: "Check", done: "Done" };
+let view = null;
+let busy = false;
+
+const gb = bytes => (bytes < 1e9 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(1)} GB`);
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  for (const c of children) e.append(c);
+  return e;
+}
+function showError(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
+
+function render(v) {
+  view = v;
+  $("version").textContent = `Version ${v.appVersion}`;
+  const at = v.steps.indexOf(v.step);
+  $("steps").replaceChildren(...v.steps.map((s, i) => el("li", { class: i < at ? "done" : i === at ? "current" : "" }, STEP_LABELS[s])));
+  for (const section of document.querySelectorAll("section")) section.classList.toggle("current", section.dataset.step === v.step);
+  renderCards(v);
+  renderProblems(v);
+  $("install-dir").value ||= v.installDir || v.defaults.installDir;
+  $("books-dir").value ||= v.booksDir || v.defaults.booksDir;
+  $("space").textContent = `Needs about ${gb(v.sizes.images + v.sizes.models)}: ${gb(v.sizes.images)} of server images, ${gb(v.sizes.models)} of models.`;
+  $("login").hidden = !v.needsLogin;
+  $("login-cmd").textContent = v.needsLogin || "";
+  $("install-go").textContent = v.needsLogin ? "I have logged in -- try again" : v.installError ? "Try again" : "Install";
+  showError("install-error", v.installError);
+  $("licences").replaceChildren(el("tr", {}, el("th", {}, "Model"), el("th", {}, "Licence"), el("th", { class: "size" }, "Size")),
+    ...v.licences.map(l => el("tr", {}, el("td", {}, l.repos.join(", ")), el("td", {}, [l.license || "see each repository", l.note].filter(Boolean).join(" -- ")), el("td", { class: "size" }, gb(l.size)))));
+  showError("models-error", v.modelsError);
+  $("results").replaceChildren(...(v.checkResults || []).map(r =>
+    el("tr", {}, el("td", {}, r.service), el("td", { class: r.ok ? "ok" : "failed" }, r.ok ? "ok" : "failed"), el("td", {}, `${r.detail} (${r.seconds.toFixed(0)} s)`))));
+  $("done-books").textContent = v.booksDir || "";
+  if (v.engine) for (const r of document.querySelectorAll('input[name="engine"]')) r.checked = r.value === v.engine;
+}
+
+function renderCards(v) {
+  const cards = v.cards || [];
+  if (!cards.length) {
+    $("cards").replaceChildren(el("p", { class: "error" }, "No NVIDIA or AMD graphics card was found. The model servers need one."));
+    return;
+  }
+  $("cards").replaceChildren(...cards.map(card => el("div", { class: "gpu" },
+    el("div", { class: "name" }, `${card.label}`),
+    el("div", { class: "muted" }, `${card.vendor === "nvidia" ? "NVIDIA" : "AMD"} · ${(card.vram_mib / 1024).toFixed(0)} GB${card.gfx ? ` · ${card.gfx}` : ""}${card.compute_cap ? ` · compute ${card.compute_cap}` : ""}`),
+    el("div", { class: "kinds" }, ...Object.entries(card.capabilities).map(([kind, cap]) => {
+      const box = el("input", { type: "checkbox", disabled: !cap.ok, checked: cap.ok && (v.selection[card.id] || []).includes(kind) });
+      box.dataset.card = card.id;
+      box.dataset.kind = kind;
+      return el("label", { class: cap.ok ? "" : "off", title: cap.reason || "" }, box,
+        el("span", {}, KIND_LABELS[kind], ...(cap.ok ? [] : [el("br"), el("span", { class: "why" }, cap.reason)])));
+    })))));
+  $("hw-size").textContent = `With these choices: ${gb(v.sizes.images)} of server images and ${gb(v.sizes.models)} of models to download.`;
+}
+
+function renderProblems(v) {
+  const c = v.engineCheck;
+  if (!c) { $("problems").replaceChildren(); return; }
+  if (c.ok) { $("problems").replaceChildren(el("p", {}, `✓ ${c.version} is ready.`)); return; }
+  $("problems").replaceChildren(...c.problems.map(p => {
+    const box = el("div", { class: "problem" }, el("b", {}, p.title), el("p", {}, p.detail || ""));
+    if (p.commands.length) {
+      const pre = el("pre", {}, p.commands.join("\n"));
+      const copy = el("button", {}, "Copy");
+      copy.addEventListener("click", () => navigator.clipboard.writeText(pre.textContent));
+      box.append(el("p", { class: "muted" }, "Run in a terminal (it asks for your password), then check again:"), el("div", { class: "cmd" }, pre, copy));
+    } else if (p.help) box.append(el("p", { class: "muted" }, p.help));
+    return box;
+  }));
+  $("engine-check").textContent = "Check again";
+}
+
+function selection() {
+  const out = {};
+  for (const box of document.querySelectorAll("#cards input[type=checkbox]")) {
+    out[box.dataset.card] ||= [];
+    if (box.checked) out[box.dataset.card].push(box.dataset.kind);
+  }
+  return out;
+}
+
+// Runs one wizard action with the buttons locked; its error goes to `errorId`.
+async function act(fn, errorId) {
+  if (busy) return;
+  busy = true;
+  for (const b of document.querySelectorAll("button")) b.disabled = true;
+  if (errorId) showError(errorId, null);
+  try { render(await fn()); }
+  catch (e) { if (errorId) showError(errorId, String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "")); }
+  finally {
+    busy = false;
+    for (const b of document.querySelectorAll("button")) b.disabled = false;
+    $("models-cancel").hidden = true;
+  }
+}
+
+$("hw-rescan").addEventListener("click", () => act(api.scan, "hw-error"));
+$("hw-next").addEventListener("click", () => act(() => api.choose(selection()), "hw-error"));
+document.addEventListener("change", e => { if (e.target.closest && e.target.closest("#cards")) act(() => api.preview(selection())); });
+$("engine-check").addEventListener("click", () => act(() => api.engine(document.querySelector('input[name="engine"]:checked').value)));
+for (const b of document.querySelectorAll("[data-pick]")) {
+  b.addEventListener("click", async () => {
+    const input = $(b.dataset.pick === "install" ? "install-dir" : "books-dir");
+    const chosen = await api.pickFolder(b.dataset.pick, input.value);
+    if (chosen) input.value = chosen;
+  });
+}
+$("folders-next").addEventListener("click", () => act(() => api.folders({ installDir: $("install-dir").value.trim(), booksDir: $("books-dir").value.trim() }), "folders-error"));
+$("install-go").addEventListener("click", () => {
+  $("install-log").textContent = "";
+  $("install-log").hidden = false;
+  act(api.install, "install-error");
+});
+$("models-go").addEventListener("click", () => {
+  if (!$("accept").checked) { showError("models-error", "Tick the box to accept the licences first."); return; }
+  $("models-progress").hidden = false;
+  act(api.models, "models-error");
+  $("models-cancel").hidden = false;
+  $("models-cancel").disabled = false;
+});
+$("models-cancel").addEventListener("click", () => api.cancel());
+$("check-go").addEventListener("click", () => { $("results").replaceChildren(); act(api.check); });
+$("finish").addEventListener("click", () => act(api.finish));
+for (const b of document.querySelectorAll("[data-back]")) b.addEventListener("click", () => act(() => api.back(b.dataset.back)));
+for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", () => navigator.clipboard.writeText($(b.dataset.copy).textContent));
+
+// Progress from the long steps.
+const lastLine = {};
+api.onProgress(p => {
+  if (p.phase === "models") {
+    const pct = p.total ? (100 * p.done / p.total) : 0;
+    $("models-bar").style.width = `${pct.toFixed(1)}%`;
+    $("models-text").textContent = `${gb(p.done)} of ${gb(p.total)} -- ${p.file.split("/").pop()}`;
+    return;
+  }
+  if (p.phase === "check") {
+    if (p.state === "running") $("results").append(el("tr", { id: `r-${p.service}` }, el("td", {}, p.service), el("td", {}, "running…"), el("td")));
+    else {
+      const row = $(`r-${p.service}`);
+      if (row) row.replaceChildren(el("td", {}, p.service), el("td", { class: p.state === "ok" ? "ok" : "failed" }, p.state), el("td", {}, `${p.detail} (${p.seconds.toFixed(0)} s)`));
+    }
+    return;
+  }
+  const log = $("install-log");
+  let line = p.message || "";
+  if (p.phase === "pull" && p.line) {
+    const key = `${p.index}:${p.line}`;               // the same line under another image is news
+    if (lastLine.pull === key) return;
+    lastLine.pull = key;
+    line = `  ${p.line}`;
+  }
+  if (p.phase === "health") line = `  ${p.service} answers`;
+  if (p.phase === "gpu") line = `  ${p.service}: ${p.ok ? "sees" : "does NOT see"} ${p.detail}`;
+  if (!line) return;
+  log.textContent += `${line}\n`;
+  log.scrollTop = log.scrollHeight;
+});
+
+api.state().then(v => (v.cards ? render(v) : act(api.scan, "hw-error")));

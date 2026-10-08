@@ -37,6 +37,7 @@ import archive
 import audio_backend
 import breeze_extend
 import audio_setup
+import cards
 import audio_qc
 import chapters
 import character_modeling
@@ -648,14 +649,18 @@ def _exclusive(what: str):
 def _apply_project_files(path) -> tuple:
     """Write `path`'s LLM and TTS/seed-vc setups -- presets, links,
     endpoints.json -- without touching a container. Returns (extra services
-    to bring up, services to leave stopped, note for the user or None)."""
+    to bring up, services to leave stopped, note for the user or None, LLM
+    services whose preset changed)."""
     note = None
+    changed = []
     try:
-        llm_setup.write(llm_setup.stored(path))
+        # The project's own setup on this install's cards (carried over by
+        # vendor when it was made under other service names), or the starting files.
+        changed = llm_setup.write(llm_setup.current(path) if llm_setup.stored(path) else None)
     except (llm_setup.SetupError, OSError) as e:
         note = f"This project's LLM setup could not be applied ({e}); using the starting presets."
         try:
-            llm_setup.write(None)
+            changed = llm_setup.write(None)
         except (llm_setup.SetupError, OSError) as e2:
             note += f" Those failed too: {e2}"
     try:
@@ -664,7 +669,7 @@ def _apply_project_files(path) -> tuple:
     except (audio_setup.SetupError, OSError) as e:
         extra, stop = None, []
         note = ((note + " ") if note else "") + f"Its TTS/seed-vc setup could not be applied ({e})."
-    return extra, stop, note
+    return extra, stop, note, changed
 
 
 def _switch_project(path: Path) -> dict:
@@ -679,9 +684,9 @@ def _switch_project(path: Path) -> dict:
     cannot be left disagreeing about which project is loaded.
     """
     previous = projects.active_project()
-    extra, stop, note = _apply_project_files(path)
+    extra, stop, note, changed = _apply_project_files(path)
     try:
-        targets = tts_mounts.switch_to(path, extra=extra, stop=stop)
+        targets = tts_mounts.switch_to(path, extra=extra, stop=stop, recreate=changed)
     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
         why = ("podman did not respond while recreating the containers"
                if isinstance(e, subprocess.TimeoutExpired) else str(e))
@@ -693,7 +698,7 @@ def _switch_project(path: Path) -> dict:
             if isinstance(e, subprocess.TimeoutExpired):
                 raise HTTPException(504, f"Could not start the model servers for {path.name}: {why}.")
             try:
-                targets = tts_mounts.switch_to(path, extra=extra, stop=stop)
+                targets = tts_mounts.switch_to(path, extra=extra, stop=stop, recreate=changed)
             except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e2:
                 raise HTTPException(500, f"Could not start the model servers for {path.name}: {why}; "
                                          f"a second attempt failed too ({e2}). Check `podman ps`.")
@@ -703,8 +708,8 @@ def _switch_project(path: Path) -> dict:
                 back = "There was no previous project to go back to -- check `podman ps`."
             else:
                 try:
-                    p_extra, p_stop, _ = _apply_project_files(previous)
-                    tts_mounts.switch_to(previous, extra=p_extra, stop=p_stop)
+                    p_extra, p_stop, _, p_changed = _apply_project_files(previous)
+                    tts_mounts.switch_to(previous, extra=p_extra, stop=p_stop, recreate=p_changed)
                     back = f"Switched back to {previous.name}; nothing changed."
                 except Exception as e2:
                     back = (f"Switching back to {previous.name} failed too ({e2}) -- check `podman ps`, "
@@ -1965,6 +1970,8 @@ def get_status():
     unreachable service degrades that one field, not the whole response.
     """
     result = {"vram": None, "llm_model": None, "tts_model": None, "seed_vc_available": None, "active_jobs": len(jobs.list_active())}
+    # Which model servers this install has, by kind (lib/cards.py) -- the UI names them.
+    result["services"] = cards.summary()
     # Whether this process is still running the code that is on disk. Polled
     # here rather than given its own endpoint so the UI cannot forget to ask:
     # the failure it catches is silent by nature, and a warning nobody fetches

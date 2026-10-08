@@ -57,12 +57,14 @@ IMAGES = [
     {"id": "seed-vc-rocm", "kind": "seed-vc", "vendor": "amd", "port": 8091, "vram_gib": 5,
      "context": "servers/seed-vc", "file": "servers/seed-vc/Containerfile.rocm"},
 ]
-# Upstream, never pushed: the digests servers/docker-compose.yaml pins.
+# Upstream, never pushed: the digests servers/docker-compose.yaml pins. size =
+# unpacked bytes, read from the pulled images (podman image inspect), for the
+# wizard's disk-space check -- the ROCm one alone is 23 GB.
 UPSTREAM = [
-    {"id": "llm-cuda", "kind": "llm", "vendor": "nvidia", "port": 8080, "vram_gib": 7, "min_driver": 580,
+    {"id": "llm-cuda", "kind": "llm", "vendor": "nvidia", "port": 8080, "vram_gib": 7, "min_driver": 580, "size": 3324066264,
      "ref": "ghcr.io/ggml-org/llama.cpp:server-cuda13-b11028"
             "@sha256:4dd12366f8219cc77e608fce27b8efcaa44c581692ecacfb957c4429741b7306"},
-    {"id": "llm-rocm", "kind": "llm", "vendor": "amd", "port": 8080, "vram_gib": 7,
+    {"id": "llm-rocm", "kind": "llm", "vendor": "amd", "port": 8080, "vram_gib": 7, "size": 22871184445,
      "ref": "ghcr.io/ggml-org/llama.cpp:server-rocm-b11028"
             "@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a"},
 ]

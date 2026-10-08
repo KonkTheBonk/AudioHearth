@@ -99,7 +99,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Run a command to completion: {code, out, stdout} -- `out` is stdout and
 // stderr together, for logs; `stdout` alone is the answer to parse (podman
 // prints warnings such as "Error descending into path /dev/vboxusb" on stderr).
-function run(command, args, { cwd, env, timeoutMs = 120000 } = {}) {
+// onLine (optional): called with each line of output, stdout and stderr, as
+// it arrives -- for progress on long commands (an image pull).
+function run(command, args, { cwd, env, timeoutMs = 120000, onLine = null } = {}) {
   return new Promise(resolve => {
     let out = "";
     let stdout = "";
@@ -107,8 +109,15 @@ function run(command, args, { cwd, env, timeoutMs = 120000 } = {}) {
     try { child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); }
     catch (e) { resolve({ code: null, out: e.message, stdout: "" }); return; }
     const timer = setTimeout(() => { out += `\n(timed out after ${Math.round(timeoutMs / 1000)} s)`; child.kill("SIGKILL"); }, timeoutMs);
-    child.stdout.on("data", d => { out += d; stdout += d; });
-    child.stderr.on("data", d => { out += d; });
+    const partial = { stdout: "", stderr: "" };
+    const lines = (stream, d) => {
+      if (!onLine) return;
+      const parts = (partial[stream] + d).split(/\r?\n|\r/);
+      partial[stream] = parts.pop();
+      for (const line of parts) if (line.trim()) onLine(line);
+    };
+    child.stdout.on("data", d => { out += d; stdout += d; lines("stdout", d); });
+    child.stderr.on("data", d => { out += d; lines("stderr", d); });
     child.on("error", e => { out += e.message; });
     child.on("close", code => { clearTimeout(timer); resolve({ code, out, stdout }); });
   });
@@ -256,8 +265,10 @@ class OwnedServer {
 // brings up the loaded project's model servers itself, reporting it as
 // `busy` = "start the model servers" until done. Same surface as OwnedServer.
 class ComposeServer {
-  constructor({ composeFile, logFile, stateFile, port = PORT, container = "audiobook-studio" }) {
-    Object.assign(this, { composeFile, logFile, stateFile, port, container });
+  // engine: "podman" | "docker"; project: the compose project name (an
+  // install's "audiobook-studio"), else the file's own `name:`.
+  constructor({ composeFile, logFile, stateFile, port = PORT, container = "audiobook-studio", engine = "podman", project = null }) {
+    Object.assign(this, { composeFile, logFile, stateFile, port, container, engine: engine || "podman", project });
     this.pid = null;                // the container is "alive" while running; no host pid to watch
     this.instance = null;
     this.onExit = null;
@@ -272,7 +283,10 @@ class ComposeServer {
   compose(args, timeoutMs) {
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
-    return run("podman-compose", ["-f", this.composeFile, ...args], { cwd: this.dir, env, timeoutMs });
+    const p = this.project ? ["-p", this.project] : [];
+    return this.engine === "docker"
+      ? run("docker", ["compose", ...p, "-f", this.composeFile, ...args], { cwd: this.dir, env, timeoutMs })
+      : run("podman-compose", [...p, "-f", this.composeFile, ...args], { cwd: this.dir, env, timeoutMs });
   }
 
   start() {
@@ -284,7 +298,7 @@ class ComposeServer {
     fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
     // The previous run's log lives in its container, which `up` replaces:
     // keep it as server.log.1, as the run.sh mode keeps its last log.
-    const previous = await run("podman", ["logs", "--tail", "2000", this.container], { timeoutMs: 15000 });
+    const previous = await run(this.engine, ["logs", "--tail", "2000", this.container], { timeoutMs: 15000 });
     if (previous.code === 0 && previous.out.trim()) { try { fs.writeFileSync(`${this.logFile}.1`, previous.out); } catch { /* */ } }
     // Recorded before `up`: a quit during the start still knows the stack is ours.
     this.pid = this.container;
@@ -301,7 +315,7 @@ class ComposeServer {
   // (timeout, a podman that is busy recreating six model containers) -- one
   // slow answer must not read as "the server died".
   async inspect() {
-    const r = await run("podman", ["inspect", "-f", "{{.State.Running}}", this.container], { timeoutMs: 10000 });
+    const r = await run(this.engine, ["inspect", "-f", "{{.State.Running}}", this.container], { timeoutMs: 10000 });
     const answer = r.stdout.trim();
     if (r.code === 0 && (answer === "true" || answer === "false")) return answer === "true";
     if (/no such (object|container)/i.test(r.out)) return false;
@@ -331,7 +345,7 @@ class ComposeServer {
   isAlive() { return !!this.pid && this._alive; }
 
   async refreshLog() {
-    const r = await run("podman", ["logs", "--tail", "2000", this.container], { timeoutMs: 15000 });
+    const r = await run(this.engine, ["logs", "--tail", "2000", this.container], { timeoutMs: 15000 });
     if (r.code === 0) { try { fs.writeFileSync(this.logFile, r.out); } catch { /* */ } }
     return r.out;
   }
@@ -377,10 +391,11 @@ class ComposeServer {
   // server inside cannot be asked to (hung, or refusing while a job winds
   // down after the user chose to stop everything).
   async stopModelServersFromHost(project) {
-    const listed = await run("podman", ["ps", "-q", "--filter", `label=io.podman.compose.project=${project}`], { timeoutMs: 20000 });
+    // com.docker.compose.project: set by docker compose and podman-compose alike.
+    const listed = await run(this.engine, ["ps", "-q", "--filter", `label=com.docker.compose.project=${project}`], { timeoutMs: 20000 });
     const ids = listed.stdout.split(/\s+/).filter(Boolean);
     if (!ids.length) return { ok: listed.code === 0, out: listed.out };
-    const r = await run("podman", ["stop", "-t", "10", ...ids], { timeoutMs: 120000 });
+    const r = await run(this.engine, ["stop", "-t", "10", ...ids], { timeoutMs: 120000 });
     return { ok: r.code === 0, out: r.out };
   }
 
@@ -402,7 +417,7 @@ class ComposeServer {
     }
     const down = await this.compose(["down", "-t", "10"], 120000);
     if ((await this.inspect()) !== false) {
-      await run("podman", ["rm", "-f", "-t", "5", this.container], { timeoutMs: 60000 });
+      await run(this.engine, this.engine === "docker" ? ["rm", "-f", this.container] : ["rm", "-f", "-t", "5", this.container], { timeoutMs: 60000 });
     }
     const still = await this.inspect();
     if (still === true) {

@@ -170,6 +170,7 @@
    "port": 8080,
    "vram_gib": 7,
    "min_driver": 580,
+   "size": 3324066264,
    "ref": "ghcr.io/ggml-org/llama.cpp:server-cuda13-b11028@sha256:4dd12366f8219cc77e608fce27b8efcaa44c581692ecacfb957c4429741b7306",
    "models": [
     "gemma-4-12b-qat"
@@ -181,6 +182,7 @@
    "vendor": "amd",
    "port": 8080,
    "vram_gib": 7,
+   "size": 22871184445,
    "ref": "ghcr.io/ggml-org/llama.cpp:server-rocm-b11028@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a",
    "models": [
     "gemma-4-12b-qat"

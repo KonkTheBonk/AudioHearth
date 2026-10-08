@@ -420,6 +420,7 @@ function gpuName(g) {
 }
 
 function renderStatus(s) {
+  if (s.services) app.services = s.services;
   const gpus = s.gpus?.length ? s.gpus : (s.vram ? [{ name: "GPU", ...s.vram }] : []);
   $("#gpus").innerHTML = gpus.map(g => {
     const p = g.total ? Math.round((g.used / g.total) * 100) : 0;
@@ -457,8 +458,9 @@ function serviceMenu(id, kind) {
   const menu = $(`#${id}`);
   menu.addEventListener("menu-open", () => {
     const llm = kind === "llm";
-    menu.innerHTML = `<div class="mh">${llm ? "LLM · llm-4070 + llm-r9700" : `TTS · ${app.backend === "breeze" ? "breeze-tts" : "qwen3-tts + seed-vc"}`}</div>
-      <button data-svc="start"><span>▶</span><span>Start<span class="d">Bring ${llm ? "both cards' LLM containers" : "the audio containers"} back up</span></span></button>
+    const names = (...kinds) => kinds.flatMap(k => (app.services?.[k] || []).map(e => e.service)).join(" + ") || "none";
+    menu.innerHTML = `<div class="mh">${llm ? `LLM · ${names("llm")}` : `TTS · ${app.backend === "breeze" ? names("breeze") : names("tts", "seed_vc")}`}</div>
+      <button data-svc="start"><span>▶</span><span>Start<span class="d">Bring ${llm ? "the LLM containers" : "the audio containers"} back up</span></span></button>
       <button data-svc="stop" class="danger"><span>⟲</span><span>Force-stop<span class="d">${llm ? "Cancel every text job and recreate the containers" : "Restart them, aborting any generation in flight"}</span></span></button>`;
   });
   menu.addEventListener("click", async e => {

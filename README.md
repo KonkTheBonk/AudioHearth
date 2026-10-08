@@ -81,8 +81,18 @@ npm start          # run it from this checkout
 npm run dist       # build dist/Audiobook-Studio-<version>-x86_64.AppImage
 ```
 
-It uses a server already running on port 8000. Otherwise it starts one, in one of two ways:
+On a machine with nothing set up, it opens a **setup wizard**:
+1. It finds the graphics cards and says which model servers each one can run.
+2. It checks the container engine you pick (Podman or Docker), with the NVIDIA toolkit or the AMD groups as needed. When something is missing, it shows the commands for your distribution; you run them.
+3. It installs the server images listed in the release's `images.json`, starts them and checks each one.
+4. It downloads the models at their tested versions, after showing their licences.
+5. It runs one real job on every server.
 
+It records the finished install in `~/.config/Audiobook Studio/install.json` and starts it from then on.
+
+It uses a server already running on port 8000. Otherwise it starts one, in one of these ways:
+
+- **The install the setup wizard made.**
 - **The container stack** (a folder with `compose.studio.yaml`, from `$AUDIOBOOK_STUDIO_STACK` or picked once): `podman-compose up` of the server's container, which then starts the loaded project's model servers itself. Quitting stops both.
 - **A checkout's `./run.sh`** (`$AUDIOBOOK_STUDIO_REPO`, the checkout the app sits in, or one picked once), for development.
 

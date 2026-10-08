@@ -26,9 +26,10 @@ import tts_mounts   # noqa: E402
 
 
 class _Fake:
-    def __init__(self, running=()):
+    def __init__(self, running=(), named=lambda s: f"ai-tts_{s}_1"):
         self.calls = []
         self.running = list(running)
+        self.named = named          # the container name compose gives a service
 
 
 def _serve(fake: _Fake) -> tuple:
@@ -49,7 +50,7 @@ def _serve(fake: _Fake) -> tuple:
         def do_GET(self):
             fake.calls.append(("GET", self.path, None))
             if self.path.startswith("/containers"):
-                return self._reply({"ok": True, "containers": [f"ai-tts_{s}_1" for s in fake.running]})
+                return self._reply({"ok": True, "containers": [fake.named(s) for s in fake.running]})
             return self._reply({"project": "ai-tts", "engine": "podman"})
 
         def do_POST(self):
@@ -131,6 +132,30 @@ def test_a_project_load_without_links_starts_and_stops_and_takes_nothing_down():
     assert set(calls[1]["services"]) == {"llm-4070", "llm-r9700", "breeze-tts", "breeze-tts-amd"}, calls[1]
     assert not calls[1]["force_recreate"]
     assert projects.voices_dir(project, "breeze").is_dir(), "the project's folders are still prepared"
+
+
+def test_an_install_names_its_containers_after_their_services():
+    """The setup's compose file sets container_name = the service. Those names
+    were not recognised (found 2026-10-08 on a test install): nothing counted
+    as running, so loading a Breeze project left every Qwen server up."""
+    project = projects.create(Path(tempfile.mkdtemp()), "A Book")
+    with _Using(_Fake(running=["qwen3-tts", "seed-vc", "llm-4070"], named=lambda s: s)) as fake:
+        assert tts_mounts.service_of("qwen3-tts") == "qwen3-tts"
+        tts_mounts.switch_to(project, extra=["breeze-tts"], stop=["qwen3-tts", "seed-vc"])
+        calls = _compose_calls(fake)
+    assert calls[0]["verb"] == "stop" and calls[0]["services"] == ["qwen3-tts", "seed-vc"], calls
+
+
+def test_a_changed_llm_preset_recreates_that_worker_only():
+    """llama.cpp reads its preset when it starts. With links every container
+    was recreated on a project load; without them, the workers whose preset
+    the project changed must be, and nothing else."""
+    project = projects.create(Path(tempfile.mkdtemp()), "A Book")
+    with _Using(_Fake(running=["llm-4070", "llm-r9700", "breeze-tts"])) as fake:
+        tts_mounts.switch_to(project, extra=["breeze-tts"], stop=["qwen3-tts", "seed-vc"], recreate=["llm-r9700"])
+        calls = _compose_calls(fake)
+    assert [(c["verb"], c["services"], c["force_recreate"]) for c in calls] == [
+        ("up", ["llm-r9700"], True), ("up", ["llm-4070", "breeze-tts"], False)], calls
 
 
 def test_a_missing_controller_says_the_app_is_needed():

@@ -1,0 +1,45 @@
+/* The setup wizard, on the shell page's palette (shell.css). */
+body.setup { place-items: start center; overflow-y: auto; }
+.card.wide { max-width: 760px; text-align: left; }
+header { display: flex; gap: 12px; align-items: center; }
+header img { border-radius: 9px; }
+header h1 { margin: 0; }
+.sub, .muted, .note { color: var(--muted); }
+.note { font-size: 13px; }
+h2 { font-size: 15px; margin: 18px 0 6px; }
+.steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 18px 0 4px; flex-wrap: wrap; }
+.steps li { font-size: 12px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--border); color: var(--muted); }
+.steps li.done { color: var(--text-2); border-color: var(--border-strong); }
+.steps li.current { color: #1d1206; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+section { display: none; }
+section.current { display: block; }
+.actions { justify-content: flex-end; }
+.error { color: var(--danger); white-space: pre-wrap; }
+.gpu { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin: 10px 0; background: var(--surface-2); }
+.gpu .name { font-weight: 600; }
+.gpu .kinds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; margin-top: 8px; }
+.gpu label { display: flex; gap: 8px; align-items: baseline; }
+.gpu label.off { color: var(--muted); }
+.gpu .why { font-size: 12px; color: var(--muted); }
+.choice label, .accept { display: block; margin: 6px 0; }
+.field { display: block; margin: 12px 0; }
+.row { display: flex; gap: 8px; margin-top: 4px; }
+input:not([type]) , input[type="text"] {
+  flex: 1; height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--border-strong);
+  background: var(--bg); color: var(--text); font: inherit;
+}
+.box { border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px; margin: 12px 0; }
+.problem { border: 1px solid var(--border-strong); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.problem b { color: var(--danger); }
+.cmd { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.cmd pre { flex: 1; margin: 0; max-height: none; }
+pre.log { max-height: 260px; }
+table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
+td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+td.ok { color: #7fd18b; } td.failed { color: var(--danger); }
+.progress { display: flex; gap: 10px; align-items: center; margin: 12px 0; }
+.progress > div { flex: 1; height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+.progress i { display: block; height: 100%; width: 0; background: var(--accent); }
+.progress span { font-size: 12px; color: var(--text-2); min-width: 200px; text-align: right; }
+td.size { white-space: nowrap; text-align: right; }

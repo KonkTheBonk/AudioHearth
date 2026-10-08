@@ -42,6 +42,12 @@
     },
     "appImage": {
       "executableArgs": []
-    }
+    },
+    "extraResources": [
+      {
+        "from": "../servers/images.json",
+        "to": "images.json"
+      }
+    ]
   }
 }

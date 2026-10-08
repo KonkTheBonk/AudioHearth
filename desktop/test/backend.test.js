@@ -299,7 +299,7 @@ test("the model servers can be stopped from the host, by compose project", async
       const r = await stack().stopModelServersFromHost("ai-tts");
       assert.ok(r.ok);
       const calls = fs.readFileSync(path.join(dir, "container.pid.calls"), "utf8");
-      assert.match(calls, /ps -q --filter label=io.podman.compose.project=ai-tts/);
+      assert.match(calls, /ps -q --filter label=com.docker.compose.project=ai-tts/);
       assert.match(calls, /stop -t 10 aaa bbb/);
     } finally { delete process.env.FAKE_MODEL_IDS; }
   });

@@ -1,7 +1,8 @@
 """The project's TTS and seed-vc setup: which cards run each server, and how
 many lines a narration batch holds on each card.
 
-The audio servers come in pairs, one per GPU (ai-tts's compose):
+One audio server per kind and GPU, as the install describes them (lib/cards.py).
+On the development machine, a pair of each:
 
     qwen3-tts      4070   :8090   PRIMARY -- the only one that registers and
                                   designs voices; cannot be switched off
@@ -42,6 +43,7 @@ from pathlib import Path
 
 import audio_backend
 import breeze_tts
+import cards
 import endpoints
 import narration
 import projects
@@ -50,8 +52,10 @@ import seed_vc
 import tts
 import tts_mounts
 
-# Calibrated 2026-10-01 against real batches of ~183-character lines, the model
-# unloaded before each size so no reading inherits the last one's allocations.
+# The cards come from the install (lib/cards.py: <state>/cards.json, or the
+# development machine's 4070 + R9700). Their VRAM coefficients were calibrated
+# 2026-10-01 against real batches of ~183-character lines, the model unloaded
+# before each size so no reading inherits the last one's allocations:
 #   4070 (CUDA):  peak MiB = 4247 + 3.17 x (lines x longest line), 2 to 14 lines,
 #                 every point within ~100 MiB of the line.
 #   R9700 (ROCm): needs at least the same per-character cost, but its peaks were
@@ -61,37 +65,11 @@ import tts_mounts
 #                 the popup says so (`greedy`).
 # seed-vc, one 15-clip emotion pack with the F0 stack (V1_DEFAULTS): 4.1 GB peak
 # on the 4070 (50 s), 5.3 GB on the R9700 (91 s). Fixed per pack.
-CARDS = {
-    "tts": (
-        {"service": "qwen3-tts", "label": "RTX 4070 Ti SUPER", "vendor": "nvidia",
-         "url": "http://127.0.0.1:8090", "primary": True,
-         "vram": {"fixed": 4247, "per_char": 3.17}, "greedy": False},
-        {"service": "qwen3-tts-amd", "label": "Radeon AI PRO R9700", "vendor": "amd",
-         "url": "http://127.0.0.1:8094", "primary": False,
-         "vram": {"fixed": 6400, "per_char": 3.17}, "greedy": True},
-    ),
-    "seed_vc": (
-        {"service": "seed-vc", "label": "RTX 4070 Ti SUPER", "vendor": "nvidia",
-         "url": "http://127.0.0.1:8091", "primary": False,
-         "vram": {"fixed": 4137}, "greedy": False},
-        {"service": "seed-vc-amd", "label": "Radeon AI PRO R9700", "vendor": "amd",
-         "url": "http://127.0.0.1:8095", "primary": False,
-         "vram": {"fixed": 5261}, "greedy": True},
-    ),
-    # ~7.7 GB per engine, eager (Phase 0, 03-validation.md); a narration batch
-    # adds to it. `batch` = (lines, characters) of one request, matching the
-    # server's own BREEZE_MAX_BATCH / BREEZE_BATCH_CHARS in ai-tts's compose, so
-    # one request is one generate() call there: 4070 32 lines / 8,500 chars
-    # (11.2 GiB peak measured at 9,100), R9700 48 / 11,000.
-    "breeze": (
-        {"service": "breeze-tts", "label": "RTX 4070 Ti SUPER", "vendor": "nvidia",
-         "url": "http://127.0.0.1:7860", "primary": False,
-         "vram": {"fixed": 7700}, "greedy": False, "batch": (32, 8500)},
-        {"service": "breeze-tts-amd", "label": "Radeon AI PRO R9700", "vendor": "amd",
-         "url": "http://127.0.0.1:7861", "primary": False,
-         "vram": {"fixed": 7700}, "greedy": True, "batch": (48, 11000)},
-    ),
-}
+# Breeze: ~7.7 GB per engine, eager (Phase 0, 03-validation.md); a narration
+# batch adds to it. `batch` = (lines, characters) of one request, matching the
+# server's own BREEZE_MAX_BATCH / BREEZE_BATCH_CHARS, so one request is one
+# generate() call there.
+CARDS = {kind: cards.of(kind) for kind in ("tts", "seed_vc", "breeze")}
 KINDS = tuple(CARDS)
 # Breeze's direction cfg: how hard a directed line follows its direction. The
 # project's one value (part of every directed chunk's hash, so changing it
@@ -152,7 +130,15 @@ def stored(project_dir, kind: str) -> dict | None:
 
 
 def current(project_dir, kind: str) -> dict:
-    return stored(project_dir, kind) or default_setup(kind)
+    """The project's setup for `kind` on THIS install's cards: an entry stored
+    under another machine's service name carries over by vendor
+    (cards.carry_over), and a card the project never set up gets its default."""
+    setup = stored(project_dir, kind)
+    defaults = default_setup(kind)
+    if setup is None:
+        return defaults
+    carried = cards.carry_over(kind, setup["cards"])
+    return {**setup, "cards": {s: carried.get(s, d) for s, d in defaults["cards"].items()}}
 
 
 def validate(kind: str, setup: dict) -> dict:
@@ -278,9 +264,9 @@ def apply_backend(project_dir) -> dict:
 
 def _running(c: dict) -> bool:
     try:
-        if c["service"].startswith("qwen3-tts"):
+        if c["kind"] == "tts":
             return tts.is_available(c["url"])
-        if c["service"].startswith("breeze-tts"):
+        if c["kind"] == "breeze":
             return breeze_tts.is_available(c["url"])
         return seed_vc.is_available(c["url"])
     except Exception:

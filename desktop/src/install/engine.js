@@ -1,0 +1,147 @@
+"use strict";
+// Is the container engine the user picked ready for the cards they chose? The
+// setup wizard's second step. Every problem comes with the commands that fix it
+// on this OS (/etc/os-release) -- shown to the user, never run by the app:
+// they need root, and the user should see what is done to their system.
+//
+// `env` (the command runner, file reads, access checks, the uid) is injectable
+// for the tests.
+const fs = require("node:fs");
+const { run } = require("../backend");
+
+const defaultEnv = {
+  run,
+  readFile: file => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } },
+  canWrite: file => { try { fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK); return true; } catch { return false; } },
+  uid: () => process.getuid(),
+};
+
+// "fedora" | "arch" | "debian" | null, from ID and ID_LIKE.
+function osFamily(osRelease) {
+  const get = key => ((osRelease || "").match(new RegExp(`^${key}="?([^"\\n]*)"?$`, "m")) || [])[1] || "";
+  const ids = [get("ID"), ...get("ID_LIKE").split(/\s+/)].map(s => s.toLowerCase());
+  if (ids.some(i => ["fedora", "rhel", "centos"].includes(i))) return "fedora";
+  if (ids.some(i => ["arch", "cachyos", "manjaro", "endeavouros"].includes(i))) return "arch";
+  if (ids.some(i => ["debian", "ubuntu"].includes(i))) return "debian";
+  return null;
+}
+
+const NVIDIA_REPO = {
+  fedora: ["curl -s -L https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo | sudo tee /etc/yum.repos.d/nvidia-container-toolkit.repo",
+    "sudo dnf install -y nvidia-container-toolkit"],
+  arch: ["sudo pacman -S --needed nvidia-container-toolkit"],
+  debian: ["curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg",
+    "curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list",
+    "sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit"],
+};
+const INSTALL = {
+  podman: { fedora: ["sudo dnf install -y podman podman-compose"], arch: ["sudo pacman -S --needed podman podman-compose"],
+    debian: ["sudo apt-get install -y podman podman-compose"] },
+  "podman-compose": { fedora: ["sudo dnf install -y podman-compose"], arch: ["sudo pacman -S --needed podman-compose"],
+    debian: ["sudo apt-get install -y podman-compose"] },
+  docker: { fedora: ["sudo dnf install -y dnf-plugins-core",
+    "sudo dnf config-manager addrepo --from-repofile=https://download.docker.com/linux/fedora/docker-ce.repo",
+    "sudo dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin"],
+  arch: ["sudo pacman -S --needed docker docker-compose"], debian: ["sudo apt-get install -y docker.io docker-compose-v2"] },
+};
+const GENERIC = "See your distribution's documentation for this package.";
+
+function commands(table, family) { return family && table[family] ? table[family] : null; }
+
+function problem(id, title, detail, cmds, extra = {}) {
+  return { id, title, detail, commands: cmds || [], help: cmds ? null : GENERIC, ...extra };
+}
+
+// The NVIDIA cards the plan uses, by CDI name ("nvidia.com/gpu=0").
+function cdiNames(cards) { return cards.filter(c => c.vendor === "nvidia").map(c => `nvidia.com/gpu=${c.index}`); }
+
+async function nvidiaChecks(engine, cards, family, env) {
+  const wanted = cdiNames(cards);
+  if (!wanted.length) return [];
+  const out = [];
+  const ctk = await env.run("nvidia-ctk", ["--version"], { timeoutMs: 15000 });
+  if (ctk.code !== 0) {
+    const install = commands(NVIDIA_REPO, family);
+    out.push(problem("nvidia-toolkit", "The NVIDIA Container Toolkit is not installed",
+      "Containers reach an NVIDIA card through it.", install && [...install, "sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml",
+        ...(engine === "docker" ? ["sudo nvidia-ctk runtime configure --runtime=docker --cdi.enabled", "sudo systemctl restart docker"] : [])]));
+    return out;
+  }
+  // The CDI spec names each card; it is generated from the installed driver
+  // and goes stale when the driver's libraries change (seen 2026-10-07 after
+  // an update): regenerating it is the fix either way.
+  const list = await env.run("nvidia-ctk", ["cdi", "list"], { timeoutMs: 15000 });
+  const missing = wanted.filter(name => !(list.stdout || "").split(/\s+/).includes(name));
+  if (list.code !== 0 || missing.length) {
+    out.push(problem("nvidia-cdi", "The NVIDIA cards are not described for containers (CDI)",
+      missing.length ? `Not listed: ${missing.join(", ")}.` : "nvidia-ctk could not list the CDI devices.",
+      ["sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"]));
+  }
+  if (engine === "docker") {
+    const info = await env.run("docker", ["info", "--format", "{{json .CDISpecDirs}}"], { timeoutMs: 20000 });
+    const dirs = (() => { try { return JSON.parse(info.stdout.trim()) || []; } catch { return []; } })();
+    if (!dirs.length) {
+      out.push(problem("docker-cdi", "Docker does not read CDI device descriptions",
+        "Docker needs CDI switched on to give a container one NVIDIA card.",
+        ["sudo nvidia-ctk runtime configure --runtime=docker --cdi.enabled", "sudo systemctl restart docker"]));
+    }
+  }
+  return out;
+}
+
+function amdChecks(cards, env) {
+  const amd = cards.filter(c => c.vendor === "amd");
+  if (!amd.length) return [];
+  const blocked = ["/dev/kfd", ...amd.map(c => c.render)].filter(dev => !env.canWrite(dev));
+  if (!blocked.length) return [];
+  return [problem("amd-groups", "This user cannot use the AMD card",
+    `No access to ${blocked.join(", ")}. ROCm needs the render and video groups; log out and back in after adding them.`,
+    ["sudo usermod -aG render,video $USER"])];
+}
+
+// {ok, family, version, problems: [{id, title, detail, commands, help}]}
+async function check(engine, cards, env = defaultEnv) {
+  const family = osFamily(env.readFile("/etc/os-release"));
+  const problems = [];
+  let version = null;
+  if (engine === "podman") {
+    const v = await env.run("podman", ["--version"], { timeoutMs: 15000 });
+    if (v.code !== 0) {
+      problems.push(problem("podman", "Podman is not installed", "", commands(INSTALL.podman, family)));
+      return { ok: false, family, version, problems };
+    }
+    version = v.stdout.trim();
+    if (env.uid() === 0) problems.push(problem("root", "Running as root", "Run Audiobook Studio as your own user: Podman then runs rootless and files are yours.", []));
+    const compose = await env.run("podman-compose", ["--version"], { timeoutMs: 15000 });
+    if (compose.code !== 0) problems.push(problem("podman-compose", "podman-compose is not installed", "", commands(INSTALL["podman-compose"], family)));
+  } else if (engine === "docker") {
+    const v = await env.run("docker", ["--version"], { timeoutMs: 15000 });
+    if (v.code !== 0) {
+      problems.push(problem("docker", "Docker is not installed", "",
+        commands(INSTALL.docker, family) && [...commands(INSTALL.docker, family), "sudo systemctl enable --now docker", "sudo usermod -aG docker $USER"]));
+      return { ok: false, family, version, problems };
+    }
+    version = v.stdout.trim();
+    const info = await env.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20000 });
+    if (info.code !== 0) {
+      const denied = /permission denied/i.test(info.out || "");
+      problems.push(denied
+        ? problem("docker-group", "This user may not use Docker", "Add yourself to the docker group, then log out and back in.", ["sudo usermod -aG docker $USER"])
+        : problem("docker-daemon", "The Docker daemon is not running", "", ["sudo systemctl enable --now docker"]));
+      return { ok: false, family, version, problems };
+    }
+    const compose = await env.run("docker", ["compose", "version"], { timeoutMs: 15000 });
+    if (compose.code !== 0) {
+      problems.push(problem("docker-compose", "Docker Compose is not installed", "",
+        commands({ fedora: ["sudo dnf install -y docker-compose-plugin"], arch: ["sudo pacman -S --needed docker-compose"],
+          debian: ["sudo apt-get install -y docker-compose-v2"] }, family)));
+    }
+  } else {
+    throw new Error(`Unknown engine ${engine}`);
+  }
+  problems.push(...await nvidiaChecks(engine, cards, family, env));
+  problems.push(...amdChecks(cards, env));
+  return { ok: !problems.length, family, version, problems };
+}
+
+module.exports = { check, osFamily };

@@ -1,8 +1,9 @@
 """The project's LLM setup: which cards run the audiobook's model, how many
 workers each one runs, and the one context size every worker gets.
 
-The audiobook has one LLM container per GPU (ai-tts's llm-4070 and
-llm-r9700), each a llama.cpp router that loads `ai-tts/llm/active-<card>.ini`
+The audiobook has one LLM container per GPU (lib/cards.py; llm-4070 and
+llm-r9700 on the development machine), each a llama.cpp router that loads
+`<presets folder>/active-<card>.ini`
 when it STARTS -- it has no reload. That file is a symlink:
 
     active-4070.ini -> presets-4070.ini           hand-kept starting point
@@ -29,6 +30,7 @@ from pathlib import Path
 
 import httpx
 
+import cards
 import endpoints
 import fileio
 import llm
@@ -53,14 +55,8 @@ CUSTOM_DIR = LLM_DIR / "custom" if LLM_DIR is not None else None
 #
 # Specific to that model and quant. A different model in the starting files
 # makes these wrong, which is why Apply measures and reports the real number.
-CARDS = (
-    {"service": "llm-4070", "label": "RTX 4070 Ti SUPER", "vendor": "nvidia",
-     "preset": "presets-4070.ini", "url": "http://127.0.0.1:8092/v1",
-     "vram": {"fixed": 7065, "per_1k": 12.96, "per_worker": 221}},
-    {"service": "llm-r9700", "label": "Radeon AI PRO R9700", "vendor": "amd",
-     "preset": "presets-r9700.ini", "url": "http://127.0.0.1:8093/v1",
-     "vram": {"fixed": 7152, "per_1k": 12.69, "per_worker": 227}},
-)
+# The cards (and these coefficients, per vendor) come from the install: lib/cards.py.
+CARDS = cards.of("llm")
 
 # The floor is what the pipeline's largest calls need, not a VRAM rule. A
 # Phase A unit of 10,000 words is ~14k tokens, plus the cast index (~3k), plus
@@ -164,7 +160,15 @@ def stored(project_dir) -> dict | None:
 
 
 def current(project_dir) -> dict:
-    return stored(project_dir) or base_setup()
+    """The project's setup on THIS install's cards: an entry stored under
+    another machine's service name carries over by vendor (cards.carry_over),
+    and a card the project never set up gets the starting file's values."""
+    setup = stored(project_dir)
+    if setup is None:
+        return base_setup()
+    base = base_setup()["cards"]
+    carried = cards.carry_over("llm", setup["cards"])
+    return {**setup, "cards": {s: carried.get(s, d) for s, d in base.items()}}
 
 
 def validate(setup: dict) -> dict:

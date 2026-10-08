@@ -1,0 +1,232 @@
+"use strict";
+// The setup wizard's state and steps, run in the main process for the setup
+// page (pages/setup.html). No Electron import: main.js hands in what needs it
+// (the folder dialog, progress events) and wires the IPC.
+//
+// Steps, each recorded in <userData>/setup.json as it completes, so closing the
+// window mid-setup comes back to the same place:
+//   hardware -> engine -> folders -> install (files, network, pull, start, checks)
+//   -> models (licences, downloads) -> check (one real job per server) -> done
+// Done = install.json written; from then on the app starts that install.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const hardware = require("./hardware");
+const engineCheck = require("./engine");
+const compose = require("./compose");
+const deploy = require("./deploy");
+const models = require("./models");
+const smoke = require("./smoke");
+const { defaultSocketPath } = require("../controller");
+
+const STEPS = ["hardware", "engine", "folders", "install", "models", "check", "done"];
+
+class Wizard {
+  // images: the release's images.json. paths: {progress, install} files.
+  // emit(event, payload): progress to the page.
+  constructor({ images, progressFile, installFile, appVersion, emit = () => {} }) {
+    Object.assign(this, { images, progressFile, installFile, appVersion, emit });
+    this.state = this.load();
+    this.abort = null;
+  }
+
+  load() {
+    try { return JSON.parse(fs.readFileSync(this.progressFile, "utf8")); } catch { return { step: "hardware" }; }
+  }
+
+  save(patch = {}) {
+    Object.assign(this.state, patch);
+    fs.mkdirSync(path.dirname(this.progressFile), { recursive: true });
+    fs.writeFileSync(`${this.progressFile}.tmp`, JSON.stringify(this.state, null, 2));
+    fs.renameSync(`${this.progressFile}.tmp`, this.progressFile);
+    return this.view();
+  }
+
+  // What the page shows: the state plus what it needs to draw each step.
+  view() {
+    const s = this.state;
+    return { ...s, steps: STEPS, appVersion: this.appVersion, defaults: this.defaults(),
+      sizes: this.sizes(), licences: s.selection ? models.licences({ models: this.images.models }, this.kinds()) : [] };
+  }
+
+  defaults() {
+    return { installDir: path.join(os.homedir(), ".local", "share", "audiobook-studio"),
+      booksDir: path.join(os.homedir(), "Audiobooks") };
+  }
+
+  kinds() {
+    return [...new Set(Object.values(this.state.selection || {}).flat())];
+  }
+
+  chosenCards() {
+    return (this.state.cards || []).map(c => ({ ...c, kinds: (this.state.selection || {})[c.id] || [] }))
+      .filter(c => c.kinds.length);
+  }
+
+  // Bytes on disk: the images to pull (unpacked) and the models to download.
+  sizes() {
+    const cards = this.chosenCards();
+    const vendors = new Set(cards.map(c => c.vendor));
+    const kindImage = { llm: "llm", tts: "qwen", seed_vc: "seed-vc", breeze: "breeze" };
+    const wanted = new Set(cards.flatMap(c => c.kinds.map(k => `${kindImage[k]}:${c.vendor}`)));
+    const images = (this.images.images || []).filter(i => i.kind === "studio" || wanted.has(`${i.kind}:${i.vendor}`))
+      .reduce((a, i) => a + (i.size || 0), 0);
+    const modelBytes = this.kinds().length ? models.files({ models: this.images.models }, this.kinds(), "/m").reduce((a, f) => a + f.size, 0) : 0;
+    return { images, models: modelBytes, vendors: [...vendors] };
+  }
+
+  // -- steps --------------------------------------------------------------
+
+  async scan() {
+    const cards = await hardware.scan();
+    const withCaps = cards.map(c => ({ ...c, capabilities: hardware.capabilities(c, this.images) }));
+    // Default: every kind each card can run. The user unticks what they do not want.
+    const selection = this.state.selection || Object.fromEntries(withCaps.map(c =>
+      [c.id, Object.entries(c.capabilities).filter(([, v]) => v.ok).map(([k]) => k)]));
+    return this.save({ cards: withCaps, selection });
+  }
+
+  // Only what each card can run; anything else in `selection` is dropped.
+  clean(selection) {
+    const clean = {};
+    for (const card of this.state.cards || []) {
+      const allowed = Object.entries(card.capabilities).filter(([, v]) => v.ok).map(([k]) => k);
+      clean[card.id] = ((selection || {})[card.id] || []).filter(k => allowed.includes(k));
+    }
+    return clean;
+  }
+
+  // The boxes as ticked so far: kept, so the sizes follow; not yet a choice.
+  preview(selection) {
+    return this.save({ selection: this.clean(selection) });
+  }
+
+  choose(selection) {
+    const clean = this.clean(selection);
+    const kinds = Object.values(clean).flat();
+    if (!kinds.includes("llm")) throw new Error("Choose a card for the LLM -- every book needs it.");
+    if (!kinds.includes("breeze") && !kinds.includes("tts")) throw new Error("Choose a card for a voice engine: Breeze TTS 2 or Qwen3-TTS.");
+    if (kinds.includes("seed_vc") && !kinds.includes("tts")) throw new Error("seed-vc works with Qwen3-TTS only; choose Qwen3-TTS too, or untick seed-vc.");
+    return this.save({ selection: clean, step: "engine" });
+  }
+
+  async checkEngine(engine) {
+    const result = await engineCheck.check(engine, this.chosenCards());
+    return this.save({ engine, engineCheck: result, step: result.ok ? "folders" : "engine" });
+  }
+
+  folders({ installDir, booksDir }) {
+    for (const [label, dir] of [["install", installDir], ["books", booksDir]]) {
+      if (!dir || !path.isAbsolute(dir)) throw new Error(`The ${label} folder must be a full path.`);
+    }
+    if (path.resolve(installDir) === path.resolve(booksDir)) throw new Error("Use two different folders.");
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.mkdirSync(booksDir, { recursive: true });
+    const sizes = this.sizes();
+    const free = fs.statfsSync(installDir);
+    const freeBytes = free.bavail * free.bsize;
+    const need = sizes.models + sizes.images;
+    if (freeBytes < need) {
+      throw new Error(`The install folder's disk has ${(freeBytes / 1e9).toFixed(0)} GB free; the models and images need about ${(need / 1e9).toFixed(0)} GB.`);
+    }
+    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), step: "install" });
+  }
+
+  plan() {
+    return { engine: this.state.engine, uid: process.getuid(), gid: process.getgid(), gpuGroups: gpuGroups(),
+      booksDir: this.state.booksDir, controllerDir: path.dirname(defaultSocketPath()), images: this.images,
+      cards: this.chosenCards() };
+  }
+
+  // Files, network, images, containers, checks. Returns the view; a refused
+  // pull leaves `needsLogin` set (the page shows the login command).
+  async install() {
+    const { engine, installDir } = this.state;
+    const rendered = compose.render(this.plan());
+    const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
+    report("files", { message: "Writing the install folder" });
+    deploy.writeInstall(installDir, rendered);
+    fs.mkdirSync(path.dirname(defaultSocketPath()), { recursive: true, mode: 0o700 });
+    await deploy.ensureNetwork(engine, rendered.network);
+    const refs = this.refs();
+    for (const [i, ref] of refs.entries()) {
+      report("pull", { message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref });
+      const r = await deploy.pull(engine, ref, p => report("pull", { index: i, count: refs.length, ref, layers: p.layersDone, line: p.line }));
+      if (r.denied) return this.save({ needsLogin: deploy.loginCommand(engine, ref), installError: null });
+      if (!r.ok) return this.save({ installError: `Could not download ${ref}:\n${r.output.trim().split("\n").slice(-12).join("\n")}`, needsLogin: null });
+    }
+    report("start", { message: "Starting the model servers" });
+    await deploy.composeUp(engine, rendered.project, path.join(installDir, "compose.yaml"));
+    const health = await deploy.waitHealthy(rendered.ports, { onStatus: s => report("health", s) });
+    if (!health.ok) return this.save({ installError: `These servers did not answer: ${health.unhealthy.join(", ")}.`, needsLogin: null });
+    const gpus = {};
+    const services = JSON.parse(rendered.files["state/cards.json"]).services;
+    const vendor = id => this.chosenCards().find(c => c.id === id).vendor;
+    for (const s of services) {
+      gpus[s.service] = await deploy.seesGpu(engine, s.service, s.kind, vendor(s.card));
+      report("gpu", { service: s.service, ...gpus[s.service] });
+    }
+    const blind = Object.entries(gpus).filter(([, g]) => !g.ok).map(([s]) => s);
+    if (blind.length) return this.save({ installError: `These servers do not see their card: ${blind.join(", ")}.`, gpus, needsLogin: null });
+    return this.save({ rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services },
+      gpus, needsLogin: null, installError: null, step: "models" });
+  }
+
+  // Every image the plan uses, studio first (the smallest; also the access test).
+  refs() {
+    const studio = this.images.images.find(i => i.kind === "studio").ref;
+    const kindImage = { llm: "llm", tts: "qwen", seed_vc: "seed-vc", breeze: "breeze" };
+    const rest = this.chosenCards().flatMap(c => c.kinds.map(k =>
+      this.images.images.find(i => i.kind === kindImage[k] && i.vendor === c.vendor).ref));
+    return [...new Set([studio, ...rest])];
+  }
+
+  async downloadModels() {
+    this.abort = new AbortController();
+    try {
+      const r = await models.download({ lock: { models: this.images.models }, kinds: this.kinds(),
+        modelsDir: path.join(this.state.installDir, "models"), signal: this.abort.signal,
+        onProgress: p => this.emit("setup:progress", { phase: "models", ...p }) });
+      return this.save({ modelsError: r.ok ? null : r.failed.join("\n"), step: r.ok ? "check" : "models" });
+    } finally {
+      this.abort = null;
+    }
+  }
+
+  cancel() { if (this.abort) this.abort.abort(); }
+
+  async check() {
+    const { ports, services } = this.state.rendered;
+    const r = await smoke.run({ booksDir: this.state.booksDir, services, ports,
+      onStatus: s => this.emit("setup:progress", { phase: "check", ...s }) });
+    return this.save({ checkResults: r.results, step: r.ok ? "done" : "check" });
+  }
+
+  // The install, for main.js's production mode.
+  finish() {
+    if (this.state.step !== "done") throw new Error("Setup is not finished.");
+    const { installDir, booksDir, engine, rendered } = this.state;
+    const install = { version: 1, app_version: this.appVersion, completed: new Date().toISOString(), engine, installDir, booksDir,
+      compose: path.join(installDir, "compose.yaml"), studioCompose: path.join(installDir, "compose.studio.yaml"),
+      project: rendered.project, studioProject: rendered.studioProject };
+    fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
+    fs.renameSync(`${this.installFile}.tmp`, this.installFile);
+    return install;
+  }
+
+  back(step) {
+    if (!STEPS.includes(step) || STEPS.indexOf(step) > STEPS.indexOf(this.state.step)) return this.view();
+    return this.save({ step });
+  }
+}
+
+// The host's render and video groups, by number: what Docker's group_add needs
+// for an AMD card (a name would resolve inside the container).
+function gpuGroups() {
+  try {
+    return fs.readFileSync("/etc/group", "utf8").split("\n").map(l => l.split(":"))
+      .filter(f => f[0] === "render" || f[0] === "video").map(f => Number(f[2])).filter(Number.isFinite);
+  } catch { return []; }
+}
+
+module.exports = { Wizard, STEPS };

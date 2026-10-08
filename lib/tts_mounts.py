@@ -52,9 +52,11 @@ does not know about is still running.
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import audio_backend
+import cards
 import projects
 
 # The managed stack's folder, or None (see the module docstring).
@@ -129,25 +131,37 @@ def container_action(action: str, name: str, timeout: int = 60) -> None:
     result = subprocess.run(args, capture_output=True, timeout=timeout)
     if result.returncode != 0:
         raise RuntimeError(f"Could not {action} {name}: {result.stderr.decode(errors='replace').strip()}")
-COMPOSE_SERVICES = ["qwen3-tts", "seed-vc"]
+
+
+# The services come from the install (lib/cards.py; on the development machine
+# the 4070's qwen3-tts and seed-vc, llm-4070 and llm-r9700, and the R9700's
+# -amd twins and both Breeze servers).
+#
+# COMPOSE_SERVICES: the always-on audio servers -- the Qwen primary and the
+# seed-vc on its card (or the first seed-vc). The voice-count check and the
+# force-stop button work on these.
+_PRIMARY = next(iter(cards.of("tts")), None)
+_SEED_VC = (next((e for e in cards.of("seed_vc") if _PRIMARY and e["card"] == _PRIMARY["card"]), None)
+            or next(iter(cards.of("seed_vc")), None))
+COMPOSE_SERVICES = [e["service"] for e in (_PRIMARY, _SEED_VC) if e]
 # The audiobook's own LLM workers, one Gemma per GPU (2026-10-01). Same compose
 # project, so a project switch's `down` stops them too -- start_containers must
 # bring them back, or every text stage fails with connection refused after a
 # switch. Kept apart from COMPOSE_SERVICES because the TTS-only paths (the
 # force-stop button, the voice-count check) must not touch them.
-LLM_SERVICES = ["llm-4070", "llm-r9700"]
+LLM_SERVICES = cards.service_names("llm")
 ALL_SERVICES = COMPOSE_SERVICES + LLM_SERVICES
-# The same TTS servers on the R9700 (ROCm), compose profile "amd". On demand,
-# not always on: idle they still hold ~1.6 GB of the R9700 and keep it busy,
-# which costs the card's other users. qwen3-tts-amd takes narration batches
-# when listed in endpoints.json (narration.tts_pool). Profile "amd" is in
-# _compose's COMPOSE_PROFILES so a project switch's `down` REMOVES them --
-# left merely stopped, a later start would revive the previous project's
-# mounts -- and recreate_containers brings back the ones that were running.
-# Breeze TTS 2 (profiles "breeze" / "breeze-amd") is on demand the same way:
-# up only for a project switched to it.
-BREEZE_SERVICES = ["breeze-tts", "breeze-tts-amd"]
-EXTRA_TTS_SERVICES = ["qwen3-tts-amd", "seed-vc-amd"] + BREEZE_SERVICES
+# The other audio servers (on the development machine the R9700's, compose
+# profile "amd") are on demand, not always on: idle they still hold ~1.6 GB of
+# the R9700 and keep it busy, which costs the card's other users. A Qwen extra
+# takes narration batches when listed in endpoints.json (narration.tts_pool).
+# Their profiles are in _compose's COMPOSE_PROFILES so a project switch's `down`
+# REMOVES them -- left merely stopped, a later start would revive the previous
+# project's mounts -- and recreate_containers brings back the ones that were
+# running. Breeze TTS 2 is on demand the same way: up only for a project
+# switched to it.
+BREEZE_SERVICES = cards.service_names("breeze")
+EXTRA_TTS_SERVICES = [s for s in cards.service_names("tts", "seed_vc") if s not in COMPOSE_SERVICES] + BREEZE_SERVICES
 KNOWN_SERVICES = ALL_SERVICES + EXTRA_TTS_SERVICES
 
 # link name under TTS_ROOT -> (backend, subfolder of that backend's tree)
@@ -260,6 +274,8 @@ def service_of(container: str) -> str | None:
     """
     if not manages_containers():
         return None
+    if container in KNOWN_SERVICES:          # an install names each container after its service
+        return container
     prefix = compose_project()
     for service in sorted(KNOWN_SERVICES, key=len, reverse=True):
         for sep in ("_", "-"):
@@ -410,9 +426,12 @@ def recreate_containers(timeout: int = 120, extra: list = None, stop: list = ())
         stop_services(to_stop)
 
 
-def apply_services(extra: list = None, stop: list = ()) -> None:
-    """The project's services up and the rest stopped, nothing recreated: for
-    servers that mount the books folder once (no links to rebind).
+def apply_services(extra: list = None, stop: list = (), recreate: list = ()) -> None:
+    """The project's services up and the rest stopped: for servers that mount
+    the books folder once (no links to rebind), so nothing is recreated except
+    `recreate` -- the LLM workers whose preset the project changed (llama.cpp
+    reads its preset only when it starts; with links every container was
+    recreated anyway, which is how that used to happen).
 
     Stops first, so a card's memory is free before the other backend's server
     loads onto it. `extra` None keeps whichever on-demand servers run now."""
@@ -423,7 +442,13 @@ def apply_services(extra: list = None, stop: list = ()) -> None:
     if to_stop:
         stop_services(to_stop)
     wanted = [s for s in ALL_SERVICES + [e for e in extra if e not in ALL_SERVICES] if s not in stop]
-    start_services(wanted)
+    fresh = [s for s in wanted if s in recreate]
+    if fresh:
+        recreate_services(fresh)
+    start_services([s for s in wanted if s not in fresh])
+
+
+BOUND_WAIT = 60
 
 
 def verify_bound(project_dir, expected: int = None) -> dict:
@@ -446,10 +471,17 @@ def verify_bound(project_dir, expected: int = None) -> dict:
     backend = audio_backend.active(project_dir)
     voices_root = projects.voices_dir(project_dir, backend)
     on_disk = expected if expected is not None else sum(1 for _ in voices_root.rglob("*.wav"))
-    try:
-        serving = len(breeze_tts.list_voices() if backend == "breeze" else tts.list_voices())
-    except Exception as e:                     # unreachable is a different problem
-        return {"bound": None, "on_disk": on_disk, "serving": None, "error": str(e)}
+    # A server the load has just started is not listening yet: give it a
+    # minute before calling it unreachable (with links, the recreate waited).
+    deadline = time.monotonic() + (BOUND_WAIT if manages_containers() else 0)
+    while True:
+        try:
+            serving = len(breeze_tts.list_voices() if backend == "breeze" else tts.list_voices())
+            break
+        except Exception as e:                 # unreachable is a different problem
+            if time.monotonic() >= deadline:
+                return {"bound": None, "on_disk": on_disk, "serving": None, "error": str(e)}
+            time.sleep(2)
     result = {"bound": serving == on_disk, "on_disk": on_disk, "serving": serving,
               "detail": None if serving == on_disk else
                         f"the TTS server is serving {serving} voice(s) but this project has "
@@ -477,7 +509,7 @@ def verify_bound(project_dir, expected: int = None) -> dict:
     return result
 
 
-def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list = ()) -> dict:
+def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list = (), recreate: list = ()) -> dict:
     """Repoint the mounts at `project_dir` and rebind the containers.
 
     A project not yet in the book layout is moved into it first (a pre-split
@@ -488,7 +520,8 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
 
     `restart=False` is for migration, which stops the containers itself
     before it starts moving files, and for tests. `extra`/`stop`: see
-    recreate_containers.
+    recreate_containers. `recreate`: services whose files changed (apply_services;
+    with links every container is recreated anyway).
     """
     project_dir = Path(project_dir)
     links = TTS_ROOT is not None   # servers bound to ONE project's folders, through links
@@ -508,7 +541,7 @@ def switch_to(project_dir, restart: bool = True, extra: list = None, stop: list 
     projects.ensure_backend_dirs(project_dir)
     if not links:
         if restart:
-            apply_services(extra=extra, stop=stop)
+            apply_services(extra=extra, stop=stop, recreate=recreate)
         return {}
     targets = repoint(project_dir)
     if restart:
