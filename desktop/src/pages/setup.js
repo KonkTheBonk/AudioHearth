@@ -18,6 +18,13 @@ function el(tag, attrs = {}, ...children) {
   for (const c of children) e.append(c);
   return e;
 }
+// Copy through the app, and say so on the button for a moment.
+async function copyFrom(button, text) {
+  const label = button.textContent;
+  await api.copy(text);
+  button.textContent = "Copied ✓";
+  setTimeout(() => { button.textContent = label; }, 1500);
+}
 function showError(id, message) { $(id).textContent = message || ""; $(id).hidden = !message; }
 
 function render(v) {
@@ -31,8 +38,19 @@ function render(v) {
   $("install-dir").value ||= v.installDir || v.defaults.installDir;
   $("books-dir").value ||= v.booksDir || v.defaults.booksDir;
   $("space").textContent = `Needs about ${gb(v.sizes.images + v.sizes.models)}: ${gb(v.sizes.images)} of server images, ${gb(v.sizes.models)} of models.`;
-  $("login").hidden = !v.needsLogin;
-  $("login-cmd").textContent = v.needsLogin || "";
+  const login = v.needsLogin;
+  $("login").hidden = !login;
+  if (login) {
+    const name = login.engine === "docker" ? "Docker" : "Podman";
+    $("login-title").textContent = login.loggedIn ? "The registry refused the login." : "The image registry needs a login.";
+    $("login-status").textContent = login.loggedIn
+      ? `${name} is logged in${login.user ? ` as ${login.user}` : ""}, but the registry still refused the download: that login may be for another account, or its token may not have access to these images. Log in again with the token you were given.`
+      : `${name} has no login for the registry yet.`;
+    $("login-cmd").textContent = login.command;
+    $("login-note").textContent = login.engine === "podman"
+      ? "Podman forgets this login when the computer restarts; if setup asks again after a restart, run it again." : "";
+    $("login-error").textContent = login.error || "";
+  }
   $("install-go").textContent = v.needsLogin ? "I have logged in -- try again" : v.installError ? "Try again" : "Install";
   showError("install-error", v.installError);
   $("licences").replaceChildren(el("tr", {}, el("th", {}, "Model"), el("th", {}, "Licence"), el("th", { class: "size" }, "Size")),
@@ -72,7 +90,7 @@ function renderProblems(v) {
     if (p.commands.length) {
       const pre = el("pre", {}, p.commands.join("\n"));
       const copy = el("button", {}, "Copy");
-      copy.addEventListener("click", () => navigator.clipboard.writeText(pre.textContent));
+      copy.addEventListener("click", () => copyFrom(copy, pre.textContent));
       box.append(el("p", { class: "muted" }, "Run in a terminal (it asks for your password), then check again:"), el("div", { class: "cmd" }, pre, copy));
     } else if (p.help) box.append(el("p", { class: "muted" }, p.help));
     return box;
@@ -132,7 +150,26 @@ $("models-cancel").addEventListener("click", () => api.cancel());
 $("check-go").addEventListener("click", () => { $("results").replaceChildren(); act(api.check); });
 $("finish").addEventListener("click", () => act(api.finish));
 for (const b of document.querySelectorAll("[data-back]")) b.addEventListener("click", () => act(() => api.back(b.dataset.back)));
-for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", () => navigator.clipboard.writeText($(b.dataset.copy).textContent));
+for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", () => copyFrom(b, $(b.dataset.copy).textContent));
+
+// The current image: Docker reports bytes per layer (a real bar); Podman
+// prints none, so its bar follows how much the image store has grown against
+// the image's size. Either way the seconds keep counting, so a slow download
+// never looks like a stuck one.
+function showPull(p) {
+  $("pull-progress").hidden = false;
+  const elapsed = p.seconds >= 60 ? `${Math.floor(p.seconds / 60)} min ${Math.round(p.seconds % 60)} s` : `${Math.round(p.seconds)} s`;
+  let pct = null, text;
+  if (p.total > 0) {
+    pct = 100 * p.bytes / p.total;
+    text = `${gb(p.bytes)} of ${gb(p.total)} so far · ${p.layersDone}/${p.layers} layers`;
+  } else if (p.written !== null && p.written !== undefined && p.expected) {
+    pct = Math.min(99, 100 * p.written / p.expected);
+    text = `about ${gb(p.written)} of ${gb(p.expected)}`;
+  } else text = p.line === "already downloaded" ? "already downloaded" : "working";
+  $("pull-bar").style.width = pct === null ? "0" : `${pct.toFixed(1)}%`;
+  $("pull-text").textContent = `Image ${p.index + 1} of ${p.count}: ${text} · ${elapsed}`;
+}
 
 // Progress from the long steps.
 const lastLine = {};
@@ -151,6 +188,7 @@ api.onProgress(p => {
     }
     return;
   }
+  if (p.phase === "pull" && p.seconds !== undefined) showPull(p);
   const log = $("install-log");
   let line = p.message || "";
   if (p.phase === "pull" && p.line) {

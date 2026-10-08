@@ -7,6 +7,7 @@
 // `env` (the command runner, file reads, access checks, the uid) is injectable
 // for the tests.
 const fs = require("node:fs");
+const os = require("node:os");
 const { run } = require("../backend");
 
 const defaultEnv = {
@@ -14,7 +15,24 @@ const defaultEnv = {
   readFile: file => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } },
   canWrite: file => { try { fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK); return true; } catch { return false; } },
   uid: () => process.getuid(),
+  user: () => os.userInfo().username,
+  groups: () => process.getgroups(),          // what THIS session has, not what /etc/group says
 };
+
+// A group the user was added to after this session began: /etc/group lists
+// them, but the running session -- and every program it starts, this app
+// included -- still lacks it until they log out and back in. Seen on the test
+// laptop 2026-10-08: "usermod -aG docker" was asked for again and again.
+function addedButNotActive(name, env) {
+  const line = (env.readFile("/etc/group") || "").split("\n").find(l => l.startsWith(`${name}:`));
+  if (!line) return false;
+  const [, , gid, members] = line.split(":");
+  const listed = (members || "").split(",").map(s => s.trim()).includes(env.user());
+  return listed && !env.groups().includes(Number(gid));
+}
+
+const RELOGIN = "You were added to it, but this session started before that. Log out and back in (if that is not "
+  + "enough, restart the computer), then open Audiobook Studio again.";
 
 // "fedora" | "arch" | "debian" | null, from ID and ID_LIKE.
 function osFamily(osRelease) {
@@ -94,6 +112,9 @@ function amdChecks(cards, env) {
   if (!amd.length) return [];
   const blocked = ["/dev/kfd", ...amd.map(c => c.render)].filter(dev => !env.canWrite(dev));
   if (!blocked.length) return [];
+  if (["render", "video"].some(g => addedButNotActive(g, env))) {
+    return [problem("amd-relogin", "Log out and back in to use the AMD card", `No access to ${blocked.join(", ")} yet. ${RELOGIN}`, [])];
+  }
   return [problem("amd-groups", "This user cannot use the AMD card",
     `No access to ${blocked.join(", ")}. ROCm needs the render and video groups; log out and back in after adding them.`,
     ["sudo usermod -aG render,video $USER"])];
@@ -125,9 +146,15 @@ async function check(engine, cards, env = defaultEnv) {
     const info = await env.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20000 });
     if (info.code !== 0) {
       const denied = /permission denied/i.test(info.out || "");
-      problems.push(denied
-        ? problem("docker-group", "This user may not use Docker", "Add yourself to the docker group, then log out and back in.", ["sudo usermod -aG docker $USER"])
-        : problem("docker-daemon", "The Docker daemon is not running", "", ["sudo systemctl enable --now docker"]));
+      if (denied && addedButNotActive("docker", env)) {
+        problems.push(problem("docker-relogin", "Log out and back in to use Docker", `You are in the docker group. ${RELOGIN}`, []));
+      } else {
+        problems.push(denied
+          ? problem("docker-group", "This user may not use Docker",
+            "Add yourself to the docker group, then log out and back in (or restart the computer): the group only applies to sessions started after it.",
+            ["sudo usermod -aG docker $USER"])
+          : problem("docker-daemon", "The Docker daemon is not running", "", ["sudo systemctl enable --now docker"]));
+      }
       return { ok: false, family, version, problems };
     }
     const compose = await env.run("docker", ["compose", "version"], { timeoutMs: 15000 });
@@ -144,4 +171,4 @@ async function check(engine, cards, env = defaultEnv) {
   return { ok: !problems.length, family, version, problems };
 }
 
-module.exports = { check, osFamily };
+module.exports = { check, osFamily, addedButNotActive };

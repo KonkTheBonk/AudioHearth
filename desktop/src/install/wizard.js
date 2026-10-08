@@ -149,10 +149,17 @@ class Wizard {
     fs.mkdirSync(path.dirname(defaultSocketPath()), { recursive: true, mode: 0o700 });
     await deploy.ensureNetwork(engine, rendered.network);
     const refs = this.refs();
+    const sizeOf = ref => (this.images.images.find(i => i.ref === ref) || {}).size || null;
     for (const [i, ref] of refs.entries()) {
-      report("pull", { message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref });
-      const r = await deploy.pull(engine, ref, p => report("pull", { index: i, count: refs.length, ref, layers: p.layersDone, line: p.line }));
-      if (r.denied) return this.save({ needsLogin: deploy.loginCommand(engine, ref), installError: null });
+      report("pull", { message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref, expected: sizeOf(ref) });
+      const r = await deploy.pull(engine, ref, p => report("pull", { ...p, index: i, count: refs.length, expected: sizeOf(ref) }));
+      if (r.denied) {
+        // Whether the engine has a login at all decides the advice: log in,
+        // or the login it has was refused (wrong account, token without access).
+        const status = await deploy.loginStatus(engine, ref);
+        return this.save({ needsLogin: { command: deploy.loginCommand(engine, ref), engine, ...status,
+          error: r.output.trim().split("\n").filter(l => l.trim()).slice(-3).join("\n") }, installError: null });
+      }
       if (!r.ok) return this.save({ installError: `Could not download ${ref}:\n${r.output.trim().split("\n").slice(-12).join("\n")}`, needsLogin: null });
     }
     report("start", { message: "Starting the model servers" });

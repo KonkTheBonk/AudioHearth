@@ -10,7 +10,7 @@
 //     about finished downloads.
 // Every IPC handler checks which page sent it (senderFrame URL).
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, session, shell } = require("electron");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -763,6 +763,9 @@ function registerSetupIpc() {
   step("cancel", w => { w.cancel(); return w.view(); });
   step("check", w => w.check());
   step("back", (w, to) => w.back(to));
+  // The page's Copy buttons: navigator.clipboard is one of the permissions
+  // this app refuses every page, so the main process copies.
+  step("copy", (_w, text) => { clipboard.writeText(String(text).slice(0, 20000)); return true; });
   step("finish", w => {
     w.finish();
     setImmediate(() => connect().catch(report));        // the install is now the server spec

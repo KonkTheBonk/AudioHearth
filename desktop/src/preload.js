@@ -13,6 +13,7 @@ if (location.protocol === "file:" && location.pathname.endsWith("/pages/setup.ht
     engine: name => call("engine", String(name)), pickFolder: (which, start) => call("pickFolder", String(which), String(start || "")),
     folders: dirs => call("folders", dirs), install: () => call("install"), models: () => call("models"),
     cancel: () => call("cancel"), check: () => call("check"), finish: () => call("finish"), back: step => call("back", String(step)),
+    copy: text => call("copy", String(text)),
     onProgress: callback => ipcRenderer.on("setup:progress", (_event, p) => callback(p)),
   });
 } else if (location.protocol === "file:") {

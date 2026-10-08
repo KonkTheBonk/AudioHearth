@@ -99,6 +99,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Run a command to completion: {code, out, stdout} -- `out` is stdout and
 // stderr together, for logs; `stdout` alone is the answer to parse (podman
 // prints warnings such as "Error descending into path /dev/vboxusb" on stderr).
+// The user's own environment for the commands the app runs (podman, docker,
+// nvidia-smi): an AppImage's launcher puts its bundled libraries first on
+// LD_LIBRARY_PATH and its own folder on PATH, which are the app's, not theirs.
+function hostEnv(base = process.env) {
+  const appdir = base.APPDIR;
+  if (!appdir) return base;
+  const env = { ...base };
+  for (const key of ["PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"]) {
+    if (env[key] === undefined) continue;
+    const kept = env[key].split(":").filter(p => p && !p.startsWith(appdir));
+    if (kept.length) env[key] = kept.join(":"); else delete env[key];
+  }
+  return env;
+}
+
 // onLine (optional): called with each line of output, stdout and stderr, as
 // it arrives -- for progress on long commands (an image pull).
 function run(command, args, { cwd, env, timeoutMs = 120000, onLine = null } = {}) {
@@ -106,7 +121,7 @@ function run(command, args, { cwd, env, timeoutMs = 120000, onLine = null } = {}
     let out = "";
     let stdout = "";
     let child;
-    try { child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] }); }
+    try { child = spawn(command, args, { cwd, env: hostEnv(env || process.env), stdio: ["ignore", "pipe", "pipe"] }); }
     catch (e) { resolve({ code: null, out: e.message, stdout: "" }); return; }
     const timer = setTimeout(() => { out += `\n(timed out after ${Math.round(timeoutMs / 1000)} s)`; child.kill("SIGKILL"); }, timeoutMs);
     const partial = { stdout: "", stderr: "" };
@@ -459,5 +474,5 @@ function findStack(candidates) {
   return null;
 }
 
-module.exports = { HOST, PORT, APP_ID, probe, legacyJobs, isRepo, findRepo, findStack, tail, alive, sleep, run,
+module.exports = { HOST, PORT, APP_ID, probe, legacyJobs, isRepo, findRepo, findStack, tail, alive, sleep, run, hostEnv,
   OwnedServer, ComposeServer };

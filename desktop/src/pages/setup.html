@@ -50,10 +50,14 @@
     <h2>Install the servers</h2>
     <p>Downloads the server images, starts them and checks that each one answers and sees its card. The images are large; this can take a while.</p>
     <div id="login" class="box" hidden>
-      <b>The image registry needs a login.</b>
-      <p>Run this in a terminal and paste the access token you were given when it asks for a password:</p>
+      <b id="login-title">The image registry needs a login.</b>
+      <p id="login-status"></p>
+      <p>Run this in a terminal <b>as yourself, without sudo</b>, and paste the access token you were given when it asks for a password:</p>
       <div class="cmd"><pre id="login-cmd"></pre><button data-copy="login-cmd">Copy</button></div>
+      <p class="note" id="login-note"></p>
+      <details><summary class="note">What the registry said</summary><pre id="login-error"></pre></details>
     </div>
+    <div class="progress" id="pull-progress" hidden><div><i id="pull-bar"></i></div><span id="pull-text"></span></div>
     <pre id="install-log" class="log" hidden></pre>
     <p class="error" id="install-error" hidden></p>
     <div class="actions"><button data-back="folders">Back</button><button id="install-go" class="primary">Install</button></div>

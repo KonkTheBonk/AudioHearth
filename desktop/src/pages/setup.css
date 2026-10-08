@@ -1,4 +1,5 @@
 /* The setup wizard, on the shell page's palette (shell.css). */
+:root { color-scheme: dark; }
 body.setup { place-items: start center; overflow-y: auto; }
 .card.wide { max-width: 760px; text-align: left; }
 header { display: flex; gap: 12px; align-items: center; }
@@ -43,3 +44,4 @@ td.ok { color: #7fd18b; } td.failed { color: var(--danger); }
 .progress i { display: block; height: 100%; width: 0; background: var(--accent); }
 .progress span { font-size: 12px; color: var(--text-2); min-width: 200px; text-align: right; }
 td.size { white-space: nowrap; text-align: right; }
+details pre { margin-top: 6px; }

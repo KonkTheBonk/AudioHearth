@@ -47,39 +47,115 @@ async function ensureNetwork(engine, name) {
 }
 
 const DENIED = /denied|unauthorized|authentication required|requested access to the resource/i;
+const SIZE_UNITS = { B: 1, kB: 1e3, KB: 1e3, MB: 1e6, GB: 1e9, KiB: 1024, MiB: 1048576, GiB: 1073741824 };
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
-// Pull one image by digest. onProgress({ref, layersDone, line}). Resolves
-// {ok, denied, output}: `denied` means the registry wants a login -- the wizard
-// then shows the login step instead of an error.
+// One line of pull output -> {layer, done, total} bytes, or {layer, complete},
+// or null. Docker under a terminal: "61d5a0d738f6: Downloading [==>   ] 45.38MB/158.1MB";
+// Podman builds that draw bars: "Copying blob sha256:abc… 12.3MiB / 45.6MiB".
+function parsePullLine(raw) {
+  const line = raw.replace(ANSI, "").trim();
+  let m = line.match(/^([0-9a-f]{12}): (?:Downloading|Extracting)\s*\[[^\]]*\]\s*([\d.]+)\s*([kKMG]?i?B)\s*\/\s*([\d.]+)\s*([kKMG]?i?B)/);
+  if (m) return { layer: m[1], phase: line.includes("Extracting") ? "extract" : "download",
+    done: Number(m[2]) * (SIZE_UNITS[m[3]] || 1), total: Number(m[4]) * (SIZE_UNITS[m[5]] || 1) };
+  m = line.match(/^([0-9a-f]{12}): (Download complete|Pull complete|Already exists)/);
+  if (m) return { layer: m[1], complete: m[2] };
+  m = line.match(/^Copying blob (?:sha256:)?([0-9a-f]{6,})\S*\s.*?([\d.]+)\s*([KMG]i?B)\s*\/\s*([\d.]+)\s*([KMG]i?B)/);
+  if (m) return { layer: m[1].slice(0, 12), phase: "download", done: Number(m[2]) * (SIZE_UNITS[m[3]] || 1), total: Number(m[4]) * (SIZE_UNITS[m[5]] || 1) };
+  return null;
+}
+
+// Bytes used on the filesystem holding the engine's images: the measure of
+// progress when the engine prints none (Podman's pulls print no bytes).
+async function storageDir(engine) {
+  const r = await run(engine, ["info", "--format", engine === "docker" ? "{{.DockerRootDir}}" : "{{.Store.GraphRoot}}"], { timeoutMs: 30000 });
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+function usedBytes(dir) {
+  for (let d = dir; d && d !== path.dirname(d); d = path.dirname(d)) {
+    try { const s = fs.statfsSync(d); return (s.blocks - s.bfree) * s.bsize; } catch { /* not readable (Docker's root): its parent */ }
+  }
+  return null;
+}
+
+// Pull one image by digest. onProgress({ref, bytes, total, layers, layersDone,
+// written, seconds, line}) at least every 2 s, so the page can show that it
+// moves. Resolves {ok, denied, output}: `denied` means the registry wants a
+// login -- the wizard then shows the login step instead of an error.
+// Run under a pseudo-terminal (`script`), because without one Docker prints a
+// line per layer and no bytes at all (the test laptop showed "image 1 of 3"
+// and nothing else for minutes).
 async function pull(engine, ref, onProgress = () => {}) {
   // Already here (a re-run of setup, a window closed mid-install): a digest
   // names exactly one image, so there is nothing to fetch.
   const present = await run(engine, ["image", "inspect", "--format", "{{.Id}}", ref], { timeoutMs: 30000 });
   if (present.code === 0) {
-    onProgress({ ref, layersDone: 0, line: "already downloaded" });
+    onProgress({ ref, line: "already downloaded", seconds: 0 });
     return { ok: true, denied: false, output: "", present: true };
   }
-  let layersDone = 0;
-  const r = await run(engine, ["pull", ref], {
-    timeoutMs: 4 * 3600 * 1000,
-    onLine: line => {
-      if (/Copying blob .* done|Pull complete|Already exists|skipped: already exists/i.test(line)) layersDone += 1;
-      onProgress({ ref, layersDone, line });
-    },
-  });
-  return { ok: r.code === 0, denied: r.code !== 0 && DENIED.test(r.out), output: r.out };
+  if (!/^[\w./:@-]+$/.test(ref)) throw new Error(`Unexpected image reference ${ref}`);
+  const layers = new Map();
+  const started = Date.now();
+  const dir = await storageDir(engine);
+  const before = dir ? usedBytes(dir) : null;
+  let lastLine = "";
+  const report = () => {
+    let bytes = 0, total = 0, layersDone = 0;
+    for (const l of layers.values()) { bytes += l.done; total += l.total; if (l.complete) layersDone += 1; }
+    const now = dir ? usedBytes(dir) : null;
+    onProgress({ ref, bytes, total, layers: layers.size, layersDone, line: lastLine,
+      written: before !== null && now !== null ? Math.max(0, now - before) : null, seconds: (Date.now() - started) / 1000 });
+  };
+  const timer = setInterval(report, 2000);
+  const viaTerminal = (await run("script", ["--version"], { timeoutMs: 10000 })).code === 0;
+  const [cmd, args] = viaTerminal ? ["script", ["-qfec", `${engine} pull ${ref}`, "/dev/null"]] : [engine, ["pull", ref]];
+  try {
+    const r = await run(cmd, args, {
+      env: { ...process.env, TERM: "xterm-256color", COLUMNS: "120" },
+      timeoutMs: 4 * 3600 * 1000,
+      onLine: line => {
+        const p = parsePullLine(line);
+        if (!p) { const clean = line.replace(ANSI, "").trim(); if (clean) lastLine = clean; return; }
+        const l = layers.get(p.layer) || { done: 0, total: 0 };
+        if (p.complete) { l.complete = true; if (p.complete === "Already exists") l.total = l.done = 0; else l.done = l.total; }
+        else if (p.phase === "download") { l.done = p.done; l.total = p.total; }
+        layers.set(p.layer, l);
+      },
+    });
+    const output = r.out.replace(ANSI, "");
+    return { ok: r.code === 0, denied: r.code !== 0 && DENIED.test(output), output };
+  } finally {
+    clearInterval(timer);
+    report();
+  }
 }
 
-// The login command the wizard shows when a pull is refused.
+// The login command the wizard shows when a pull is refused. Podman's default
+// file (under /run) wins over every other and so also replaces a stale login
+// -- but is forgotten at the next restart, which the page says.
 function loginCommand(engine, ref) {
   const registry = ref.split("/")[0];
   const user = ref.split("/")[1];
   return `${engine} login ${registry} -u ${user}`;
 }
 
-// Setup recreates every container: one it made before may hold a preset or
-// setting this run changed (llama.cpp reads its preset only when it starts),
-// and setup runs with no server open, so nothing is interrupted.
+// Whether the engine has a login for the registry at all: the difference
+// between "log in" and "the login you have was refused". Never reads a secret:
+// Podman reports the user name; for Docker only the presence of an entry.
+async function loginStatus(engine, ref) {
+  const registry = ref.split("/")[0];
+  if (engine === "podman") {
+    const r = await run("podman", ["login", "--get-login", registry], { timeoutMs: 20000 });
+    return r.code === 0 ? { loggedIn: true, user: r.stdout.trim() } : { loggedIn: false };
+  }
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(require("node:os").homedir(), ".docker", "config.json"), "utf8"));
+    const keys = Object.keys(config.auths || {});
+    const has = keys.some(k => /docker\.io|index\.docker\.io/.test(k)) || !!config.credsStore;
+    return { loggedIn: has, user: null };
+  } catch { return { loggedIn: false }; }
+}
+
 async function composeUp(engine, project, file, services = []) {
   const [cmd, args] = engineCli(engine).compose(project, file, ["up", "-d", "--force-recreate", ...services]);
   const r = await run(cmd, args, { cwd: path.dirname(file), timeoutMs: 600000 });
@@ -137,4 +213,4 @@ async function seesGpu(engine, service, kind, vendor = "nvidia") {
   return { ok: r.code === 0 && name !== "no GPU", detail: name };
 }
 
-module.exports = { writeInstall, ensureNetwork, pull, loginCommand, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED };
+module.exports = { writeInstall, ensureNetwork, pull, parsePullLine, loginCommand, loginStatus, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED };

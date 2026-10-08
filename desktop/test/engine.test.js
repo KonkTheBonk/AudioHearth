@@ -11,15 +11,17 @@ const nvidia = [{ id: "nvidia0", vendor: "nvidia", index: 0 }];
 const amd = [{ id: "amd0", vendor: "amd", render: "/dev/dri/renderD128" }];
 
 // answers: {"podman --version": [code, stdout, out?]}; anything unlisted is "not found".
-function machine(osRelease, answers, { writable = true, uid = 1000 } = {}) {
+function machine(osRelease, answers, { writable = true, uid = 1000, groupFile = "", groups = [1000] } = {}) {
   return {
     run: async (cmd, args) => {
       const a = answers[[cmd, ...args].join(" ")];
       return a ? { code: a[0], stdout: a[1], out: a[2] ?? a[1] } : { code: 127, stdout: "", out: `${cmd}: not found` };
     },
-    readFile: () => osRelease,
+    readFile: file => (file === "/etc/group" ? groupFile : osRelease),
     canWrite: () => writable,
     uid: () => uid,
+    user: () => "tester",
+    groups: () => groups,
   };
 }
 const podmanOk = {
@@ -95,4 +97,21 @@ test("distributions are grouped by their package manager", () => {
   assert.equal(osFamily('ID="rhel"\n'), "fedora");
   assert.equal(osFamily('ID=linuxmint\nID_LIKE="ubuntu debian"\n'), "debian");
   assert.equal(osFamily(null), null);
+});
+
+test("added to the docker group but not logged in again: says so, asks for no command", async () => {
+  // The test laptop, 2026-10-08: usermod was asked for again and again until a restart.
+  const answers = { "docker --version": [0, "Docker version 28.5.1"],
+    "docker info --format {{.ServerVersion}}": [1, "", "permission denied while trying to connect to the Docker daemon socket"] };
+  const r = await check("docker", nvidia, machine(FEDORA, answers, { groupFile: "wheel:x:10:tester\ndocker:x:975:tester\n", groups: [1000, 10] }));
+  assert.deepEqual(r.problems.map(p => p.id), ["docker-relogin"]);
+  assert.deepEqual(r.problems[0].commands, []);
+  assert.match(r.problems[0].detail, /Log out and back in/);
+  const fresh = await check("docker", nvidia, machine(FEDORA, answers, { groupFile: "docker:x:975:someone\n" }));
+  assert.deepEqual(fresh.problems.map(p => p.id), ["docker-group"], "not in the group yet: add them");
+});
+
+test("an AMD card after usermod, before logging in again, gets the same advice", async () => {
+  const r = await check("podman", amd, machine(FEDORA, podmanOk, { writable: false, groupFile: "render:x:105:tester\nvideo:x:39:tester\n", groups: [1000] }));
+  assert.deepEqual(r.problems.map(p => p.id), ["amd-relogin"]);
 });
