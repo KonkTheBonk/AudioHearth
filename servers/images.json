@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.3.3",
+ "release": "0.3.4",
  "app_version": "0.3.3",
  "images": [
   {
@@ -8,9 +8,9 @@
    "kind": "studio",
    "vendor": null,
    "port": 8000,
-   "tag": "studio-a5f571d",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:e12ce251a883631ed13449a9afe03258b045af48bb02f7581d4b7a0e7379052b",
-   "size": 2553845333,
+   "tag": "studio-25c5775",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:edcedea6eb8b036e020aa17f77a6548b6b62b83efd5d637a50297874c3207f86",
+   "size": 2553849428,
    "models": []
   },
   {
