@@ -1,15 +1,15 @@
 {
  "schema": 1,
- "app_version": "0.1.2",
+ "app_version": "0.2.0",
  "images": [
   {
    "id": "studio",
    "kind": "studio",
    "vendor": null,
    "port": 8000,
-   "tag": "studio-70bd30f",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:6f9b8de5633b1d47219426a3486a2e927c2bb8a5a50e99e19208d663ada89a76",
-   "size": 2553756756,
+   "tag": "studio-c3c076f",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:836c52f169a44c7b2b700d1928e45620b674581356ca1b5af0269f25a87d1f92",
+   "size": 2553784916,
    "models": []
   },
   {
@@ -68,9 +68,9 @@
    "vendor": "nvidia",
    "port": 8090,
    "vram_gib": 7,
-   "tag": "qwen3-tts-cuda-3b99628",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:7f2515315fad620737733f759f767d6f69fbfea3019dc83c65fb45a090f6ed16",
-   "size": 9112660706,
+   "tag": "qwen3-tts-cuda-c3c076f",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:2398cc9f00abd501114f0023acc01120978e21325aea7ca2a64479c82ff6fa0b",
+   "size": 9112661731,
    "torch": {
     "torch": "2.9.1+cu128",
     "cuda": "12.8",
@@ -97,9 +97,9 @@
    "vendor": "amd",
    "port": 8090,
    "vram_gib": 7,
-   "tag": "qwen3-tts-rocm-3b99628",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:ab43a4dfc9e43d6b660256f31409c1b4281b3a8c03da78335f6724527a048955",
-   "size": 7615473234,
+   "tag": "qwen3-tts-rocm-c3c076f",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:71153a6d56c72ed58d030f9b01b31c810e3dc71e2ad069b762a9d1d18d4d20a9",
+   "size": 7615474253,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
     "cuda": null,
