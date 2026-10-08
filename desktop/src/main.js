@@ -10,7 +10,7 @@
 //     about finished downloads.
 // Every IPC handler checks which page sent it (senderFrame URL).
 
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, powerSaveBlocker, session, shell } = require("electron");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -721,6 +721,49 @@ async function activity() {
   return legacy && legacy.length ? { jobs: legacy, busy: null } : null;
 }
 
+// -- keeping the computer awake ---------------------------------------------
+// While a job runs (or, on a worker, while it serves requests and for a while
+// after), the computer must not suspend: a sleeping laptop stops the book, and
+// a sleeping worker strands every call it was answering. Two locks, because
+// desktops differ: logind's (systemd-inhibit -- KDE, GNOME, niri's idle
+// daemons and `systemctl suspend` all respect it; no root needed) and
+// Electron's own, for desktops that ask their power manager instead. Only
+// SLEEP is blocked: the screen may still turn off.
+const WORKER_AWAKE_AFTER_MS = 10 * 60000;   // a gap between stages is not the end of a book
+let awake = null;            // {child, blocker, why} while held
+let workerLastBusy = 0;
+
+function keepAwake(why) {
+  if (why && awake && awake.why === why) return;
+  if (awake) {
+    try { awake.child && awake.child.kill(); } catch { /* gone */ }
+    try { if (powerSaveBlocker.isStarted(awake.blocker)) powerSaveBlocker.stop(awake.blocker); } catch { /* gone */ }
+    awake = null;
+  }
+  if (!why) return;
+  let child = null;
+  try {
+    child = require("node:child_process").spawn("systemd-inhibit",
+      // Held by `tail --pid`, which ends with this process: a crashed app must
+      // not keep the computer awake forever.
+      ["--what=sleep", "--who=Audiobook Studio", `--why=${why}`, "--mode=block", "tail", `--pid=${process.pid}`, "-f", "/dev/null"],
+      { stdio: "ignore" });
+    child.on("error", () => {});              // no systemd: Electron's lock alone
+  } catch { child = null; }
+  awake = { child, blocker: powerSaveBlocker.start("prevent-app-suspension"), why };
+}
+
+async function awakeTick() {
+  if (quitting) return keepAwake(null);
+  if (workerInstall) {
+    if (workerStatus && workerStatus.in_flight) workerLastBusy = Date.now();
+    return keepAwake(Date.now() - workerLastBusy < WORKER_AWAKE_AFTER_MS ? "Lending its graphics cards to another Audiobook Studio" : null);
+  }
+  const a = attached ? await activity().catch(() => null) : null;
+  const n = a ? a.jobs.length : 0;
+  keepAwake(a && (n || a.busy) ? (a.busy ? `${a.busy[0].toUpperCase()}${a.busy.slice(1)}` : `${n} job${n === 1 ? "" : "s"} running`) : null);
+}
+
 async function waitWhile(pred, timeoutMs, pollMs = 1000) {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until && await pred()) await backend.sleep(pollMs);
@@ -1238,6 +1281,7 @@ if (!electronLock || !claimInstance()) {
   app.exit(0);
 } else {
   app.on("will-quit", () => {
+    keepAwake(null);
     releaseInstance();
     if (controller) controller.stop().catch(() => {});
   });
@@ -1259,6 +1303,7 @@ if (!electronLock || !claimInstance()) {
     app.on("web-contents-created", (_event, contents) => secure(contents));
     buildMenu();
     createWindow();
+    setInterval(() => awakeTick().catch(() => {}), 15000);
     // Before anything is found or started: a server left running as a
     // container is adopted below, and needs the controller from its first call.
     if (TEST.setup) { showSetup(); return; }

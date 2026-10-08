@@ -500,6 +500,12 @@ def release_dedicated(progress_callback=None) -> list:
 # waiting for it) plus the call's duration at the card's current load. A card
 # never measured is tried as soon as it is idle; with nothing measured at all
 # the pick is the old one: fewest calls in flight.
+#
+# What it learned is kept in <state>/llm_speeds.json and read back at the first
+# pick after a restart: a stage that sends all its calls at once (character
+# extraction) placed them before any answer came back, so a freshly restarted
+# app spread its first wave by count -- the R9700 ran dry while the 4070 still
+# had five calls queued (2026-10-08).
 _inflight: dict = {}
 _speed: dict = {}
 _length: dict = {}
@@ -525,6 +531,44 @@ _room_lock = threading.Lock()
 
 # How long a stage waits for someone else's in-flight answer before giving up.
 MAKE_ROOM_TIMEOUT = 900.0
+
+
+_learned = {"loaded": False}
+
+
+def _learned_path():
+    import app_paths
+    return app_paths.state("llm_speeds.json")
+
+
+def _load_learned() -> None:
+    """What earlier runs measured, once per process. Caller holds _pool_lock.
+    Anything unreadable is ignored: the balancer then learns again."""
+    if _learned["loaded"]:
+        return
+    _learned["loaded"] = True
+    try:
+        data = json.loads(_learned_path().read_text(encoding="utf-8"))
+        for url, by_n in (data.get("speed") or {}).items():
+            seen = _speed.setdefault(url, {})
+            for n, v in by_n.items():
+                seen.setdefault(int(n), float(v))
+        for label, v in (data.get("length") or {}).items():
+            _length.setdefault(label, float(v))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def _save_learned() -> None:
+    """Caller holds _pool_lock. Best effort: a read-only state folder only
+    means the next restart learns again."""
+    try:
+        import fileio
+        fileio.atomic_write_text(_learned_path(), json.dumps(
+            {"speed": {u: {str(n): round(v, 2) for n, v in by_n.items()} for u, by_n in _speed.items()},
+             "length": {k: round(v) for k, v in _length.items()}}, indent=1))
+    except (OSError, ValueError):
+        pass
 
 
 def _expected_tokens(label: str) -> float:
@@ -566,6 +610,7 @@ def _plan(backends: list, label: str, now: float) -> tuple:
     """("start", url) or ("wait", url): where this call should go now. Caller
     holds _pool_lock."""
     import heapq
+    _load_learned()
     tokens = _expected_tokens(label)
     best = None
     for b in backends:
@@ -650,6 +695,8 @@ def _note_speed(url: str, tok_s, n_tokens=None, label: str = None) -> None:
         if label and n_tokens:
             before = _length.get(label)
             _length[label] = n_tokens if before is None else before + SPEED_WEIGHT * (n_tokens - before)
+        _load_learned()          # merge what an earlier run knew before writing over it
+        _save_learned()
 
 
 def make_room(url: str, model: str, progress_callback=None, timeout: float = MAKE_ROOM_TIMEOUT) -> None:
