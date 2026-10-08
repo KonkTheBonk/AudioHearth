@@ -135,6 +135,24 @@ def test_adding_a_worker_puts_its_servers_in_the_pools_and_removing_takes_them_o
         raise AssertionError("a wrong token was accepted")
 
 
+def test_breeze_narration_uses_a_worker_whose_mirror_holds_fewer_voices_than_the_project():
+    # The project has voices; the worker's mirror has none yet (they are sent
+    # per request). Counting them skipped every worker card as "bound to a
+    # different project" (found on the laptop, 2026-10-08).
+    import audio_backend
+    import breeze_narration
+    audio_backend.set_active(PROJECT, "breeze")
+    _voice("breeze", "Book One/main/Ada/neutral", b"RIFF-ada")
+    endpoints.set_backends("breeze", [])
+    workers.add(ADDRESS, TOKEN)
+    try:
+        messages = []
+        chosen = breeze_narration.pool(lambda p: messages.append(p["message"]))
+        assert chosen == [f"{ADDRESS}/s/breeze-tts-nvidia0"], (chosen, messages)
+    finally:
+        workers.remove(ADDRESS)
+
+
 def test_a_breeze_batch_on_a_worker_leaves_its_clips_in_this_project():
     workers.add(ADDRESS, TOKEN)
     url = f"{ADDRESS}/s/breeze-tts-nvidia0"

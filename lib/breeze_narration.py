@@ -53,6 +53,7 @@ import text_chunking
 import tts
 import voice_packs
 import voice_paths
+import workers
 
 # When a dialogue line has no direction (4% of Zenith's), its emotion tag
 # becomes one. Delivery only -- never identity, which is the anchor's job.
@@ -247,6 +248,14 @@ def pool(progress_callback=None) -> list:
     chosen = []
     for url in breeze_tts.servers():
         try:
+            # A worker's mirror is a cache filled per request (workers.prepare),
+            # not the project: its count says nothing about which project it
+            # serves (each request names its own). Counting it skipped every
+            # worker card as "bound to a different project". It must answer.
+            if workers.for_url(url):
+                breeze_tts.health(base_url=url)
+                chosen.append(url)
+                continue
             serving = len(breeze_tts.list_voices(base_url=url))
         except tts.TTSError as e:
             report(f"Breeze server {url}: not used for this run -- {e}")
