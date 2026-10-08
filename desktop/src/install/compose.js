@@ -18,7 +18,7 @@
 // Both projects share the network "audiobook" (the app creates it), so the web
 // app reaches a model server as http://<service>:<port>; every model server is
 // also published on 127.0.0.1 for the wizard's own checks. The web app gets no
-// engine socket, no GPU and no host network -- only 127.0.0.1:8000.
+// engine socket and no host network -- only 127.0.0.1:8000; NVIDIA cards only to be read.
 //
 // Per-service settings are the development machine's (servers/docker-compose.yaml),
 // where each was found; comments there say why.
@@ -192,7 +192,17 @@ function studioService(plan) {
     // Started and stopped by the desktop app, which offers a restart after a
     // crash; an automatic restart would be an instance the app does not own.
     restart: "no",
-  }, common(plan, null));
+  }, common(plan, null), nvidiaForMonitoring(plan));
+}
+
+// The web app runs nothing on a GPU, but reads every NVIDIA card through NVML
+// (which the toolkit injects with the device): the GPU meters, the LLM and TTS
+// Setup's VRAM bars and measurements. Without it the laptop's LLM Setup said
+// "Card not found" and drew a false "over its memory" (2026-10-08). AMD cards
+// are read from sysfs, which every container sees.
+function nvidiaForMonitoring(plan) {
+  return (plan.cards || []).some(c => c.vendor === "nvidia" && (c.kinds || []).length)
+    ? { devices: ["nvidia.com/gpu=all"] } : {};
 }
 
 function validate(plan) {

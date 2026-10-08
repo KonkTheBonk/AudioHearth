@@ -72,7 +72,7 @@ test("the web app gets the books, its state and the controller, and nothing more
   assert.deepEqual(s.ports, ["127.0.0.1:8000:8000"]);
   assert.equal(s.network_mode, undefined);
   assert.equal(s.pid, undefined);
-  assert.equal(s.devices, undefined, "no GPU");
+  assert.deepEqual(s.devices, ["nvidia.com/gpu=all"], "NVIDIA cards to read (NVML): the meters and VRAM bars");
   assert.ok(!s.volumes.some(v => /podman\.sock|docker\.sock/.test(v)), "no engine socket");
   assert.ok(s.volumes.includes("/run/user/1000/audiobook-studio:/run/audiobook"));
   assert.ok(s.volumes.includes("/home/tester/Audiobooks:/projects"));
@@ -95,6 +95,11 @@ test("the state tells the server which servers exist and where", () => {
   assert.match(out.files["llm/presets-nvidia0.ini"], /^parallel = 4$/m, "16 GB, three other servers, a desktop");
   assert.match(out.files["llm/presets-nvidia0.ini"], /^ctx-size = 240000$/m, "60k a worker");
   assert.deepEqual(out.links, { "llm/active-nvidia0.ini": "presets-nvidia0.ini" });
+});
+
+test("a machine with only AMD cards gives the web app no device at all", () => {
+  const amdOnly = laptop({ cards: [{ id: "amd0", vendor: "amd", label: "R9700", vram_mib: 32624, render: "/dev/dri/renderD128", kinds: ["llm", "breeze"] }] });
+  assert.equal(parse(render(amdOnly).files["compose.studio.yaml"]).services.studio.devices, undefined, "sysfs is enough");
 });
 
 test("an AMD card gets its own render node, ROCm settings and MIOpen caches", () => {

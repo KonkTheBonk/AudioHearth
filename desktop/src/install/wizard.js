@@ -144,6 +144,13 @@ class Wizard {
     const { engine, installDir } = this.state;
     const rendered = compose.render(this.plan());
     const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
+    // Installing again (an update): a web-app container left from before
+    // would start on the old image -- take it down; the next start makes a new one.
+    const studioFile = path.join(installDir, "compose.studio.yaml");
+    if (fs.existsSync(studioFile)) {
+      report("files", { message: "Removing the previous web-app container" });
+      await deploy.composeDown(engine, rendered.studioProject, studioFile);
+    }
     report("files", { message: "Writing the install folder" });
     deploy.writeInstall(installDir, rendered);
     fs.mkdirSync(path.dirname(defaultSocketPath()), { recursive: true, mode: 0o700 });

@@ -10,10 +10,20 @@ const { run, sleep } = require("../backend");
 // render()'s output into the install folder. Files are replaced whole (temp +
 // rename); folders the user's data lives in -- models/, llm/custom/, cache/,
 // state/home -- are created if missing and never emptied.
+const MERGED = new Set(["state/config.json"]);
+
 function writeInstall(installDir, rendered) {
   for (const dir of rendered.dirs) fs.mkdirSync(path.join(installDir, dir), { recursive: true });
-  for (const [rel, text] of Object.entries(rendered.files)) {
+  for (const [rel, generated] of Object.entries(rendered.files)) {
     const file = path.join(installDir, rel);
+    let text = generated;
+    // The server's own settings (the loaded project, the book, ...) live in
+    // config.json beside what setup sets: an update keeps them and changes
+    // only setup's keys.
+    if (MERGED.has(rel)) {
+      try { text = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...JSON.parse(generated) }, null, 2) + "\n"; }
+      catch { /* none yet, or unreadable: setup's own */ }
+    }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(`${file}.tmp`, text);
     fs.renameSync(`${file}.tmp`, file);

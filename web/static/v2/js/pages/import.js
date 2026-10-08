@@ -37,6 +37,9 @@ async function refresh() {
 function draw() {
   if (!root?.isConnected) return;
   const hasBook = st.hasText || st.volumes.length > 0;
+  // A redraw replaces the chapter list, which put it back at the top after
+  // every tick (laptop test, 2026-10-08): keep where it was.
+  const listScroll = root.querySelector("#ch-scroll")?.scrollTop || 0;
   root.innerHTML = `
   <div class="page-head"><div><div class="kicker">Step 1</div><h1>Import</h1>
     <p class="lede">Bring the book in, split it into chapters, and choose which ones to narrate.</p></div>
@@ -50,6 +53,8 @@ function draw() {
     ${verifyCallout()}
     ${st.chapters.length ? chaptersCard() : ""}
   </div>`;
+  const listEl = root.querySelector("#ch-scroll");
+  if (listEl) listEl.scrollTop = listScroll;
 }
 
 // -- the serial ---------------------------------------------------------------
@@ -181,15 +186,17 @@ function chaptersCard() {
   }).join("");
   return `<div class="card">
     <div class="card-head"><h2>Chapters</h2>
-      <span class="sub">${list.length} detected${skipped ? ` · ${skipped} skipped` : ""} — untick chapters you have already read or heard; they are left out of every later step</span>
+      <span class="sub">${list.length} detected${skipped ? ` · ${skipped} skipped` : ""} — untick chapters you have already read or heard; they are left out of every later step. Shift-click ticks or unticks a range.</span>
       ${tip("Skipping never relabels a unit that touches no skipped chapter, so finished work stays valid. A unit that mixes kept and skipped chapters is cut to the kept ones.")}
       <span class="spacer"></span>
+      ${app.readOnly ? "" : `<button class="btn sm" id="ch-all" title="Process every chapter">Include all</button>
+      <button class="btn sm" id="ch-none" title="Untick every chapter, then tick the ones to process">Untick all</button>`}
       <div class="search" style="width:220px">${I.search}<input class="input" id="ch-filter" value="${esc(chapterQuery)}" placeholder="Filter chapters"></div>
       ${multi ? `<select class="input" id="ch-book" style="width:120px"><option value="all">All books</option>${st.volumes.map(v =>
         `<option value="${v.volume}" ${chapterBook === String(v.volume) ? "selected" : ""}>Book ${v.volume}</option>`).join("")}</select>` : ""}
     </div>
     ${skipNote ? `<div class="sel-bar" style="background:var(--surface-2);border-bottom-color:var(--border)">${skipNote}</div>` : ""}
-    <div class="scroll-y" style="max-height:560px"><table class="t">
+    <div class="scroll-y" id="ch-scroll" style="max-height:560px"><table class="t">
       <thead><tr><th style="width:56px">Incl.</th><th style="width:70px;text-align:right">#</th><th>Heading</th><th style="width:100px;text-align:right">Words</th>${edited.size ? "<th style=\"width:110px\"></th>" : ""}</tr></thead>
       <tbody>${rows || `<tr><td colspan="5" class="empty">No chapters match.</td></tr>`}</tbody></table></div>
   </div>`;
@@ -205,8 +212,23 @@ function toggleSkip(pos, include, shift) {
   skipTimer = setTimeout(saveSkips, 400);
 }
 
+function setAllSkipped(skip) {
+  for (const c of st.chapters) c.skip = skip;
+  lastSkipPos = null;
+  draw();
+  clearTimeout(skipTimer);
+  skipTimer = setTimeout(saveSkips, 400);
+}
+
 async function saveSkips() {
   const skipped = st.chapters.filter(c => c.skip).map(c => [c.volume || 1, c.index]);
+  // A book keeps at least one chapter (the server refuses none): after
+  // "Untick all", nothing is saved until the first chapter is ticked.
+  if (skipped.length === st.chapters.length) {
+    skipNote = "Now tick the chapters to process -- shift-click ticks a range. Nothing is saved until at least one is ticked.";
+    draw();
+    return;
+  }
   try {
     const r = await api("/api/chapters/skip", { json: { skipped } });
     st.chapters = r.chapters;
@@ -421,6 +443,8 @@ document.addEventListener("click", async e => {
     return;
   }
   if ((b = hit("[data-skip-pos]"))) toggleSkip(Number(b.dataset.skipPos), b.checked, e.shiftKey);
+  if (hit("#ch-all")) setAllSkipped(false);
+  if (hit("#ch-none")) setAllSkipped(true);
 });
 
 document.addEventListener("change", e => {

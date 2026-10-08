@@ -42,6 +42,9 @@ const TEST = !app.isPackaged ? {
   setup: process.env.AUDIOBOOK_DESKTOP_SETUP === "1",
   // images: another images.json than the checkout's (a test image list).
   images: process.env.AUDIOBOOK_DESKTOP_TEST_IMAGES || null,
+  // menuSetup: "Set up this machine…" this many ms after the first Studio
+  // page opens -- the native menu cannot be clicked by a test driver.
+  menuSetup: Number(process.env.AUDIOBOOK_DESKTOP_TEST_MENU_SETUP_MS) || null,
 } : {};
 if (TEST.userData) app.setPath("userData", TEST.userData);
 
@@ -206,6 +209,37 @@ function getWizard() {
   return wizard;
 }
 
+// From the menu: setup recreates every container, so the server and its
+// model servers stop first, on a restart's terms (a running job is asked
+// about, never cut off silently). A finished setup reopens at Install with
+// the earlier choices: installing again updates the images and keeps the
+// downloaded models -- how an install gets a new release.
+async function setupFromMenu() {
+  const s = server;
+  if (!s && attached) {
+    await ask({ type: "info", title: "Set up this machine", message: "This window did not start the server it shows.",
+      detail: "Stop that server first, then run setup.", buttons: ["OK"], defaultId: 0 });
+    return;
+  }
+  if (s) {
+    stopMonitor();
+    const choice = await clearToStop(s, "setup");
+    if (choice === "cancel") { backToStudio(); return; }
+    if (choice === "stop" && server === s) {
+      if (s instanceof backend.ComposeServer) await stopModelServers(s);
+      showShell({ state: "stopping", title: "Stopping the server…" });
+      s.onExit = null;
+      server = null;
+      seenStudio = false;
+      try { await s.stop(); }
+      catch (err) { return failed("The server could not be stopped", `${err.message}\n\nSetup needs it stopped.`, { canOpenLog: true }); }
+    }
+  }
+  const w = getWizard();
+  if (w.state.step === "done") w.back("install");
+  showSetup();
+}
+
 function showSetup() {
   attached = false;
   stopMonitor();
@@ -326,6 +360,7 @@ function openStudio(identity) {
   seenStudio = true;
   status = { state: "studio" };
   win.loadURL(`${ORIGIN}/`);
+  if (TEST.menuSetup) { const ms = TEST.menuSetup; TEST.menuSetup = null; setTimeout(() => setupFromMenu().catch(report), ms); }
   startMonitor();
   buildMenu();
 }
@@ -450,7 +485,7 @@ async function ask(options) {
 // sure nothing is lost without the user saying so. Returns "stop", "detach"
 // (quit only: leave it running) or "cancel".
 async function clearToStop(s, purpose) {
-  const verb = purpose === "quit" ? "quit" : "restart";
+  const verb = purpose === "quit" ? "quit" : purpose === "setup" ? "run setup" : "restart";
   // While a dialog or a wait was open the server may have died ("stop":
   // nothing left to stop) or the user started another one ("cancel": that
   // one is not what they asked to stop).
@@ -462,7 +497,7 @@ async function clearToStop(s, purpose) {
     if (a && a.busy) {
       const r = await ask({ type: "warning", title: `${a.busy} is in progress`, message: `${a.busy[0].toUpperCase()}${a.busy.slice(1)} is in progress.`,
         detail: "It recreates the model servers and cannot be interrupted safely.",
-        buttons: purpose === "quit" ? [`Wait for it, then quit`, "Keep running in the background", "Cancel"] : [`Wait for it, then restart`, "Cancel"],
+        buttons: purpose === "quit" ? [`Wait for it, then quit`, "Keep running in the background", "Cancel"] : [`Wait for it, then ${verb}`, "Cancel"],
         defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
       if (r === (purpose === "quit" ? 2 : 1)) return "cancel";      // the user's Cancel stands, whatever happened meanwhile
       if (changed()) return changed();
@@ -482,8 +517,8 @@ async function clearToStop(s, purpose) {
         detail: purpose === "quit"
           ? `${describeJobs(a.jobs)}\n\nKeep the server running in the background and the job carries on; `
             + "opening Audiobook Studio again picks it back up. Or stop the job: what it finished so far is kept."
-          : `${describeJobs(a.jobs)}\n\nRestarting stops it; what it finished so far is kept.`,
-        buttons: purpose === "quit" ? ["Keep running in the background", "Stop the job and quit", "Cancel"] : ["Stop the job and restart", "Cancel"],
+          : `${describeJobs(a.jobs)}\n\n${purpose === "setup" ? "Running setup" : "Restarting"} stops it; what it finished so far is kept.`,
+        buttons: purpose === "quit" ? ["Keep running in the background", "Stop the job and quit", "Cancel"] : [`Stop the job and ${verb}`, "Cancel"],
         defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
       if (r === (purpose === "quit" ? 2 : 1)) return "cancel";      // the user's Cancel stands, whatever happened meanwhile
       if (changed()) return changed();
@@ -680,8 +715,8 @@ function buildMenu() {
       { label: "Restart the server", enabled: !!server, click: () => restartServer().catch(report) },
       { label: "Open the server log", enabled: !!server || fs.existsSync(LOG_FILE()), click: () => openLog() },
       { label: "Choose the server folder…", click: () => chooseFolderFromMenu().catch(report) },
-      // Setup changes the containers: not while this window shows a server.
-      { label: "Set up this machine…", enabled: !attached && !server, click: () => showSetup() },
+      // Also how an install is updated to a new release (setupFromMenu).
+      { label: "Set up this machine…", click: () => setupFromMenu().catch(report) },
       { type: "separator" },
       { role: "quit" },
     ] },
