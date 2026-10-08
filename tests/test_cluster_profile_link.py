@@ -34,6 +34,9 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import character_modeling as cm  # noqa: E402
 
+# B2 asks the LLM pool how many calls it serves at once; never the live servers here.
+cm.llm.parallel_slots = lambda *a, **k: 4
+
 NOTE = """---
 character: {name}
 aliases: []
@@ -224,6 +227,52 @@ def test_a_fallback_page_is_consolidated_again_by_the_next_run():
     assert calls == [1], "the fallback page was reused instead of consolidated"
     text = page.read_text(encoding="utf-8")
     assert cm.FALLBACK_MARK not in text and "a real arc" in text, text
+
+
+def test_consolidation_runs_in_parallel_and_keeps_the_clusters_order():
+    """B2 ran one call at a time (written for a single 256k slot); on a full
+    book over three cards that was 41 consolidations back to back on one card.
+    In parallel, characters.json must still list the clusters in order, and
+    each cluster must record the page it produced -- recorded by the caller,
+    since a worker thread setting it raced the checkpoint being serialized."""
+    import threading
+    import time as _time
+    v = Path(tempfile.mkdtemp())
+    names = ["Anna", "Boris", "Clara", "Dmitri", "Elena", "Fyodor"]
+    d = v / "book" / "Chapter Book 1 1"
+    d.mkdir(parents=True)
+    for name in names:
+        (d / f"{name}.md").write_text(NOTE.format(name=name), encoding="utf-8")
+    notes = cm.read_character_notes(v, "book")
+    order = {n["character"]: i for i, n in enumerate(notes)}
+    clusters = [{"canonical_name": name, "members": [order[name]]} for name in names]
+    cm._save_clusters_checkpoint(v, "book", notes, clusters, cm.CLUSTERS_FROM_LLM)
+
+    lock, running, peak = threading.Lock(), [0], [0]
+    def consolidate(member_notes, *a, **k):
+        name = member_notes[0]["character"]
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        _time.sleep(0.05 * (len(names) - names.index(name)))      # the first finishes last
+        with lock:
+            running[0] -= 1
+        return {"name": f"{name} the Elder", "aliases": [], "age": "unknown", "sex": "female",
+                "voice_description": "an old woman", "character_arc": "arc"}
+
+    original = cm.consolidate_character
+    guard = no_tts_guard()
+    cm.consolidate_character = consolidate
+    try:
+        cm.run_phase_b(v, "book", progress_callback=lambda e: None, skip_existing=True)
+    finally:
+        cm.consolidate_character = original
+        cm.resource_monitor.ensure_tts_not_loaded = guard
+    assert peak[0] == 4, f"{peak[0]} at once, the pool serves 4"
+    cast = json.loads((v / "book" / "characters.json").read_text(encoding="utf-8"))
+    assert [c["name"] for c in cast] == [f"{n} the Elder" for n in names], [c["name"] for c in cast]
+    saved = json.loads((v / "book" / ".clusters.json").read_text(encoding="utf-8"))
+    assert [c.get("profile_name") for c in saved["clusters"]] == [f"{n} the Elder" for n in names], saved["clusters"]
 
 
 def test_a_checkpoint_survives_the_book_moving():

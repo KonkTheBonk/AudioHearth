@@ -2049,13 +2049,13 @@ def run_phase_b(
         progress_callback({"message": f"Phase B1: kept {stabilized} established canonical name(s) that clustering would have renamed."})
         _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
 
-    # BIG_CONTEXT_MODEL is configured with parallel=1 (one slot holding the
-    # full 256k context, see llm.py) -- there's only ever one request in
-    # flight server-side no matter how many client threads submit, so this
-    # runs sequentially rather than pretending resource_monitor's VRAM math
-    # picks a real degree of concurrency here.
-    workers = 1
-    progress_callback({"message": f"Phase B2: consolidating {len(clusters)} character(s) sequentially (single-slot context)..."})
+    # One call per character, as many at once as the pool has slots. This ran
+    # one at a time while BIG_CONTEXT_MODEL was a single 256k slot; it is the
+    # pooled preset now (every card's workers), and a consolidation prompt fits
+    # one of its slots. Measured on a full book over three cards (2026-10-08):
+    # 41 consolidations back to back on one card, ~16 min, every other card idle.
+    workers = max(1, min(llm.parallel_slots(llm.BIG_CONTEXT_MODEL), len(clusters)))
+    progress_callback({"message": f"Phase B2: consolidating {len(clusters)} character(s), {workers} at a time..."})
 
     # Built once: it parses every consolidated page, and it is the fallback that
     # reattaches a cluster to a page filed under a different name.
@@ -2064,17 +2064,16 @@ def run_phase_b(
     def process(cluster):
         member_notes = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
         if not member_notes:
-            return None, False
+            return None, False, None
         canonical_name = cluster.get("canonical_name") or member_notes[0].get("character", "unknown")
         existing_path = _find_cluster_note(characters_dir, cluster, canonical_name,
                                            member_notes, notes_by_hash)
         if skip_existing and existing_path is not None:
             existing = _parse_final_note(existing_path)
             if existing and existing.get("member_notes_hash") == _hash_notes(member_notes):
-                # Pin the link now, so a page found the slow way (by content)
-                # is found the exact way next run.
-                cluster["profile_name"] = existing.get("name") or canonical_name
-                return existing, True
+                # Pin the link (by the caller), so a page found the slow way
+                # (by content) is found the exact way next run.
+                return existing, True, existing.get("name") or canonical_name
         profile = consolidate_character(member_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
         fallback = profile is None
         if fallback:
@@ -2097,11 +2096,11 @@ def run_phase_b(
         profile["chapters_present"] = sorted({str(n.get("chapter")) for n in member_notes}, key=str)
         profile.update(compute_disagreement(member_notes))
         write_final_character_note(vault_path, book_name, profile, member_notes, fallback=fallback)
-        # Record which page this cluster produced. Everything that later looks
-        # a consolidated character up keys off this, instead of re-deriving it
-        # from a name the next run may pick differently.
-        cluster["profile_name"] = profile.get("name") or canonical_name
-        return profile, False
+        # Which page this cluster produced. Everything that later looks a
+        # consolidated character up keys off it, instead of re-deriving it from
+        # a name the next run may pick differently. Recorded by the caller: this
+        # runs in a worker thread while the caller serializes `clusters`.
+        return profile, False, profile.get("name") or canonical_name
 
     # Written after *every* cluster, not just once at the end -- found live
     # that a job killed mid-B2 (a server restart while consolidation was
@@ -2158,16 +2157,17 @@ def run_phase_b(
         return base
 
     profiles = []
+    by_position = {}    # cluster index -> profile: characters.json keeps the clusters' order
     reused = 0
     start = time.monotonic()
     completed = 0
     with ThreadPoolExecutor(max_workers=workers) as executor:
         future_to_cluster = {}
-        for c in clusters:
+        for position, c in enumerate(clusters):
             if cancel_event is not None and cancel_event.is_set():
                 progress_callback({"message": "Phase B2 cancelled -- not submitting further clusters."})
                 break
-            future_to_cluster[executor.submit(process, c)] = c
+            future_to_cluster[executor.submit(process, c)] = position
         for future in as_completed(future_to_cluster):
             # Checked HERE as well as in the submission loop above, which is
             # the only place it used to be checked. Submission queues every
@@ -2188,7 +2188,7 @@ def run_phase_b(
                 break
             completed += 1
             try:
-                profile, was_reused = future.result()
+                profile, was_reused, profile_name = future.result()
             except Exception as e:
                 progress_callback({
                     "message": f"[{completed}/{len(clusters)}] consolidation failed: {e!r}",
@@ -2196,7 +2196,9 @@ def run_phase_b(
                 })
                 continue
             if profile:
-                profiles.append(_merged(profile))
+                clusters[future_to_cluster[future]]["profile_name"] = profile_name
+                by_position[future_to_cluster[future]] = _merged(profile)
+                profiles = [by_position[i] for i in sorted(by_position)]
                 fileio.atomic_write_text(db_path, json.dumps(profiles, indent=2, ensure_ascii=False))
                 # Persist the cluster -> page link the same way and at the same
                 # moment as characters.json: incrementally, so a run killed part
