@@ -83,6 +83,8 @@ class FakeAgent(BaseHTTPRequestHandler):
                                           "restarted": True, "measured_mib": 9000} for s, e in body["cards"].items()]})
         if self.path == "/setup/services":
             return self._json({"started": body["start"], "stopped": body["stop"]})
+        if self.path == "/setup/restart":
+            return self._json({"restarted": [s["service"] for s in WORKER_SERVICES if (s["kind"] == "llm") == (body["kind"] == "llm")]})
         return self._json({"detail": "no"}, 404)
 
 
@@ -220,6 +222,31 @@ def test_the_topology_shows_every_computer_its_cards_and_what_each_server_is_doi
     qwen = next(s for s in by_card["Radeon AI PRO R9700"]["services"] if s["kind"] == "tts")
     assert qwen["running"] is False
     assert by_card["RTX 4070 Ti SUPER"]["total_mib"] == 16384
+
+
+def test_the_emergency_stop_reaches_every_worker_and_one_that_is_off_is_only_reported():
+    _reset()
+    gone = {"id": "x", "address": "http://127.0.0.1:9", "token": TOKEN, "label": "gone", "services": []}
+    saved = workers.load()
+    workers._save(saved + [gone])
+    try:
+        out = {r["worker"]: r for r in worker_setup.emergency_stop("llm")}
+        assert out[ADDRESS]["restarted"] == ["llm-nvidia0", "llm-amd0"], out
+        assert "did not answer" in out["http://127.0.0.1:9"]["error"]
+        assert ("/setup/restart", {"kind": "llm"}) in sent
+    finally:
+        workers._save(saved)
+
+
+def test_test_connection_counts_servers_switched_off_on_purpose_as_fine():
+    _reset()
+    r = worker_setup.test_connection(ADDRESS, None, ("llm", "breeze"))
+    by = {s["service"]: s for s in r["services"]}
+    assert r["ms"] is not None and by["qwen3-tts-amd0"]["ok"] is False and by["qwen3-tts-amd0"]["off"] is True
+    assert r["ok"] is True, "the Qwen server is stopped because the project is on Breeze: not a fault"
+    r = worker_setup.test_connection(ADDRESS, None, ("llm", "tts", "seed_vc"))
+    assert r["ok"] is False, "a Qwen project expects it running"
+    assert "not a worker" in worker_setup.test_connection("http://10.9.9.9:8700")["error"]
 
 
 if __name__ == "__main__":

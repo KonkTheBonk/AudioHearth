@@ -247,37 +247,113 @@ def test_a_small_stage_spreads_over_unequal_cards():
     _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 900000, 15)]}, check)
 
 
-def test_calls_go_to_the_fastest_card_and_the_slow_one_joins_when_the_fast_one_is_busy():
-    """A laptop card at 57 tok/s beside a worker's at 120: a stage of three
-    calls put one on each and waited on the slowest (2026-10-08)."""
-    def check():
-        llm._inflight.clear()
-        llm._speed.clear()
-        picks = []
+LAPTOP, FAST = "http://laptop/v1", "http://worker/s/llm-amd0/v1"
+TWO = [{"url": LAPTOP, "parallel": 5}, {"url": FAST, "parallel": 5}]
+
+
+def _pool_state(speed=None, running=None, waiting=None, length=None):
+    """Set the balancer's learned state: running = {url: [(seconds ago, tokens), ...]}."""
+    now = llm.time.monotonic()
+    llm._speed.clear(); llm._speed.update(speed or {})
+    llm._length.clear(); llm._length.update(length or {})
+    llm._waiting.clear(); llm._waiting.update(waiting or {})
+    llm._running.clear()
+    llm._inflight.clear()
+    for url, calls in (running or {}).items():
+        llm._running[url] = {object(): (now - ago, tokens) for ago, tokens in calls}
+        llm._inflight[url] = len(calls)
+    return now
+
+
+def _clean(fn):
+    """The balancer's learned state is module-wide: reset it after the test,
+    passed or failed, so no other test inherits speeds it never measured."""
+    def run():
         try:
-            assert llm._acquire_backend(POOL) == NV, "nothing measured yet: the old pick"
-            llm._release_backend(NV)
-            for url, tok_s in ((NV, 57.0), (AMD, 120.0)):
-                llm._inflight[url] = 1          # the call that measured it, still counted
-                llm._note_speed(url, tok_s)
-                llm._inflight[url] = 0
-            picks = [llm._acquire_backend(POOL) for _ in range(3)]
-            # 120 alone beats 57; 120/2 = 60 still beats 57; then 120/3 = 40 loses to 57.
-            assert picks == [AMD, AMD, NV], picks
-            # Measured while sharing the card: two calls at 50 each = 100 alone.
-            for u in picks:
-                llm._release_backend(u)
-            picks = []
-            llm._speed.pop(AMD)
-            llm._inflight[AMD] = 2
-            llm._note_speed(AMD, 50.0)
-            llm._inflight[AMD] = 0
-            assert llm._speed[AMD] == 100.0
+            fn()
         finally:
-            for u in picks:
-                llm._release_backend(u)
-            llm._speed.clear()
+            _pool_state()
+    run.__name__ = fn.__name__
+    return run
+
+
+@_clean
+def test_the_last_call_of_a_stage_waits_for_the_fast_card_instead_of_starting_on_the_slow_one():
+    """Laptop 57 tok/s alone, idle; worker card 120 alone, busy with a call due
+    in ~2 s. Starting on the laptop takes ~140 s; waiting ~2 s and running at
+    120 takes ~69 s."""
+    now = _pool_state(speed={LAPTOP: {1: 57.0}, FAST: {1: 120.0}}, length={"chunk": 8000},
+                      running={FAST: [(64.0, 8000)]})
+    assert llm._plan(TWO, "chunk", now) == ("wait", FAST)
+
+
+@_clean
+def test_a_long_queue_puts_the_slow_card_to_work():
+    """Ten calls already waiting for the fast card: the laptop finishes one
+    long before the fast card would reach it."""
+    now = _pool_state(speed={LAPTOP: {1: 57.0}, FAST: {1: 120.0}}, length={"chunk": 8000},
+                      running={FAST: [(10.0, 8000)]}, waiting={FAST: 10})
+    assert llm._plan(TWO, "chunk", now) == ("start", LAPTOP)
+
+
+@_clean
+def test_an_idle_card_before_a_second_call_on_a_busy_one():
+    """The chunking run's numbers: the 4070 at ~131 tok/s per call with two
+    running and ~150 alone, the R9700 ~126 alone. Two calls arriving together:
+    the second goes to the idle R9700 -- seen live: both on the 4070 while the
+    R9700 sat idle."""
+    nv, amd = "http://worker/s/llm-nvidia0/v1", FAST
+    pool = [{"url": nv, "parallel": 4}, {"url": amd, "parallel": 5}]
+    now = _pool_state(speed={nv: {1: 150.0, 2: 131.0}, amd: {1: 126.0}}, length={"chunk": 8000},
+                      running={nv: [(1.0, 8000)]})
+    assert llm._plan(pool, "chunk", now) == ("start", amd)
+
+
+@_clean
+def test_a_card_far_past_its_estimate_stops_being_worth_waiting_for():
+    now = _pool_state(speed={LAPTOP: {1: 57.0}, FAST: {1: 120.0}}, length={"chunk": 8000},
+                      running={FAST: [(900.0, 8000)]})     # due after ~67 s, running for 15 min
+    assert llm._plan(TWO, "chunk", now) == ("start", LAPTOP)
+
+
+@_clean
+def test_a_card_never_measured_is_tried_when_idle_and_counts_as_the_slowest_while_busy():
+    now = _pool_state(speed={FAST: {1: 120.0}})
+    assert llm._plan(TWO, "chunk", now) == ("start", LAPTOP), "idle and unmeasured: try it"
+    now = _pool_state(speed={FAST: {1: 120.0}}, running={LAPTOP: [(5.0, 4000)]})
+    assert llm._plan(TWO, "chunk", now) == ("start", FAST)
+
+
+@_clean
+def test_a_waiting_call_starts_as_soon_as_the_fast_card_frees_up():
+    """The real acquire: it blocks while waiting is cheaper, and a release wakes it."""
+    import threading
+    def check():
+        _pool_state(speed={NV: {1: 57.0}, AMD: {1: 120.0}}, length={"chat": 8000})
+        first = llm._acquire_backend(POOL, "chat")             # the fast card
+        assert first == AMD
+        got = []
+        t = threading.Thread(target=lambda: got.append(llm._acquire_backend(POOL, "chat")))
+        t.start()
+        t.join(0.5)
+        assert t.is_alive() and not got, "should be waiting for the fast card, not starting on the slow one"
+        llm._release_backend(AMD)
+        t.join(5)
+        assert got == [AMD], got
+        _pool_state()
     _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 300000, 5)]}, check)
+
+
+@_clean
+def test_an_answer_teaches_the_card_speed_and_the_stage_length():
+    _pool_state(running={FAST: [(1.0, 4000), (2.0, 4000)]})
+    llm._note_speed(FAST, 50.0, 6000, "chunk")
+    assert llm._speed[FAST] == {2: 50.0}, "measured at the load it ran at"
+    assert round(llm._per_call(FAST, 1), 1) == 81.2, "alone, until measured: 50 * 2**0.7"
+    assert round(llm._per_call(FAST, 3), 1) == round(50 * (2 / 3) ** 0.7, 1)
+    assert llm._length["chunk"] == 6000 and llm._expected_tokens("chunk") == 6000
+    assert llm._expected_tokens("enrich") == 6000, "a stage not seen yet: the average of those seen"
+    _pool_state()
 
 
 def test_a_force_stop_ends_the_retries_instead_of_returning_none():

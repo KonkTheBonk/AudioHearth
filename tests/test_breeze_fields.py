@@ -247,6 +247,24 @@ def test_a_situational_voice_is_refused():
     assert voice_enrichment._validate(json.dumps({**base, "vocal_trait": "He speaks with a faint lisp."}))
 
 
+def test_an_age_override_is_a_reason_or_nothing():
+    """The voice's age may differ from the profile's only with a stated reason
+    (shown beside the age); an answer without the field still validates."""
+    base = {**_qwen_fields(), "breeze_design": "A deep voice."}
+    assert voice_enrichment._validate(json.dumps(base))["age_override"] is None
+    assert voice_enrichment._validate(json.dumps({**base, "age_override": None}))["age_override"] is None
+    reason = "  Captains a ship throughout the story although others call him boy. "
+    assert voice_enrichment._validate(json.dumps({**base, "age_override": reason}))["age_override"] == reason.strip()
+    assert voice_enrichment._validate(json.dumps({**base, "age_override": "  "})) is None
+    assert voice_enrichment._validate(json.dumps({**base, "age_override": 45})) is None
+
+
+def test_the_enrichment_prompt_keeps_past_lives_out_of_the_age():
+    text = (ROOT / "AI Prompts" / "prompt_to_enrich_voice_profile").read_text()
+    assert "Only the story's PRESENT counts" in text and "reincarnat" in text
+    assert '"age_override"' in text
+
+
 def test_a_new_evidence_design_drops_the_invented_one_built_on_the_old():
     c = {"breeze": {"design": "Old.", "seed": 3, "invented": {"design": "Old, Irish."}}}
     assert voice_enrichment._with_breeze_design(c, "Old.") == c["breeze"], "same design: keep it"

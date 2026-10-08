@@ -41,7 +41,7 @@ def _stubbed(fn):
     llm.OpenAI = _Client
     llm.assert_model_available = lambda *a, **k: None
     llm.resolve_max_tokens = lambda prompt, model, ceiling, base_url=None: ceiling
-    llm._acquire_backend = lambda model: "http://x/v1"
+    llm._acquire_backend = lambda model, label="chat": "http://x/v1"
     llm._release_backend = lambda url: None
     llm.make_room = lambda *a, **k: None
     llm.time.sleep = sleeps.append

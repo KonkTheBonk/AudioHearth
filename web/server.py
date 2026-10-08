@@ -1983,6 +1983,20 @@ def remove_worker(req: WorkerRef):
     return {"removed": req.address}
 
 
+class ConnectionTest(BaseModel):
+    address: str | None = None
+
+
+@app.post("/api/topology/test")
+def test_connection(req: ConnectionTest):
+    """Model servers' Test button: this computer (no address) or one worker --
+    whether it answers, how fast, and which of its servers are up."""
+    import cards
+    project = projects.active_project()
+    expected = ("llm", *audio_setup.kinds_for(audio_backend.active(project))) if project else cards.KINDS
+    return worker_setup.test_connection(req.address, cards.load(), expected)
+
+
 @app.get("/api/topology")
 def get_topology():
     """Every computer whose model servers this studio uses -- this one and each
@@ -2129,13 +2143,19 @@ def force_stop_llm():
             jobs.cancel(job_id)
             cancelled.append(job.kind)
     llm.abort_inflight()
+    # Workers too, at the same time: a call they were answering would
+    # otherwise run to its end there (minutes of a card nobody is waiting for).
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=1)
+    remote = pool.submit(worker_setup.emergency_stop, "llm")
+    pool.shutdown(wait=False)
     try:
         tts_mounts.recreate_services(tts_mounts.LLM_SERVICES)
     except (RuntimeError, ValueError) as e:
         raise HTTPException(500, str(e))
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Recreating the LLM containers timed out.")
-    return {"restarted": tts_mounts.LLM_SERVICES, "cancelled": cancelled}
+    return {"restarted": tts_mounts.LLM_SERVICES, "cancelled": cancelled, "workers": remote.result()}
 
 
 @app.post("/api/llm/start")
@@ -2163,6 +2183,10 @@ def force_stop_tts():
     half of the voice pipeline in practice.
     """
     containers = _tts_containers()
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=1)
+    remote = pool.submit(worker_setup.emergency_stop, "audio")    # workers' running audio servers too
+    pool.shutdown(wait=False)
     try:
         for container in containers:
             tts_mounts.container_action("restart", container)
@@ -2170,7 +2194,7 @@ def force_stop_tts():
         raise HTTPException(500, f"Failed to restart TTS containers: {e}")
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Restarting TTS containers timed out after 60s.")
-    return {"restarted": containers}
+    return {"restarted": containers, "workers": remote.result()}
 
 
 @app.post("/api/tts/start")

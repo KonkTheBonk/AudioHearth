@@ -138,6 +138,12 @@ def _validate(response: str) -> dict:
         return None
     if validation.breeze_design(result.get("breeze_design")):
         return None
+    # Why the voice's age differs from the profile's (null when it does not).
+    # Optional for an answer without it; the prompt asks for it.
+    override = result.get("age_override")
+    if override is not None and not (isinstance(override, str) and override.strip()):
+        return None
+    result["age_override"] = override.strip() if override else None
     return result
 
 

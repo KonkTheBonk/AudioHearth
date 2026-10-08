@@ -373,6 +373,7 @@ def setup_services(req: Services):
     if not _setup_lock.acquire(blocking=False):
         raise HTTPException(409, "This worker is already applying a setup.")
     try:
+        _remember_off(req.start, req.stop)
         stop = [n for n in req.stop if _up(services[n])["running"]]
         start = [n for n in req.start if not _up(services[n])["running"]]
         if stop:
@@ -384,3 +385,51 @@ def setup_services(req: Services):
         raise HTTPException(500, f"The worker could not start or stop its servers: {e}")
     finally:
         _setup_lock.release()
+
+
+def _off_file() -> Path:
+    return CARDS.parent / "services.json"
+
+
+def _remember_off(start: list, stop: list) -> None:
+    """What the main machine switched off, kept in the install's state folder:
+    the worker app starts every OTHER server (desktop/src/main.js startWorker),
+    instead of bringing back what a Breeze project stopped."""
+    try:
+        off = set(json.loads(_off_file().read_text(encoding="utf-8")).get("off", []))
+    except (OSError, ValueError):
+        off = set()
+    off = (off - set(start)) | set(stop)
+    tmp = _off_file().with_suffix(".tmp")
+    tmp.write_text(json.dumps({"off": sorted(off)}, indent=1), encoding="utf-8")
+    os.replace(tmp, _off_file())
+
+
+class Restart(BaseModel):
+    kind: str          # "llm" | "audio"
+
+
+@app.post("/setup/restart")
+def setup_restart(req: Restart):
+    """The main machine's emergency stop, reaching this worker: "llm"
+    recreates every LLM server (a call it was answering stops now instead of
+    running to its end), "audio" restarts the audio servers that are running
+    (a stopped one stays stopped). Whatever was mid-request is simply lost --
+    every stage on the main machine is resumable."""
+    _require_controls()
+    if req.kind not in ("llm", "audio"):
+        raise HTTPException(400, "kind must be llm or audio.")
+    import tts_mounts
+    services = _services()
+    if req.kind == "llm":
+        names = [n for n, s in services.items() if s["kind"] == "llm"]
+    else:
+        names = [n for n, s in services.items() if s["kind"] != "llm" and _up(s)["running"]]
+    try:
+        if req.kind == "llm" and names:
+            tts_mounts.recreate_services(names)
+        for name in ([] if req.kind == "llm" else names):
+            tts_mounts.container_action("restart", name)
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(500, f"The worker could not restart its servers: {e}")
+    return {"restarted": names}

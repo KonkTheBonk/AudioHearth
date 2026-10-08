@@ -216,6 +216,28 @@ def test_audio_servers_go_on_and_off_but_never_an_llm_or_the_agent():
             assert c.post("/setup/services", headers=AUTH, json={"stop": bad}).status_code == 400, bad
 
 
+def test_the_emergency_stop_recreates_the_llms_and_restarts_running_audio_servers():
+    compose_calls.clear()
+    with TestClient(worker_agent.app) as c:
+        r = c.post("/setup/restart", headers=AUTH, json={"kind": "llm"})
+        assert r.json() == {"restarted": ["llm-nvidia0"]}, r.text
+        assert [(x.get("verb"), x.get("services"), x.get("force_recreate")) for x in compose_calls] == [("up", ["llm-nvidia0"], True)]
+        compose_calls.clear()
+        r = c.post("/setup/restart", headers=AUTH, json={"kind": "audio"})
+        assert r.json() == {"restarted": ["breeze-tts-nvidia0"]}, r.text
+        assert compose_calls == [{"action": "restart", "name": "breeze-tts-nvidia0"}], compose_calls
+        assert c.post("/setup/restart", headers=AUTH, json={"kind": "all"}).status_code == 400
+        assert c.post("/setup/restart", json={"kind": "llm"}).status_code == 401
+
+
+def test_what_the_main_machine_switches_off_is_remembered_for_the_next_start():
+    with TestClient(worker_agent.app) as c:
+        c.post("/setup/services", headers=AUTH, json={"stop": ["breeze-tts-nvidia0"]})
+        assert json.loads((state / "services.json").read_text()) == {"off": ["breeze-tts-nvidia0"]}
+        c.post("/setup/services", headers=AUTH, json={"start": ["breeze-tts-nvidia0"]})
+        assert json.loads((state / "services.json").read_text()) == {"off": []}
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

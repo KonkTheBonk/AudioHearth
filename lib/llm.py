@@ -480,18 +480,45 @@ def release_dedicated(progress_callback=None) -> list:
 # every call of a small stage (5 groups, 5 calls) to the 15-slot card and left
 # the other card idle with its model unloaded -- seen live, 2026-10-02.
 #
-# Since 2026-10-08 the pick also weighs each card's SPEED: a pool can mix a
-# throttling laptop card (~57 tok/s) with a worker's desktop cards, and a stage
-# of three calls put one on each, then waited on the slowest. Each answer's
-# server-reported decode speed, times the calls the card was running (they
-# share it), estimates what the card does alone (_speed, a moving average);
-# a call goes where it should run fastest: that speed over the calls already
-# there plus itself. A card not yet measured counts as fastest, so every card
-# is tried once -- and with nothing measured the pick is exactly the old one.
+# Since 2026-10-08 the pool is a load balancer for cards of different speeds
+# (a throttling laptop card beside a worker's desktop cards): each call goes
+# where it is expected to FINISH soonest -- which may mean WAITING for a fast
+# card to free up rather than starting now on a slow one. A big stage has a
+# queue, so a slow card's call finishes before the queue drains and it helps;
+# the last calls of a stage wait for a fast card instead of becoming a slow
+# tail. Round robin and "most throughput" both ended stages on the slowest card.
+#
+# What it knows, all learned from answers (nothing to configure):
+#   _speed[url][n] tok/s per call with n calls on the card (moving average);
+#                  a load not measured yet is extrapolated from the nearest
+#                  measured one with SHARING
+#   _length[label] how many tokens a call of that stage generates (moving average)
+#   _running[url]  each call in flight: when it started, how long it should take
+# The cost of starting a call on a card = its own expected duration there plus
+# the delay it adds to the calls already there (they slow down); the cost of
+# waiting for a card = when its next slot frees up (behind the calls already
+# waiting for it) plus the call's duration at the card's current load. A card
+# never measured is tried as soon as it is idle; with nothing measured at all
+# the pick is the old one: fewest calls in flight.
 _inflight: dict = {}
 _speed: dict = {}
-SPEED_WEIGHT = 0.3            # how much one answer moves a card's estimate
+_length: dict = {}
+_running: dict = {}
+_waiting: dict = {}
+SPEED_WEIGHT = 0.3            # how much one answer moves an estimate
+# How a card's per-call speed falls as calls share it, for a load not measured
+# yet: speed(n) = speed(m) * (m/n)**SHARING. llama.cpp batches parallel slots,
+# so two calls do NOT halve each other: the laptop's 3080 Ti answered one call
+# at ~92 tok/s and two at ~57 each (0.62 = 2**-0.7). Assuming an even split
+# made a card measured while busy look twice as fast as one measured alone: a
+# chunking run put 23 calls on the workstation's 4070 and 5 on its idle R9700
+# (2026-10-08). Measured loads replace the guess as answers come in.
+SHARING = 0.7
+DEFAULT_TOKENS = 4000          # a stage's first call, before any answer is measured
+WAIT_RECHECK = 5.0             # a waiting call re-plans at least this often
 _pool_lock = threading.Lock()
+_pool_cond = threading.Condition(_pool_lock)
+_own_calls = threading.local()  # this thread's calls per url, for release
 # Serializes make_room: ten workers starting together must not each decide to
 # unload, and the second must see what the first already cleared.
 _room_lock = threading.Lock()
@@ -500,33 +527,129 @@ _room_lock = threading.Lock()
 MAKE_ROOM_TIMEOUT = 900.0
 
 
-def _acquire_backend(model: str) -> str:
+def _expected_tokens(label: str) -> float:
+    if label in _length:
+        return _length[label]
+    return sum(_length.values()) / len(_length) if _length else DEFAULT_TOKENS
+
+
+def _per_call(url: str, n: int):
+    """tok/s one call gets on `url` with n calls there: measured, else from
+    the nearest measured load; None for a card never measured."""
+    seen = _speed.get(url) or {}
+    if not seen:
+        return None
+    if n in seen:
+        return seen[n]
+    m = min(seen, key=lambda k: (abs(k - n), k))
+    return seen[m] * (m / max(1, n)) ** SHARING
+
+
+def _slowest(n: int):
+    known = [v for v in (_per_call(u, n) for u in _speed) if v]
+    return min(known) if known else None
+
+
+def _remaining(url: str, speed_now: float, now: float) -> list:
+    """Seconds each call in flight on `url` still needs, soonest first. A call
+    past its estimate is assumed to need a quarter of its age again, so a long
+    overrun makes waiting for that card look worse and worse."""
+    calls = list((_running.get(url) or {}).values())
+    out = []
+    for t0, tokens in calls:
+        left = t0 + tokens / speed_now - now
+        out.append(max(left, 0.25 * (now - t0), 1.0))
+    return sorted(out)
+
+
+def _plan(backends: list, label: str, now: float) -> tuple:
+    """("start", url) or ("wait", url): where this call should go now. Caller
+    holds _pool_lock."""
+    import heapq
+    tokens = _expected_tokens(label)
+    best = None
+    for b in backends:
+        url, busy = b["url"], _inflight.get(b["url"], 0)
+        free = b["parallel"] - busy
+        if not _speed.get(url):
+            if busy == 0 and free > 0:
+                return "start", url                    # never measured: try it
+            if _slowest(1) is None:
+                continue
+            speed = lambda n: _slowest(n)               # busy and unmeasured: assume the slowest
+        else:
+            speed = lambda n, url=url: _per_call(url, n)
+        rem = _remaining(url, speed(max(1, busy)), now)
+        if free > 0:
+            cost = tokens / speed(busy + 1)
+            if busy:
+                cost += sum(rem) * (speed(busy) / speed(busy + 1) - 1)   # the calls there slow down
+            if best is None or cost < best[0]:
+                best = (cost, "start", url)
+        if busy:
+            # Behind the calls already waiting for this card: each takes the
+            # next slot to free up and holds it for its own duration.
+            times = list(rem)
+            heapq.heapify(times)
+            for _ in range(_waiting.get(url, 0)):
+                heapq.heappush(times, heapq.heappop(times) + tokens / speed(busy))
+            cost = heapq.heappop(times) + tokens / speed(busy)
+            if best is None or cost < best[0]:
+                best = (cost, "wait", url)
+    if best is None:
+        # Nothing measured anywhere: the fewest calls in flight, among cards with a free slot.
+        pick = max(backends, key=lambda b: (b["parallel"] - _inflight.get(b["url"], 0) > 0,
+                                            -_inflight.get(b["url"], 0), b["parallel"] - _inflight.get(b["url"], 0)))
+        return "start", pick["url"]
+    return best[1], best[2]
+
+
+def _acquire_backend(model: str, label: str = "chat") -> str:
     entry = next((p for p in list_presets() if p["id"] == model), None)
     backends = (entry or {}).get("backends") or [{"url": _resolve(), "parallel": 1}]
-    with _pool_lock:
-        def rank(b):
-            busy = _inflight.get(b["url"], 0)
-            free = b["parallel"] - busy
-            alone = _speed.get(b["url"], math.inf)
-            return (free > 0, alone / (busy + 1), -busy, free)
-        best = max(backends, key=rank)
-        _inflight[best["url"]] = _inflight.get(best["url"], 0) + 1
-        return best["url"]
+    generation = _abort_generation
+    with _pool_cond:
+        while True:
+            kind, url = _plan(backends, label, time.monotonic())
+            if kind == "start" or _abort_generation != generation:
+                break
+            # A faster card frees up sooner than this call would finish
+            # elsewhere: wait for it (any release re-plans).
+            _waiting[url] = _waiting.get(url, 0) + 1
+            try:
+                _pool_cond.wait(timeout=WAIT_RECHECK)
+            finally:
+                _waiting[url] -= 1
+        _inflight[url] = _inflight.get(url, 0) + 1
+        call = object()
+        _running.setdefault(url, {})[call] = (time.monotonic(), _expected_tokens(label))
+        if not hasattr(_own_calls, "by_url"):
+            _own_calls.by_url = {}
+        _own_calls.by_url.setdefault(url, []).append(call)
+        return url
 
 
 def _release_backend(url: str) -> None:
-    with _pool_lock:
+    with _pool_cond:
         _inflight[url] = max(0, _inflight.get(url, 0) - 1)
+        mine = getattr(_own_calls, "by_url", {}).get(url) or []
+        if mine:
+            (_running.get(url) or {}).pop(mine.pop(), None)
+        _pool_cond.notify_all()
 
 
-def _note_speed(url: str, tok_s) -> None:
-    """One answer's decode speed into the card's estimate of what it does alone."""
-    if not tok_s or tok_s <= 0:
-        return
+def _note_speed(url: str, tok_s, n_tokens=None, label: str = None) -> None:
+    """One answer into the estimates: the card's speed alone (from its
+    server-reported decode speed and the calls sharing it) and the stage's
+    call length."""
     with _pool_lock:
-        alone = tok_s * max(1, _inflight.get(url, 1))
-        before = _speed.get(url)
-        _speed[url] = alone if before is None else before + SPEED_WEIGHT * (alone - before)
+        if tok_s and tok_s > 0:
+            n = max(1, len(_running.get(url) or {}) or _inflight.get(url, 1))
+            seen = _speed.setdefault(url, {})
+            seen[n] = tok_s if n not in seen else seen[n] + SPEED_WEIGHT * (tok_s - seen[n])
+        if label and n_tokens:
+            before = _length.get(label)
+            _length[label] = n_tokens if before is None else before + SPEED_WEIGHT * (n_tokens - before)
 
 
 def make_room(url: str, model: str, progress_callback=None, timeout: float = MAKE_ROOM_TIMEOUT) -> None:
@@ -638,7 +761,7 @@ def chat(
     model = model or DEFAULT_MODEL
     # A pinned base_url bypasses the pool (benchmarks, scratch servers).
     # Otherwise: the least-busy backend serving this model, cleared for it.
-    url = _resolve(base_url) if base_url else _acquire_backend(model)
+    url = _resolve(base_url) if base_url else _acquire_backend(model, label)
     try:
         if not base_url:
             make_room(url, model, progress_callback=progress_callback)
@@ -717,7 +840,7 @@ def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperatu
 
     # Only answers long enough for the speed to mean something.
     if n_tokens and n_tokens >= 64:
-        _note_speed(url, tok_s)
+        _note_speed(url, tok_s, n_tokens, label)
     if n_tokens is not None and tok_s is not None:
         message = f"[{label}] {n_tokens} tokens in {elapsed:.1f}s ({tok_s:.1f} tok/s)"
         if prompt_n is not None and prompt_ms is not None:

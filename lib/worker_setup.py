@@ -261,3 +261,63 @@ def topology(local_cards: dict, gpus: list, llm_inflight: dict) -> dict:
             m["cards"] = list(by_card.values())
         machines.append(m)
     return {"machines": machines}
+
+
+def test_connection(address: str = None, local_cards: dict = None, expected_kinds=("llm", "tts", "seed_vc", "breeze")) -> dict:
+    """An explicit check for the Model servers panel's Test button: how long
+    the computer takes to answer, and which of its servers answer.
+    address None = this computer (local_cards: cards.load()'s data).
+    A server of a kind not in `expected_kinds` (the other audio backend's,
+    stopped on purpose) or switched off in the pool is `off`, not a fault."""
+    disabled = {(b.get("base_url") or "").rstrip("/") for kind in ("llm", "tts", "seed_vc", "breeze")
+                for b in endpoints.backends(kind) if not b.get("enabled", True)}
+    import time
+    if address is None:
+        resolved = cards.resolve(local_cards or {})
+        local = [s for kind in cards.KINDS for s in resolved[kind]]
+
+        def one(s):
+            t0 = time.monotonic()
+            up = probe(s["kind"], s["url"])
+            return {"service": s["service"], "ok": up, "ms": round((time.monotonic() - t0) * 1000)}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            services = list(pool.map(one, local)) if local else []
+        for s, c in zip(services, local):
+            s["off"] = c["kind"] not in expected_kinds or c["url"].rstrip("/") in disabled
+        return {"ok": all(s["ok"] or s["off"] for s in services), "services": services, "ms": None}
+    worker = next((w for w in workers.load() if w["address"] == address), None)
+    if worker is None:
+        return {"ok": False, "error": f"{address} is not a worker of this studio.", "services": []}
+    t0 = time.monotonic()
+    try:
+        _call(worker, "GET", "/status")
+    except workers.WorkerError as e:
+        return {"ok": False, "error": str(e), "services": []}
+    ms = round((time.monotonic() - t0) * 1000)
+    try:
+        services = [{"service": s["service"], "kind": s["kind"], "ok": bool(s.get("running"))}
+                    for s in _call(worker, "GET", "/setup")["services"]]
+    except workers.WorkerError as e:
+        return {"ok": False, "ms": ms, "error": f"answers, but could not list its servers: {e}", "services": []}
+    for s in services:
+        url = f"{worker['address']}/s/{s['service']}"
+        s["off"] = s["kind"] not in expected_kinds or url in disabled or f"{url}/v1" in disabled
+    return {"ok": all(s["ok"] or s["off"] for s in services), "ms": ms, "services": services}
+
+
+def emergency_stop(kind: str) -> list:
+    """The emergency stop on every worker at once: "llm" recreates their LLM
+    servers, "audio" restarts their running audio servers. One entry per
+    worker: {worker, restarted} or {worker, error}; never raises."""
+    ws = workers.load()
+
+    def one(w):
+        try:
+            r = _call(w, "POST", "/setup/restart", {"kind": kind}, httpx.Timeout(connect=5.0, read=240.0, write=10.0, pool=10.0))
+            return {"worker": w["address"], "restarted": r.get("restarted", [])}
+        except workers.WorkerError as e:
+            return {"worker": w["address"], "error": str(e)}
+    if not ws:
+        return []
+    with ThreadPoolExecutor(max_workers=len(ws)) as pool:
+        return list(pool.map(one, ws))

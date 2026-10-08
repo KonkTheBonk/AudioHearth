@@ -260,6 +260,18 @@ export async function endpointsSetup() {
   // The computers, asked again every few seconds while the panel is open.
   // (One modal element serves every panel: open = this panel's #topo is still in it.)
   const open = () => !!el.querySelector("#topo") && document.querySelector("#scrim")?.classList.contains("open");
+  // Test connection results, by computer ("" = this one): kept across redraws.
+  const tests = {};
+  const testLine = key => {
+    const t = tests[key];
+    if (!t) return "";
+    if (t.running) return `<div class="small muted">Testing…</div>`;
+    const down = (t.services || []).filter(x => !x.ok && !x.off).map(x => x.service);
+    const up = (t.services || []).filter(x => x.ok).length, expected = (t.services || []).filter(x => !x.off).length;
+    return `<div class="small" style="color:${t.ok ? "var(--ok)" : "var(--danger)"}">${t.ok ? "✓" : "✕"} ${t.error ? esc(t.error)
+      : `${t.ms != null ? `Answered in ${t.ms} ms · ` : ""}${up} of ${expected} server${expected === 1 ? "" : "s"} up${down.length ? ` -- not answering: ${esc(down.join(", "))}` : ""}`}
+      <span class="muted">(${esc(t.at)})</span></div>`;
+  };
   const drawTopology = async () => {
     const box = el.querySelector("#topo");
     if (!box) return;
@@ -270,8 +282,10 @@ export async function endpointsSetup() {
       box.innerHTML = machines.map(m => `<div class="card-row" style="grid-template-columns:1fr">
         <div class="row"><span style="color:${m.reachable ? "var(--ok)" : "var(--danger)"}">${m.reachable ? "●" : "○"}</span><b>${esc(m.name)}</b>
           ${m.address ? `<span class="small muted mono">${esc(m.address)}</span>` : ""}<span class="spacer"></span>
+          <button class="btn sm ghost" data-ro-ok data-test-conn="${esc(m.address || "")}">Test connection</button>
           ${m.address ? `<span class="small muted">${m.reachable ? (m.in_flight ? `${m.in_flight} request(s) running` : "idle") : "not answering"}</span>
             ${app.readOnly ? "" : `<button class="btn sm ghost" data-wk-remove="${esc(m.address)}">Remove</button>`}` : ""}</div>
+        ${testLine(m.address || "")}
         ${m.error ? `<div class="note warn">${esc(m.error)}</div>` : ""}
         ${m.reachable && !m.cards.length ? `<div class="small muted">No model servers on this computer.</div>` : ""}
         ${m.cards.map(c => `<div style="margin-top:8px"><div class="small"><b>${esc(c.label)}</b>
@@ -283,6 +297,17 @@ export async function endpointsSetup() {
   drawTopology();
   const timer = setInterval(() => { if (!open()) { clearInterval(timer); return; } drawTopology(); }, 4000);
   el.addEventListener("click", async e => {
+    const tc = e.target.closest("[data-test-conn]");
+    if (tc) {
+      const key = tc.dataset.testConn;
+      tests[key] = { running: true };
+      drawTopology();
+      try { tests[key] = await api("/api/topology/test", { json: { address: key || null } }); }
+      catch (err) { tests[key] = { ok: false, error: err.message }; }
+      tests[key].at = new Date().toLocaleTimeString();
+      drawTopology();
+      return;
+    }
     if (e.target.closest("#wk-add")) {
       const out = el.querySelector("#wk-result");
       out.textContent = "Connecting…";

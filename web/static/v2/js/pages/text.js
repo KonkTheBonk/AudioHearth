@@ -182,7 +182,8 @@ function inspector(i) {
   const dirty = Object.keys(d).length > 0;
   const ro = app.readOnly ? "readonly" : "";
   const br = c.breeze || {}, inv = br.invented;
-  const qwen = enriched(c) ? `<dl class="kv"><dt>age</dt><dd>${esc(c.age_number ?? "")} (${esc(c.age_bucket ?? "")})</dd>
+  const qwen = enriched(c) ? `<dl class="kv"><dt>age</dt><dd>${esc(c.age_number ?? "")} (${esc(c.age_bucket ?? "")})${c.age_override
+        ? `<div class="small muted" title="Enrichment chose another age than the identity's">≠ identity: ${esc(c.age_override)}</div>` : ""}</dd>
       <dt>pitch</dt><dd>${esc(c.pitch ?? "")}${c.pitch_source ? ` <span class="muted small">(${esc(c.pitch_source)})</span>` : ""}</dd>
       <dt>traits</dt><dd>${esc((c.characteristics || []).join(", "))}</dd><dt>vocal trait</dt><dd>${esc(c.vocal_trait ?? "(none)")}</dd>
       <dt>seed</dt><dd class="mono">${esc(c.voice_seed ?? "chosen when the voice is designed")}</dd></dl>`

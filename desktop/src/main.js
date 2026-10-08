@@ -256,9 +256,16 @@ async function startWorker(install) {
     // (worker_agent /setup/*) through the same controller a studio's server uses.
     await ensureController({ kind: "stack", models: install.compose, project: install.project, engine: install.engine });
     await deploy.ensureNetwork(install.engine, "audiobook");
+    // Every server but those the main machine switched off (the agent keeps
+    // that list, worker_agent._remember_off): starting all of them brought back
+    // the Qwen and seed-vc servers a Breeze project had stopped.
+    let off = [];
+    try { off = JSON.parse(fs.readFileSync(path.join(install.installDir, "state", "services.json"), "utf8")).off || []; } catch { /* none yet */ }
+    const names = Object.keys(updates.serviceBlocks(fs.readFileSync(install.compose, "utf8"))).filter(n => !off.includes(n));
+    const up = ["up", "-d", ...(off.length ? names : [])];
     const [cmd, args] = install.engine === "docker"
-      ? ["docker", ["compose", "-p", install.project, "-f", install.compose, "up", "-d"]]
-      : ["podman-compose", ["-p", install.project, "-f", install.compose, "up", "-d"]];
+      ? ["docker", ["compose", "-p", install.project, "-f", install.compose, ...up]]
+      : ["podman-compose", ["-p", install.project, "-f", install.compose, ...up]];
     const r = await backend.run(cmd, args, { cwd: install.installDir, timeoutMs: 600000 });
     if (r.code !== 0) throw new Error(r.out.trim().split("\n").slice(-20).join("\n"));
     const until = Date.now() + 120000;
