@@ -254,6 +254,7 @@ async function startWorker(install) {
   attached = false;
   buildMenu();
   win.loadFile(WORKER_PAGE);
+  win.webContents.once("did-finish-load", () => offerUpdate().catch(report));
   clearInterval(workerTimer);
   workerTimer = setInterval(() => workerFetchStatus().catch(() => {}), 2000);
 }
@@ -313,6 +314,29 @@ async function setupFromMenu() {
   const w = getWizard();
   if (w.state.step === "done") w.back("install");
   showSetup();
+}
+
+// An install made by an older release: offer the update once per launch.
+// The menu is not enough -- KDE's global menu takes it out of the window, and
+// a user who never sees "Set up this machine…" never updates.
+let updateOffered = false;
+function olderThan(a, b) {
+  const parse = v => [0, 1, 2].map(i => Number(String(v || "0").split(/[.+-]/)[i]) || 0);
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+async function offerUpdate() {
+  if (updateOffered || process.env.AUDIOBOOK_STUDIO_STACK || process.env.AUDIOBOOK_STUDIO_REPO) return;
+  const install = readInstall();
+  if (!install || !olderThan(install.app_version, app.getVersion())) return;
+  updateOffered = true;
+  const choice = await ask({ type: "question", title: "Update this computer",
+    message: `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
+    detail: "Updating downloads the new server images and restarts the servers. Books, voices and downloaded models are kept."
+      + "\n\nLater: it is also in the menu (File → Set up this machine…) and on the right-click menu.",
+    buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 });
+  if (choice === 0) await setupFromMenu();
 }
 
 function showSetup() {
@@ -440,6 +464,7 @@ function openStudio(identity) {
   if (TEST.menuSetup) { const ms = TEST.menuSetup; TEST.menuSetup = null; setTimeout(() => setupFromMenu().catch(report), ms); }
   startMonitor();
   buildMenu();
+  win.webContents.once("did-finish-load", () => offerUpdate().catch(report));
 }
 
 let lastLogSource = null;     // the server that was lost, for its log
@@ -769,6 +794,11 @@ function editMenu(contents, params) {
   }
   if (params.mediaType === "audio" && params.srcURL && isStudioUrl(params.srcURL)) {
     items.push({ label: "Save audio as…", click: () => contents.downloadURL(params.srcURL) });
+  }
+  // The File menu's way to update, where a global menu hides the menu bar.
+  if (contents === (win && win.webContents) && (status.state === "studio" || status.state === "worker")) {
+    if (items.length) items.push({ type: "separator" });
+    items.push({ label: "Set up this machine…", click: () => setupFromMenu().catch(report) });
   }
   if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(contents) });
 }
