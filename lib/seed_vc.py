@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 import endpoints
+import workers
 import tts
 
 # See tts.py's note on the same pair: the address lives in endpoints.py, and
@@ -62,7 +63,11 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
     base_url = _resolve(base_url)
     payload = tts.with_project(payload)
     try:
-        response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT)
+        workers.prepare("seed_vc", base_url, path, payload)     # a worker gets the files it will read
+    except workers.WorkerError as e:
+        raise SeedVCError(str(e))
+    try:
+        response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT, headers=workers.headers(base_url))
     except httpx.HTTPError as e:
         raise SeedVCError(f"Cannot reach the seed-vc server at {base_url} -- is it up? ({e})")
     if response.status_code >= 400:
@@ -71,12 +76,15 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
         except Exception:
             detail = response.text
         raise SeedVCError(f"{path} failed ({response.status_code}): {detail}")
-    return response.json()
+    try:
+        return workers.finish("seed_vc", base_url, response.json())   # and its clips come back
+    except workers.WorkerError as e:
+        raise SeedVCError(str(e))
 
 
 def is_available(base_url: str = None) -> bool:
     try:
-        httpx.get(f"{_resolve(base_url)}/health", timeout=10).raise_for_status()
+        httpx.get(f"{_resolve(base_url)}/health", timeout=10, headers=workers.headers(_resolve(base_url))).raise_for_status()
         return True
     except httpx.HTTPError:
         return False
@@ -94,7 +102,7 @@ def health(base_url: str = None) -> Dict[str, Any]:
     Older builds don't report the field at all -- callers should treat a
     missing key as "unknown", not as False.
     """
-    response = httpx.get(f"{_resolve(base_url)}/health", timeout=10)
+    response = httpx.get(f"{_resolve(base_url)}/health", timeout=10, headers=workers.headers(_resolve(base_url)))
     response.raise_for_status()
     return response.json()
 

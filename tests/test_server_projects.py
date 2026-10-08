@@ -105,11 +105,11 @@ class _Recorder:
     def __init__(self):
         self.calls = []
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, headers=None):
         self.calls.append(("post", url, json))
         return _Response({"clips": [], "voices": []})
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, headers=None):
         self.calls.append(("get", url, params))
         return _Response({"voices": []})
 

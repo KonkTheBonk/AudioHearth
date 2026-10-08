@@ -5,7 +5,7 @@
 const $ = id => document.getElementById(id);
 const api = window.studioSetup;
 const KIND_LABELS = { llm: "LLM (text)", breeze: "Breeze TTS 2", tts: "Qwen3-TTS", seed_vc: "seed-vc (Qwen's emotions)" };
-const STEP_LABELS = { hardware: "Cards", engine: "Engine", folders: "Folders", install: "Install", models: "Models", check: "Check", done: "Done" };
+const STEP_LABELS = { role: "Role", hardware: "Cards", engine: "Engine", folders: "Folders", install: "Install", models: "Models", check: "Check", done: "Done" };
 let view = null;
 let busy = false;
 
@@ -59,6 +59,10 @@ function render(v) {
   $("results").replaceChildren(...(v.checkResults || []).map(r =>
     el("tr", {}, el("td", {}, r.service), el("td", { class: r.ok ? "ok" : "failed" }, r.ok ? "ok" : "failed"), el("td", {}, `${r.detail} (${r.seconds.toFixed(0)} s)`))));
   $("done-books").textContent = v.booksDir || "";
+  const worker = v.role === "worker";
+  $("books-field").hidden = worker;
+  $("done-studio").hidden = worker;
+  $("done-worker").hidden = !worker;
   if (v.engine) for (const r of document.querySelectorAll('input[name="engine"]')) r.checked = r.value === v.engine;
 }
 
@@ -83,15 +87,18 @@ function renderCards(v) {
 
 function renderProblems(v) {
   const c = v.engineCheck;
+  $("engine-continue").hidden = !(c && c.ok);
   if (!c) { $("problems").replaceChildren(); return; }
-  if (c.ok) { $("problems").replaceChildren(el("p", {}, `✓ ${c.version} is ready.`)); return; }
-  $("problems").replaceChildren(...c.problems.map(p => {
-    const box = el("div", { class: "problem" }, el("b", {}, p.title), el("p", {}, p.detail || ""));
+  const items = c.ok ? (c.warnings || []) : c.problems;
+  if (c.ok && !items.length) { $("problems").replaceChildren(el("p", {}, `✓ ${c.version} is ready.`)); return; }
+  $("problems").replaceChildren(...(c.ok ? [el("p", {}, `✓ ${c.version} is ready. A note:`)] : []), ...items.map(p => {
+    const box = el("div", { class: c.ok ? "warning" : "problem" }, el("b", {}, p.title), el("p", {}, p.detail || ""));
     if (p.commands.length) {
       const pre = el("pre", {}, p.commands.join("\n"));
       const copy = el("button", {}, "Copy");
       copy.addEventListener("click", () => copyFrom(copy, pre.textContent));
-      box.append(el("p", { class: "muted" }, "Run in a terminal (it asks for your password), then check again:"), el("div", { class: "cmd" }, pre, copy));
+      box.append(el("p", { class: "muted" }, c.ok ? "If other computers cannot reach this one, run this in a terminal (it asks for your password):"
+        : "Run in a terminal (it asks for your password), then check again:"), el("div", { class: "cmd" }, pre, copy));
     } else if (p.help) box.append(el("p", { class: "muted" }, p.help));
     return box;
   }));
@@ -122,6 +129,8 @@ async function act(fn, errorId) {
   }
 }
 
+for (const b of document.querySelectorAll("[data-role]")) b.addEventListener("click", () => act(async () => { await api.role(b.dataset.role); return api.scan(); }));
+$("engine-continue").addEventListener("click", () => act(api.acceptEngine));
 $("hw-rescan").addEventListener("click", () => act(api.scan, "hw-error"));
 $("hw-next").addEventListener("click", () => act(() => api.choose(selection()), "hw-error"));
 document.addEventListener("change", e => { if (e.target.closest && e.target.closest("#cards")) act(() => api.preview(selection())); });
@@ -204,4 +213,4 @@ api.onProgress(p => {
   log.scrollTop = log.scrollHeight;
 });
 
-api.state().then(v => (v.cards ? render(v) : act(api.scan, "hw-error")));
+api.state().then(v => (v.cards || v.step === "role" ? render(v) : act(api.scan, "hw-error")));

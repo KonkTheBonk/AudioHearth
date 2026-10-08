@@ -71,6 +71,7 @@ import speaker_resolution
 import text_hygiene
 import tts
 import tts_mounts
+import workers
 import vault
 import vault as vault_lib   # where a function's own `vault` names a path
 import vocal_events
@@ -1908,6 +1909,53 @@ def test_endpoint(service: str, req: EndpointProbe):
         return endpoints.probe(service, req.base_url)
     except endpoints.EndpointError as e:
         raise HTTPException(400, str(e))
+
+
+# -- workers: other machines lending their GPUs (lib/workers.py) ----------------
+
+class WorkerAdd(BaseModel):
+    address: str
+    token: str
+
+
+class WorkerRef(BaseModel):
+    address: str
+
+
+@app.get("/api/workers")
+def list_workers():
+    """The workers added here, each asked how it is (a short wait; one that is
+    off reads as unreachable, not as an error). Tokens never leave this server."""
+    out = []
+    for w in workers.load():
+        try:
+            info = workers.status(w["address"], w["token"])
+            state = {"reachable": True, "in_flight": info.get("in_flight", 0), "gpus": info.get("gpus", [])}
+        except workers.WorkerError as e:
+            state = {"reachable": False, "detail": str(e)}
+        out.append({"address": w["address"], "label": w["label"],
+                    "services": [{k: s[k] for k in ("service", "kind", "label")} for s in w["services"]], **state})
+    return {"workers": out}
+
+
+@app.post("/api/workers")
+def add_worker(req: WorkerAdd):
+    """Add a worker: checked with its token first, then its servers join the
+    pools (endpoints.json). Behind the read-only gate like every write."""
+    try:
+        w = workers.add(req.address, req.token)
+    except workers.WorkerError as e:
+        raise HTTPException(400, str(e))
+    return {"address": w["address"], "services": [s["service"] for s in w["services"]]}
+
+
+@app.post("/api/workers/remove")
+def remove_worker(req: WorkerRef):
+    try:
+        workers.remove(req.address)
+    except workers.WorkerError as e:
+        raise HTTPException(400, str(e))
+    return {"removed": req.address}
 
 
 # -- resource/job monitor -----------------------------------------------------

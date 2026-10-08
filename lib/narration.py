@@ -41,6 +41,7 @@ import vault
 import tts
 import voice_packs
 import voice_paths
+import workers
 from speaker_matching import (FIRST_PERSON_ALIASES, build_alias_index, build_presence,
                               match_speaker)
 
@@ -411,7 +412,9 @@ def tts_pool(progress_callback=None) -> list:
     expected = len(tts.list_voices(base_url=primary))
     for url in extras:
         try:
-            serving = len(tts.list_voices(base_url=url))
+            # A worker's mirror is a cache filled per request (workers.prepare),
+            # not the project: its count says nothing about which project it serves.
+            serving = expected if workers.for_url(url) else len(tts.list_voices(base_url=url))
             if serving != expected:
                 report(f"TTS server {url}: serving {serving} voice(s) against the primary's {expected} -- "
                        f"it is bound to a different project. Not using it; recreate it to include it.")

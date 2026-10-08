@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 import endpoints
+import workers
 import projects
 
 # Kept as a name because it reads better in docs and error text than the
@@ -104,7 +105,11 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
     base_url = _resolve(base_url)
     payload = with_project(payload)
     try:
-        response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT)
+        workers.prepare("tts", base_url, path, payload)     # a worker gets the files it will read
+    except workers.WorkerError as e:
+        raise TTSError(str(e))
+    try:
+        response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT, headers=workers.headers(base_url))
     except httpx.TimeoutException as e:
         # Distinct from the "unreachable" message below on purpose: a
         # timeout means the server accepted the connection and was still
@@ -123,13 +128,16 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
         except Exception:
             detail = response.text
         raise TTSError(f"{path} failed ({response.status_code}): {detail}")
-    return response.json()
+    try:
+        return workers.finish("tts", base_url, response.json())   # and its clips come back
+    except workers.WorkerError as e:
+        raise TTSError(str(e))
 
 
 def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
     try:
-        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30)
+        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30, headers=workers.headers(base_url))
         response.raise_for_status()
     except httpx.HTTPError as e:
         raise TTSError(f"Cannot reach the TTS server at {base_url} ({e})")

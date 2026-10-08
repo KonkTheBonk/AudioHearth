@@ -222,10 +222,49 @@ export async function endpointsSetup() {
           : key === "tts" ? " -- narration renders on every enabled server that is up; the first alone registers and designs voices."
           : key === "breeze" ? " -- every enabled Breeze server designs and narrates." : " -- not used: this service uses only its first address."}</div>` : ""}
       </div>`;
-    }).join("") + `<div class="note warn" id="ep-error"></div>`,
+    }).join("") + `<div class="card-row" style="grid-template-columns:1fr">
+        <div class="row"><b>Workers</b><span class="spacer"></span><span class="small muted">other computers lending their graphics cards</span></div>
+        <div class="small muted">A worker is another computer running Audiobook Studio set up as a worker. Its servers join the ones above: narration, voice design and the LLM spread over them too. Its screen shows its address and token.</div>
+        <div id="wk-list" class="small muted">Checking workers…</div>
+        ${app.readOnly ? "" : `<div class="row" style="flex-wrap:nowrap"><input class="input mono" id="wk-address" placeholder="192.168.1.20:8700" style="max-width:220px">
+          <input class="input mono" id="wk-token" placeholder="token" type="password">
+          <button class="btn sm" id="wk-add">Add worker</button></div>`}
+        <div class="small" id="wk-result"></div>
+      </div>` + `<div class="note warn" id="ep-error"></div>`,
     footer: `<button class="btn" data-close>Close</button><button class="btn primary" id="ep-save">Save</button>`,
   });
+  // Workers: listed after the panel opens (each one is asked how it is).
+  const drawWorkers = async () => {
+    const box = el.querySelector("#wk-list");
+    try {
+      const { workers } = await api("/api/workers");
+      box.innerHTML = workers.length ? workers.map(w => `<div class="row" style="align-items:flex-start">
+          <span style="color:${w.reachable ? "var(--ok)" : "var(--danger)"}">${w.reachable ? "●" : "○"}</span>
+          <div><b class="mono">${esc(w.address)}</b> <span class="muted">${w.reachable ? (w.in_flight ? `${w.in_flight} request(s) running` : "idle") : esc(w.detail || "not answering")}</span>
+            <div class="muted">${w.services.map(s => `${esc(s.service)} (${esc(s.label)})`).join(" · ")}</div></div>
+          <span class="spacer"></span>${app.readOnly ? "" : `<button class="btn sm ghost" data-wk-remove="${esc(w.address)}">Remove</button>`}</div>`).join("")
+        : "None added.";
+    } catch (err) { box.textContent = err.message; }
+  };
+  drawWorkers();
   el.addEventListener("click", async e => {
+    if (e.target.closest("#wk-add")) {
+      const out = el.querySelector("#wk-result");
+      out.textContent = "Connecting…";
+      try {
+        const r = await api("/api/workers", { json: { address: el.querySelector("#wk-address").value.trim(), token: el.querySelector("#wk-token").value.trim() } });
+        out.innerHTML = `<span style="color:var(--ok)">✓ Added ${esc(r.address)}: ${esc(r.services.join(", "))}</span>`;
+        el.querySelector("#wk-token").value = "";
+        drawWorkers();
+      } catch (err) { out.innerHTML = `<span style="color:var(--danger)">✕ ${esc(err.message)}</span>`; }
+      return;
+    }
+    const rm = e.target.closest("[data-wk-remove]");
+    if (rm) {
+      try { await api("/api/workers/remove", { json: { address: rm.dataset.wkRemove } }); drawWorkers(); }
+      catch (err) { el.querySelector("#wk-result").textContent = err.message; }
+      return;
+    }
     const t = e.target.closest("[data-ep-test]");
     if (t) {
       const key = t.dataset.epTest, out = el.querySelector(`[data-ep-result="${key}"]`);

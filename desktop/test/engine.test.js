@@ -115,3 +115,15 @@ test("an AMD card after usermod, before logging in again, gets the same advice",
   const r = await check("podman", amd, machine(FEDORA, podmanOk, { writable: false, groupFile: "render:x:105:tester\nvideo:x:39:tester\n", groups: [1000] }));
   assert.deepEqual(r.problems.map(p => p.id), ["amd-relogin"]);
 });
+
+test("a worker behind firewalld with its port closed gets the two commands that open it", async () => {
+  const answers = { ...podmanOk, "firewall-cmd --state": [0, "running\n"], "firewall-cmd --query-port 8700/tcp": [1, "no\n"],
+    "nvidia-ctk --version": [0, "1.18"], "nvidia-ctk cdi list": [0, "nvidia.com/gpu=0\n"] };
+  const r = await check("podman", nvidia, machine(FEDORA, answers), { agentPort: 8700 });
+  assert.deepEqual(r.problems.map(p => p.id), ["firewall"]);
+  assert.deepEqual(r.problems[0].commands, ["sudo firewall-cmd --permanent --add-port=8700/tcp", "sudo firewall-cmd --reload"]);
+  const open = await check("podman", nvidia, machine(FEDORA, { ...answers, "firewall-cmd --query-port 8700/tcp": [0, "yes\n"] }), { agentPort: 8700 });
+  assert.equal(open.ok, true);
+  const studio = await check("podman", nvidia, machine(FEDORA, answers));
+  assert.equal(studio.ok, true, "a studio install opens no port: its firewall is not checked");
+});

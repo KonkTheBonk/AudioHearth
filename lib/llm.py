@@ -8,6 +8,7 @@ import httpx
 from openai import APIConnectionError, APIError, OpenAI
 
 import endpoints
+import workers
 import vault
 
 # The router's address is configurable (Import -> Advanced) and resolved per
@@ -251,7 +252,7 @@ def backend_urls() -> list:
 def _backend_presets(url: str) -> list:
     """One backend's presets with their real slot numbers -- see list_presets."""
     try:
-        response = httpx.get(f"{url}/models", timeout=15)
+        response = httpx.get(f"{url}/models", timeout=15, headers=workers.headers(url))
         response.raise_for_status()
         entries = [m for m in response.json().get("data", []) if m.get("id")]
     except (httpx.HTTPError, KeyError, ValueError):
@@ -371,7 +372,7 @@ def _backend_residents(url: str) -> list:
     """
     for target in (f"{_server_root(url)}/models", f"{url}/models"):
         try:
-            response = httpx.get(target, timeout=10)
+            response = httpx.get(target, timeout=10, headers=workers.headers(url))
             if response.status_code == 404:
                 continue
             response.raise_for_status()
@@ -409,7 +410,7 @@ def unload(model: str, base_url: str = None) -> bool:
     ok = True
     for url in urls:
         try:
-            response = httpx.post(f"{_server_root(url)}/models/unload", json={"model": model}, timeout=60)
+            response = httpx.post(f"{_server_root(url)}/models/unload", json={"model": model}, timeout=60, headers=workers.headers(url))
             ok = ok and response.status_code < 400
         except httpx.HTTPError:
             ok = False
@@ -429,7 +430,7 @@ def router_inflight(base_url: str = None) -> int | None:
     total, any_router = 0, False
     for url in urls:
         try:
-            response = httpx.get(f"{_server_root(url)}/router/status", timeout=5)
+            response = httpx.get(f"{_server_root(url)}/router/status", timeout=5, headers=workers.headers(url))
             if response.status_code != 200:
                 continue
             inflight = response.json().get("inflight") or {}
@@ -444,7 +445,7 @@ def is_router(url: str) -> bool:
     """Whether `url` is ai-stack's model-router (shared with OpenCode and Open
     WebUI), as opposed to a backend this pipeline has to itself."""
     try:
-        return httpx.get(f"{_server_root(url)}/router/status", timeout=5).status_code == 200
+        return httpx.get(f"{_server_root(url)}/router/status", timeout=5, headers=workers.headers(url)).status_code == 200
     except httpx.HTTPError:
         return False
 
@@ -631,7 +632,7 @@ def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperatu
     # max_retries=0: chat_with_retry owns retries. The SDK's own two retried a
     # timed-out call twice more and a context-exceeded 500 twice before the
     # caller could classify it as permanent (issue #31).
-    client = OpenAI(base_url=url, api_key="not-needed", max_retries=0,
+    client = OpenAI(base_url=url, api_key=workers.token_for(url) or "not-needed", max_retries=0,
                     timeout=httpx.Timeout(call_timeout(prompt, system, max_tokens), connect=CONNECT_TIMEOUT))
     messages = []
     if system:

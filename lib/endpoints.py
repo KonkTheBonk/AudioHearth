@@ -247,7 +247,8 @@ def probe(service: str, url: str = None, timeout: float = 5.0) -> dict:
     probe_path = SERVICES[service]["probe"]
     result = {"service": service, "base_url": target, "reachable": False, "ok": False, "detail": ""}
     try:
-        response = httpx.get(f"{target}{probe_path}", timeout=timeout)
+        import workers                                # at call time: workers imports this module
+        response = httpx.get(f"{target}{probe_path}", timeout=timeout, headers=workers.headers(target))
     except httpx.HTTPError as e:
         result["detail"] = f"No answer from {target} ({type(e).__name__})."
         return result

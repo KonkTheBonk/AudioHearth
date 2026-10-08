@@ -1,0 +1,11 @@
+/* The worker's screen, on the setup wizard's styles (setup.css). */
+.state { display: flex; align-items: center; gap: 10px; margin: 18px 0 4px; font-size: 18px; font-weight: 600; }
+.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.dot.idle { background: #7fd18b; }
+.dot.busy { background: var(--accent); }
+.dot.down { background: var(--danger); }
+pre.secret { letter-spacing: 1px; }
+.gpu-row { margin: 8px 0; }
+.gpu-row .meter { height: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 99px; overflow: hidden; margin-top: 4px; }
+.gpu-row .meter i { display: block; height: 100%; background: var(--accent); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }

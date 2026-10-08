@@ -18,12 +18,15 @@ const { pathToFileURL } = require("node:url");
 const backend = require("./backend");
 const { Controller, defaultSocketPath } = require("./controller");
 const { Wizard } = require("./install/wizard");
+const deploy = require("./install/deploy");
 
 const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
 const SHELL_URL = pathToFileURL(SHELL_PAGE).href;
 const SETUP_PAGE = path.join(__dirname, "pages", "setup.html");
 const SETUP_URL = pathToFileURL(SETUP_PAGE).href;
+const WORKER_PAGE = path.join(__dirname, "pages", "worker.html");
+const WORKER_URL = pathToFileURL(WORKER_PAGE).href;
 // Test hooks, never honoured by a packaged build.
 // hidden: no window on screen; pick: the folder dialog's answer; external:
 // log links instead of opening the user's browser; userData: a scratch
@@ -118,7 +121,9 @@ const INSTALL_FILE = () => userPath("install.json");
 function readInstall() {
   try {
     const install = JSON.parse(fs.readFileSync(INSTALL_FILE(), "utf8"));
-    return install && install.version === 1 && backend.findStack([install.studioCompose]) ? install : null;
+    if (!install || install.version !== 1) return null;
+    if (install.role === "worker") return fs.existsSync(install.compose) ? install : null;
+    return backend.findStack([install.studioCompose]) ? install : null;
   } catch { return null; }
 }
 
@@ -141,6 +146,7 @@ function imagesFile() {
 function serverSpec() {
   const settings = readSettings();
   const install = readInstall();
+  if (install && install.role === "worker") return { kind: "worker", install };
   if (install && !process.env.AUDIOBOOK_STUDIO_STACK && !process.env.AUDIOBOOK_STUDIO_REPO) {
     return { kind: "stack", file: path.resolve(install.studioCompose), models: install.compose, project: install.project,
       studioProject: install.studioProject, engine: install.engine };
@@ -197,6 +203,74 @@ function newServer(spec) {
     : new backend.OwnedServer({ repo: spec.repo, ...common });
 }
 
+// -- worker mode -------------------------------------------------------------
+// A worker lends its cards to another Audiobook Studio (local/Worker_Plan.md):
+// no web app here, only its model servers and the agent on the LAN. The app
+// starts them, shows what they are doing, and stops them when it quits.
+
+let workerInstall = null;
+let workerTimer = null;
+let workerStatus = null;
+
+function workerToken(install) {
+  try { return fs.readFileSync(path.join(install.installDir, "state", "worker.token"), "utf8").trim(); } catch { return null; }
+}
+
+async function workerFetchStatus() {
+  const install = workerInstall;
+  if (!install) return null;
+  try {
+    const r = await fetch(`http://127.0.0.1:${install.agentPort}/status`, {
+      headers: { Authorization: `Bearer ${workerToken(install)}` }, signal: AbortSignal.timeout(4000) });
+    workerStatus = r.ok ? await r.json() : null;
+  } catch { workerStatus = null; }
+  if (win && win.webContents.getURL() === WORKER_URL) win.webContents.send("worker:status", workerStatus);
+  return workerStatus;
+}
+
+// The addresses another computer can use: every non-internal IPv4 one.
+function lanAddresses() {
+  return Object.values(require("node:os").networkInterfaces()).flat()
+    .filter(a => a && a.family === "IPv4" && !a.internal).map(a => a.address);
+}
+
+async function startWorker(install) {
+  workerInstall = install;
+  showShell({ state: "starting", title: "Starting the worker…", detail: "Starting this computer's model servers and the worker agent." });
+  try {
+    await deploy.ensureNetwork(install.engine, "audiobook");
+    const [cmd, args] = install.engine === "docker"
+      ? ["docker", ["compose", "-p", install.project, "-f", install.compose, "up", "-d"]]
+      : ["podman-compose", ["-p", install.project, "-f", install.compose, "up", "-d"]];
+    const r = await backend.run(cmd, args, { cwd: install.installDir, timeoutMs: 600000 });
+    if (r.code !== 0) throw new Error(r.out.trim().split("\n").slice(-20).join("\n"));
+    const until = Date.now() + 120000;
+    while (Date.now() < until && !(await workerFetchStatus())) await backend.sleep(2000);
+    if (!workerStatus) throw new Error(`The worker agent did not answer on port ${install.agentPort}.`);
+  } catch (err) {
+    return failed("The worker could not start", err.message, { canRetry: true });
+  }
+  status = { state: "worker" };
+  attached = false;
+  buildMenu();
+  win.loadFile(WORKER_PAGE);
+  clearInterval(workerTimer);
+  workerTimer = setInterval(() => workerFetchStatus().catch(() => {}), 2000);
+}
+
+async function stopWorker() {
+  clearInterval(workerTimer);
+  workerTimer = null;
+  const install = workerInstall;
+  if (!install) return;
+  showShell({ state: "stopping", title: "Stopping the worker…" });
+  const [cmd, args] = install.engine === "docker"
+    ? ["docker", ["compose", "-p", install.project, "-f", install.compose, "down"]]
+    : ["podman-compose", ["-p", install.project, "-f", install.compose, "down"]];
+  await backend.run(cmd, args, { cwd: install.installDir, timeoutMs: 300000 });
+  workerInstall = null;
+}
+
 // -- setup wizard ----------------------------------------------------------
 
 let wizard = null;
@@ -215,6 +289,7 @@ function getWizard() {
 // the earlier choices: installing again updates the images and keeps the
 // downloaded models -- how an install gets a new release.
 async function setupFromMenu() {
+  if (workerInstall) await stopWorker();         // setup recreates its containers anyway
   const s = server;
   if (!s && attached) {
     await ask({ type: "info", title: "Set up this machine", message: "This window did not start the server it shows.",
@@ -278,6 +353,8 @@ function connect() {
 }
 
 async function doConnect() {
+  const first = serverSpec();
+  if (first && first.kind === "worker") return startWorker(first.install);
   showShell({ state: "starting", title: "Starting Audiobook Studio…", detail: "Looking for the server." });
   const found = await backend.probe(backend.PORT, 2500);
   if (found.state === "studio") return studioReady(found.identity);
@@ -546,6 +623,18 @@ async function clearToStop(s, purpose) {
 async function confirmQuit() {
   // A download from our own server finishes in a second or two; let it.
   await waitWhile(async () => downloads.size > 0, 10000, 200);
+  if (workerInstall) {
+    const busy = ((await workerFetchStatus()) || {}).in_flight || 0;
+    if (busy) {
+      const r = await ask({ type: "question", title: "The other computer is using this one",
+        message: `${busy} request${busy === 1 ? " is" : "s are"} running here for the other computer.`,
+        detail: "Stopping now makes it redo that work on its own cards. Stop lending anyway?",
+        buttons: ["Stop lending and quit", "Cancel"], defaultId: 1, cancelId: 1 });
+      if (r !== 0) return false;
+    }
+    await stopWorker();
+    return true;
+  }
   const s = server;
   // Not ours: closing the window leaves that server exactly as it was.
   if (!s) return true;
@@ -628,12 +717,12 @@ function isExternal(url) {
 
 function secure(contents) {
   contents.on("will-navigate", (event, url) => {
-    if (isStudioUrl(url) || url === SHELL_URL || url === SETUP_URL) return;
+    if (isStudioUrl(url) || url === SHELL_URL || url === SETUP_URL || url === WORKER_URL) return;
     event.preventDefault();
     if (isExternal(url)) openExternal(url);
   });
   contents.on("will-redirect", (event, url) => {
-    if (!isStudioUrl(url) && url !== SHELL_URL && url !== SETUP_URL) event.preventDefault();
+    if (!isStudioUrl(url) && url !== SHELL_URL && url !== SETUP_URL && url !== WORKER_URL) event.preventDefault();
   });
   contents.on("will-attach-webview", event => event.preventDefault());
   // target=_blank: Studio pages open in a second app window with the same
@@ -783,11 +872,21 @@ function createWindow() {
 function fromShell(event) { return event.senderFrame && event.senderFrame.url === SHELL_URL; }
 function fromStudio(event) { return event.senderFrame && isStudioUrl(event.senderFrame.url); }
 function fromSetup(event) { return event.senderFrame && event.senderFrame.url === SETUP_URL; }
+function fromWorker(event) { return event.senderFrame && event.senderFrame.url === WORKER_URL; }
+
+function registerWorkerIpc() {
+  ipcMain.handle("worker:hello", event => (fromWorker(event) && workerInstall
+    ? { status: workerStatus, port: workerInstall.agentPort, addresses: lanAddresses(), token: workerToken(workerInstall) } : null));
+  ipcMain.handle("worker:copy", (event, text) => { if (fromWorker(event)) clipboard.writeText(String(text).slice(0, 2000)); return true; });
+  ipcMain.handle("worker:stop", event => { if (fromWorker(event) && win) win.close(); return true; });
+}
 
 // Each wizard step, for the setup page only; every one returns the new state.
 function registerSetupIpc() {
   const step = (name, fn) => ipcMain.handle(`setup:${name}`, (event, ...args) => (fromSetup(event) ? fn(getWizard(), ...args) : null));
   step("state", w => w.view());
+  step("role", (w, role) => w.chooseRole(role));
+  step("acceptEngine", w => w.acceptEngine());
   step("scan", w => w.scan());
   step("preview", (w, selection) => w.preview(selection));
   step("choose", (w, selection) => w.choose(selection));
@@ -817,6 +916,7 @@ function registerSetupIpc() {
 
 function registerIpc() {
   registerSetupIpc();
+  registerWorkerIpc();
   ipcMain.handle("shell:hello", event => (fromShell(event) ? status : null));
   ipcMain.handle("shell:action", async (event, action) => {
     if (!fromShell(event)) return;

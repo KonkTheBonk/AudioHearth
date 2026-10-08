@@ -8,6 +8,7 @@
 //   hardware -> engine -> folders -> install (files, network, pull, start, checks)
 //   -> models (licences, downloads) -> check (one real job per server) -> done
 // Done = install.json written; from then on the app starts that install.
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -19,7 +20,7 @@ const models = require("./models");
 const smoke = require("./smoke");
 const { defaultSocketPath } = require("../controller");
 
-const STEPS = ["hardware", "engine", "folders", "install", "models", "check", "done"];
+const STEPS = ["role", "hardware", "engine", "folders", "install", "models", "check", "done"];
 
 class Wizard {
   // images: the release's images.json. paths: {progress, install} files.
@@ -31,7 +32,7 @@ class Wizard {
   }
 
   load() {
-    try { return JSON.parse(fs.readFileSync(this.progressFile, "utf8")); } catch { return { step: "hardware" }; }
+    try { return JSON.parse(fs.readFileSync(this.progressFile, "utf8")); } catch { return { step: "role" }; }
   }
 
   save(patch = {}) {
@@ -77,6 +78,15 @@ class Wizard {
 
   // -- steps --------------------------------------------------------------
 
+  // "studio": this computer runs Audiobook Studio. "worker": it lends its
+  // cards to another one (local/Worker_Plan.md).
+  chooseRole(role) {
+    if (!["studio", "worker"].includes(role)) throw new Error(`Unknown role ${role}.`);
+    return this.save({ role, step: "hardware" });
+  }
+
+  get worker() { return this.state.role === "worker"; }
+
   async scan() {
     const cards = await hardware.scan();
     const withCaps = cards.map(c => ({ ...c, capabilities: hardware.capabilities(c, this.images) }));
@@ -111,11 +121,20 @@ class Wizard {
   }
 
   async checkEngine(engine) {
-    const result = await engineCheck.check(engine, this.chosenCards());
-    return this.save({ engine, engineCheck: result, step: result.ok ? "folders" : "engine" });
+    const result = await engineCheck.check(engine, this.chosenCards(), undefined,
+      { agentPort: this.worker ? compose.AGENT_PORT : null });
+    // Notes (a firewall that cannot be asked) keep the step open to be read.
+    return this.save({ engine, engineCheck: result, step: result.ok && !result.warnings.length ? "folders" : "engine" });
+  }
+
+  acceptEngine() {
+    if (!(this.state.engineCheck && this.state.engineCheck.ok)) throw new Error("The engine check has not passed.");
+    return this.save({ step: "folders" });
   }
 
   folders({ installDir, booksDir }) {
+    // A worker has no books: its servers serve a mirror the agent fills.
+    if (this.worker && installDir && path.isAbsolute(installDir)) booksDir = path.join(installDir, "mirror");
     for (const [label, dir] of [["install", installDir], ["books", booksDir]]) {
       if (!dir || !path.isAbsolute(dir)) throw new Error(`The ${label} folder must be a full path.`);
     }
@@ -132,8 +151,20 @@ class Wizard {
     return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), step: "install" });
   }
 
+  // A worker's token: kept across re-runs (a main machine that added this
+  // worker keeps working), made once otherwise.
+  token() {
+    if (!this.worker) return null;
+    if (!this.state.token) {
+      let existing = null;
+      try { existing = fs.readFileSync(path.join(this.state.installDir, "state", "worker.token"), "utf8").trim(); } catch { /* first setup */ }
+      this.save({ token: existing || crypto.randomBytes(24).toString("base64url") });
+    }
+    return this.state.token;
+  }
+
   plan() {
-    return { engine: this.state.engine, uid: process.getuid(), gid: process.getgid(), gpuGroups: gpuGroups(),
+    return { role: this.state.role || "studio", token: this.token(), engine: this.state.engine, uid: process.getuid(), gid: process.getgid(), gpuGroups: gpuGroups(),
       booksDir: this.state.booksDir, controllerDir: path.dirname(defaultSocketPath()), images: this.images,
       cards: this.chosenCards() };
   }
@@ -147,7 +178,7 @@ class Wizard {
     // Installing again (an update): a web-app container left from before
     // would start on the old image -- take it down; the next start makes a new one.
     const studioFile = path.join(installDir, "compose.studio.yaml");
-    if (fs.existsSync(studioFile)) {
+    if (rendered.studioProject && fs.existsSync(studioFile)) {
       report("files", { message: "Removing the previous web-app container" });
       await deploy.composeDown(engine, rendered.studioProject, studioFile);
     }
@@ -182,7 +213,18 @@ class Wizard {
     }
     const blind = Object.entries(gpus).filter(([, g]) => !g.ok).map(([s]) => s);
     if (blind.length) return this.save({ installError: `These servers do not see their card: ${blind.join(", ")}.`, gpus, needsLogin: null });
-    return this.save({ rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services },
+    if (rendered.agentPort) {
+      report("health", { service: "worker-agent", message: "Checking the worker agent" });
+      const until = Date.now() + 120000;
+      let ping = null;
+      while (Date.now() < until && !(ping && ping.status === 200)) {
+        ping = await deploy.getJson(`http://127.0.0.1:${rendered.agentPort}/ping`, 3000);
+        if (!(ping && ping.status === 200)) await new Promise(r => setTimeout(r, 2000));
+      }
+      if (!(ping && ping.status === 200)) return this.save({ installError: `The worker agent did not answer on port ${rendered.agentPort}.`, needsLogin: null });
+    }
+    return this.save({ rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services,
+      role: rendered.role, agentPort: rendered.agentPort },
       gpus, needsLogin: null, installError: null, step: "models" });
   }
 
@@ -220,8 +262,10 @@ class Wizard {
   finish() {
     if (this.state.step !== "done") throw new Error("Setup is not finished.");
     const { installDir, booksDir, engine, rendered } = this.state;
+    const worker = rendered.role === "worker";
     const install = { version: 1, app_version: this.appVersion, completed: new Date().toISOString(), engine, installDir, booksDir,
-      compose: path.join(installDir, "compose.yaml"), studioCompose: path.join(installDir, "compose.studio.yaml"),
+      role: worker ? "worker" : "studio", agentPort: rendered.agentPort || null,
+      compose: path.join(installDir, "compose.yaml"), studioCompose: worker ? null : path.join(installDir, "compose.studio.yaml"),
       project: rendered.project, studioProject: rendered.studioProject };
     fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
     fs.renameSync(`${this.installFile}.tmp`, this.installFile);

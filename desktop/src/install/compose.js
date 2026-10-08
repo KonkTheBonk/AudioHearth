@@ -32,6 +32,8 @@ const IMAGE_KIND = { llm: "llm", tts: "qwen", seed_vc: "seed-vc", breeze: "breez
 const SERVICE_PREFIX = { llm: "llm", tts: "qwen3-tts", seed_vc: "seed-vc", breeze: "breeze-tts" };
 const INNER_PORT = { llm: 8080, tts: 8090, seed_vc: 8091, breeze: 7860 };
 const FIRST_HOST_PORT = 18100;
+// A worker's agent (web/worker_agent.py): the one port a worker opens to the LAN.
+const AGENT_PORT = 8700;
 // One id for the pooled model in every card's preset: llm.py pools the backends
 // that serve the same id.
 const LLM_MODEL_ID = "Gemma 4 12B QAT - Audiobook";
@@ -205,10 +207,32 @@ function nvidiaForMonitoring(plan) {
     ? { devices: ["nvidia.com/gpu=all"] } : {};
 }
 
+// A worker lends its cards to another Audiobook Studio (local/Worker_Plan.md):
+// no web app; its model servers serve the agent's MIRROR (passed as booksDir,
+// mounted at /projects as the books folder is), and the agent is published on
+// the LAN. Every other service setting is the same as a studio install's.
+function agentService(plan) {
+  return Object.assign({
+    image: imageFor(plan.images, "studio"),
+    container_name: "audiobook-worker-agent",
+    command: ["python", "-m", "uvicorn", "worker_agent:app", "--app-dir", "/app/web",
+      "--host", "0.0.0.0", "--port", String(AGENT_PORT)],
+    // Every interface: this is the port the main machine connects to. The
+    // agent refuses every request without the token.
+    ports: [`${AGENT_PORT}:${AGENT_PORT}`],
+    environment: { HOME: "/state/home", WORKER_TOKEN_FILE: "/state/worker.token", WORKER_MIRROR: "/projects",
+      WORKER_CARDS: "/state/cards.json" },
+    volumes: ["./state:/state", `${plan.booksDir}:/projects`],
+    restart: "unless-stopped",
+  }, common(plan, null), nvidiaForMonitoring(plan));
+}
+
 function validate(plan) {
-  for (const key of ["engine", "booksDir", "controllerDir", "images"]) {
+  const needed = plan.role === "worker" ? ["engine", "booksDir", "images", "token"] : ["engine", "booksDir", "controllerDir", "images"];
+  for (const key of needed) {
     if (!plan[key]) throw new PlanError(`The plan has no ${key}.`);
   }
+  if (plan.role === "worker" && !/^[A-Za-z0-9_-]{24,}$/.test(plan.token)) throw new PlanError("The worker token is too short.");
   if (!["podman", "docker"].includes(plan.engine)) throw new PlanError(`Unknown engine ${plan.engine}.`);
   if (plan.engine === "docker" && (plan.uid == null || plan.gid == null)) throw new PlanError("Docker needs the user's uid and gid.");
   const ids = new Set();
@@ -266,15 +290,24 @@ function render(plan) {
     endpoints.tts.backends.sort((a, b) => Number(b.base_url === primary.url) - Number(a.base_url === primary.url));
   }
   const networks = { [NETWORK]: { external: true, name: NETWORK } };
-  files["compose.yaml"] = header("The model servers") + yaml({ name: PROJECT, services, networks });
-  files["compose.studio.yaml"] = header("The web app") + yaml({ name: STUDIO_PROJECT, services: { studio: studioService(plan) }, networks });
+  const modes = {};
+  if (plan.role === "worker") {
+    services["worker-agent"] = agentService(plan);
+    files["compose.yaml"] = header("The model servers and the worker agent") + yaml({ name: PROJECT, services, networks });
+    files["state/worker.token"] = `${plan.token}\n`;
+    modes["state/worker.token"] = 0o600;
+  } else {
+    files["compose.yaml"] = header("The model servers") + yaml({ name: PROJECT, services, networks });
+    files["compose.studio.yaml"] = header("The web app") + yaml({ name: STUDIO_PROJECT, services: { studio: studioService(plan) }, networks });
+  }
   files["state/cards.json"] = JSON.stringify(cards, null, 1) + "\n";
   files["state/endpoints.json"] = JSON.stringify(endpoints, null, 2) + "\n";
   files["state/config.json"] = JSON.stringify({ projects_root: "/projects" }, null, 2) + "\n";
   const dirs = ["state/home", "llm/custom", "models/llm", "models/qwen3-tts", "models/seed-vc/hf", "models/breeze-tts",
     "models/campplus", ...Object.keys(services).map(n => `cache/${n}`)];
-  return { project: PROJECT, studioProject: STUDIO_PROJECT, network: NETWORK, files, links, dirs, ports,
-    services: Object.keys(services) };
+  return { project: PROJECT, studioProject: plan.role === "worker" ? null : STUDIO_PROJECT, network: NETWORK, files, links, dirs, ports,
+    modes, role: plan.role === "worker" ? "worker" : "studio", agentPort: plan.role === "worker" ? AGENT_PORT : null,
+    services: Object.keys(services).filter(s => s !== "worker-agent") };
 }
 
 function header(what) {
@@ -299,4 +332,4 @@ function yaml(value, indent = 0) {
 function isScalar(v) { return v === null || ["string", "number", "boolean"].includes(typeof v); }
 function scalar(v) { return typeof v === "string" ? JSON.stringify(v) : String(v); }
 
-module.exports = { render, yaml, llmWorkers, breezeBatch, PlanError, PROJECT, STUDIO_PROJECT, NETWORK, KINDS };
+module.exports = { render, yaml, llmWorkers, breezeBatch, PlanError, PROJECT, STUDIO_PROJECT, NETWORK, KINDS, AGENT_PORT };

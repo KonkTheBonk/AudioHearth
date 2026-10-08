@@ -120,8 +120,33 @@ function amdChecks(cards, env) {
     ["sudo usermod -aG render,video $USER"])];
 }
 
-// {ok, family, version, problems: [{id, title, detail, commands, help}]}
-async function check(engine, cards, env = defaultEnv) {
+// A worker is reached on its agent's port: a firewall that blocks it makes
+// the worker invisible. firewalld (Fedora) can be asked; ufw (Ubuntu) cannot
+// without root, so it gets a note, not a blocking problem.
+async function firewallChecks(port, env) {
+  const state = await env.run("firewall-cmd", ["--state"], { timeoutMs: 10000 });
+  if (state.code === 0 && /running/.test(state.stdout)) {
+    const q = await env.run("firewall-cmd", ["--query-port", `${port}/tcp`], { timeoutMs: 10000 });
+    const answer = q.stdout.trim();
+    if (answer === "yes") return { problems: [], warnings: [] };
+    const fix = [`sudo firewall-cmd --permanent --add-port=${port}/tcp`, "sudo firewall-cmd --reload"];
+    if (answer === "no") {
+      return { problems: [problem("firewall", "The firewall blocks the worker's port",
+        `Other computers reach this worker on port ${port}/tcp, which the firewall (firewalld) blocks.`, fix)], warnings: [] };
+    }
+    return { problems: [], warnings: [problem("firewall-unknown", "Could not ask the firewall about the worker's port",
+      `If other computers cannot reach this worker, open port ${port}/tcp.`, fix)] };
+  }
+  if (/^\s*ENABLED\s*=\s*yes/m.test(env.readFile("/etc/ufw/ufw.conf") || "")) {
+    return { problems: [], warnings: [problem("ufw", "The firewall (ufw) may block the worker's port",
+      `Other computers reach this worker on port ${port}/tcp.`, [`sudo ufw allow ${port}/tcp`])] };
+  }
+  return { problems: [], warnings: [] };
+}
+
+// {ok, family, version, problems: [{id, title, detail, commands, help}], warnings: [...]}
+// options.agentPort: set for a worker -- its firewall is checked too.
+async function check(engine, cards, env = defaultEnv, options = {}) {
   const family = osFamily(env.readFile("/etc/os-release"));
   const problems = [];
   let version = null;
@@ -168,7 +193,13 @@ async function check(engine, cards, env = defaultEnv) {
   }
   problems.push(...await nvidiaChecks(engine, cards, family, env));
   problems.push(...amdChecks(cards, env));
-  return { ok: !problems.length, family, version, problems };
+  const warnings = [];
+  if (options.agentPort) {
+    const fw = await firewallChecks(options.agentPort, env);
+    problems.push(...fw.problems);
+    warnings.push(...fw.warnings);
+  }
+  return { ok: !problems.length, family, version, problems, warnings };
 }
 
 module.exports = { check, osFamily, addedButNotActive };

@@ -15,6 +15,14 @@
   </header>
   <ol class="steps" id="steps"></ol>
 
+  <section data-step="role">
+    <h2>What is this computer for?</h2>
+    <div class="roles">
+      <button class="role" data-role="studio"><b>Make audiobooks here</b><span>Audiobook Studio runs on this computer: your books, the interface and the model servers.</span></button>
+      <button class="role" data-role="worker"><b>Lend this computer's graphics cards</b><span>Another computer running Audiobook Studio uses this one's cards too. This computer shows only what it is working on.</span></button>
+    </div>
+  </section>
+
   <section data-step="hardware">
     <h2>Graphics cards</h2>
     <p>The model servers run on your graphics cards. Choose what each card runs; a card can run several, one at a time.</p>
@@ -32,14 +40,14 @@
       <label><input type="radio" name="engine" value="docker"> Docker</label>
     </div>
     <div id="problems"></div>
-    <div class="actions"><button data-back="hardware">Back</button><button id="engine-check" class="primary">Check</button></div>
+    <div class="actions"><button data-back="hardware">Back</button><button id="engine-continue" hidden>Continue</button><button id="engine-check" class="primary">Check</button></div>
   </section>
 
   <section data-step="folders">
     <h2>Folders</h2>
     <label class="field">Install folder <span class="muted">-- the servers' settings, the models (tens of GB) and caches</span>
       <span class="row"><input id="install-dir" spellcheck="false"><button data-pick="install">Browse…</button></span></label>
-    <label class="field">Books folder <span class="muted">-- every book you make: text, voices, audio, exports</span>
+    <label class="field" id="books-field">Books folder <span class="muted">-- every book you make: text, voices, audio, exports</span>
       <span class="row"><input id="books-dir" spellcheck="false"><button data-pick="books">Browse…</button></span></label>
     <p class="note" id="space"></p>
     <p class="error" id="folders-error" hidden></p>
@@ -83,7 +91,8 @@
 
   <section data-step="done">
     <h2>Ready</h2>
-    <p>Everything is installed and working. Your books will be in <b id="done-books"></b>.</p>
+    <p id="done-studio">Everything is installed and working. Your books will be in <b id="done-books"></b>.</p>
+    <p id="done-worker" hidden>Everything is installed and working. Next, this computer shows its address and token: add them on the other computer, in Model servers → Workers.</p>
     <div class="actions"><button id="finish" class="primary">Open Audiobook Studio</button></div>
   </section>
 </main>

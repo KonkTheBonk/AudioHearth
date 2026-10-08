@@ -25,7 +25,7 @@ function writeInstall(installDir, rendered) {
       catch { /* none yet, or unreadable: setup's own */ }
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.tmp`, text);
+    fs.writeFileSync(`${file}.tmp`, text, { mode: (rendered.modes || {})[rel] || 0o644 });
     fs.renameSync(`${file}.tmp`, file);
   }
   // active-<card>.ini -> presets-<card>.ini, unless the LLM Setup has already

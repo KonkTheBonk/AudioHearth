@@ -78,7 +78,7 @@ def test_slot_sizes_come_from_the_server_not_a_config_file():
             assert (gemma["parallel"], gemma["ctx_per_slot"]) == (5, 60000), gemma
             flash = by_id["Qwen3.8 Flash Next 125B - 256k - Custom Build"]
             assert flash["ctx_per_slot"] == 262144, flash
-        _with_get(lambda url, timeout=None: _Response(ROUTER_MODELS), check)
+        _with_get(lambda url, timeout=None, headers=None: _Response(ROUTER_MODELS), check)
     finally:
         llm.LLAMA_CONFIG_PATH = saved_path
 
@@ -93,7 +93,7 @@ def test_phase_b_ceiling_is_clamped_to_the_slot():
                                             ceiling=124_000)
             assert budget < 60_000, f"unclamped: {budget} would overflow a 60k slot"
             assert budget > 40_000, f"over-clamped: {budget}"
-        _with_get(lambda url, timeout=None: _Response(ROUTER_MODELS), check)
+        _with_get(lambda url, timeout=None, headers=None: _Response(ROUTER_MODELS), check)
     finally:
         llm.LLAMA_CONFIG_PATH = saved_path
 
@@ -103,7 +103,7 @@ def test_a_sleeping_model_still_counts_as_resident():
     payload = {"data": [{"id": "a", "status": {"value": "sleeping"}},
                         {"id": "b", "status": {"value": "unloaded"}},
                         {"id": "c", "status": {"value": "loaded"}}]}
-    _with_get(lambda url, timeout=None: _Response(payload),
+    _with_get(lambda url, timeout=None, headers=None: _Response(payload),
               lambda: _assert_equal(llm.loaded_models(), ["a", "c"]))
 
 

@@ -390,7 +390,16 @@ class TTSEngine:
             tts = self.ensure_loaded(preset)
 
             if voice:
-                key = (str(registry.root), voice)
+                # The file's size and mtime are part of the key: a voice
+                # replaced under the same name -- a regenerated clip, or a
+                # worker's mirror receiving a new copy -- must never clone
+                # from its old prompt.
+                try:
+                    st = registry.path_for(voice).stat()
+                    identity = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    identity = None
+                key = (str(registry.root), voice, identity)
                 prompt = self._clone_prompts.get(key)
                 if prompt is None:
                     if not registry.exists(voice):
@@ -410,6 +419,8 @@ class TTSEngine:
                         ref_text=registered_text,
                         x_vector_only_mode=x_vector_only_mode,
                     )
+                    for old in [k for k in self._clone_prompts if k[:2] == key[:2]]:
+                        del self._clone_prompts[old]      # an older copy of this voice
                     self._clone_prompts[key] = prompt
                 prompt_items = prompt
             else:
@@ -500,8 +511,10 @@ class TTSEngine:
 
     def cached_voice_prompts(self, voices_root: Optional[Path] = None) -> List[str]:
         root = str(self.registry(voices_root).root)
-        return sorted(name for r, name in self._clone_prompts if r == root)
+        return sorted({key[1] for key in self._clone_prompts if key[0] == root})
 
     def drop_cached_prompt(self, voice: str, voices_root: Optional[Path] = None) -> None:
         with self._lock:
-            self._clone_prompts.pop((str(self.registry(voices_root).root), voice), None)
+            root = str(self.registry(voices_root).root)
+            for key in [k for k in self._clone_prompts if k[:2] == (root, voice)]:
+                del self._clone_prompts[key]

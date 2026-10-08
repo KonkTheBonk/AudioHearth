@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 import endpoints
+import workers
 import tts
 
 # Design and the first call after an idle unload pay a model load (~20 s); a
@@ -68,7 +69,11 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
     base_url = _resolve(base_url)
     payload = tts.with_project(payload)
     try:
-        response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT)
+        workers.prepare("breeze", base_url, path, payload)     # a worker gets the files it will read
+    except workers.WorkerError as e:
+        raise BreezeTTSError(str(e))
+    try:
+        response = httpx.post(f"{base_url}{path}", json=payload, timeout=TIMEOUT, headers=workers.headers(base_url))
     except httpx.TimeoutException as e:
         raise BreezeTTSError(f"{path} timed out waiting for the Breeze server at {base_url} ({e})")
     except httpx.HTTPError as e:
@@ -79,13 +84,16 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
         except Exception:
             detail = response.text
         raise BreezeTTSError(f"{path} failed ({response.status_code}): {detail}")
-    return response.json()
+    try:
+        return workers.finish("breeze", base_url, response.json())   # and its clips come back
+    except workers.WorkerError as e:
+        raise BreezeTTSError(str(e))
 
 
 def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict[str, Any]:
     base_url = _resolve(base_url)
     try:
-        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30)
+        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30, headers=workers.headers(base_url))
         response.raise_for_status()
     except httpx.HTTPError as e:
         raise BreezeTTSError(f"Cannot reach the Breeze server at {base_url} ({e})")

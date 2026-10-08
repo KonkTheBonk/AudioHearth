@@ -152,3 +152,22 @@ test("the LLM leaves room for the desktop and the card's other servers", () => {
   assert.equal(llmWorkers({ vendor: "amd", vram_mib: 32624, kinds: ["llm", "tts", "breeze"] }), 5);
   assert.equal(llmWorkers({ vendor: "nvidia", vram_mib: 12288, kinds: ["llm", "breeze"] }), 1, "never none");
 });
+
+test("a worker gets its model servers on a mirror and the agent on the LAN, and no web app", () => {
+  const token = "k".repeat(32);
+  const out = render(laptop({ role: "worker", token, booksDir: "/home/tester/.local/share/audiobook-studio/mirror", controllerDir: null }));
+  assert.equal(out.role, "worker");
+  assert.equal(out.files["compose.studio.yaml"], undefined, "no web app on a worker");
+  const s = parse(out.files["compose.yaml"]).services;
+  const agent = s["worker-agent"];
+  assert.deepEqual(agent.ports, ["8700:8700"], "every interface: the main machine connects here");
+  assert.equal(agent.environment.WORKER_TOKEN_FILE, "/state/worker.token");
+  assert.ok(agent.volumes.includes("/home/tester/.local/share/audiobook-studio/mirror:/projects"));
+  assert.ok(s["breeze-tts-nvidia0"].volumes.includes("/home/tester/.local/share/audiobook-studio/mirror:/projects"),
+    "the servers serve the mirror the agent fills");
+  assert.ok(s["breeze-tts-nvidia0"].ports[0].startsWith("127.0.0.1:"), "model servers stay off the LAN");
+  assert.equal(out.files["state/worker.token"], `${token}\n`);
+  assert.equal(out.modes["state/worker.token"], 0o600, "readable by its owner only");
+  assert.ok(!out.services.includes("worker-agent"), "the agent is not a model server to check");
+  assert.throws(() => render(laptop({ role: "worker", token: "short", controllerDir: null })), /token/);
+});
