@@ -1,0 +1,9 @@
+{
+ "appimage": {
+  "version": "0.3.0",
+  "ref": "docker.io/konkthebonk/audiobook-studio@sha256:bc4c29de6eca039761b51c970e97cebf1af8671d84c072dbaa2d59bfa6230706",
+  "file": "Audiobook-Studio-0.3.0-x86_64.AppImage",
+  "sha256": "351d66dd5359a89a66d01e24a09f454775d1e98fb6f1d1180600da7949ed65e7",
+  "size": 124751165
+ }
+}
