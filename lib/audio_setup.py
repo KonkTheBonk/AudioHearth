@@ -33,6 +33,12 @@ project leaves no idle Qwen or seed-vc server holding VRAM, and the reverse.
 Breeze batching is the server's own (BREEZE_MAX_BATCH / BREEZE_BATCH_CHARS in
 ai-tts's compose), so its cards have no lines setting here yet.
 
+Workers' cards (other machines lending theirs, lib/worker_setup.py) are listed
+and stored beside this machine's, keyed `<worker host:port>/<service>`, on by
+default like a local card. On/off reaches the worker (its agent starts or
+stops the container) and this machine's endpoints.json; lines per batch is
+this machine's batching, so it needs nothing from the worker. Never measured.
+
 Lines per batch drive VRAM and speed. A batch's cost tracks count x LONGEST
 line (batched generation pads to the longest), and narration budgets it at
 CHARS_PER_LINE per line -- 12 lines = the 2,400 padded characters it has always
@@ -51,6 +57,7 @@ import resource_monitor
 import seed_vc
 import tts
 import tts_mounts
+import worker_setup
 
 # The cards come from the install (lib/cards.py: <state>/cards.json, or the
 # development machine's 4070 + R9700). Their VRAM coefficients were calibrated
@@ -105,6 +112,11 @@ def _kind(kind: str) -> tuple:
     return CARDS[kind]
 
 
+def all_cards(kind: str) -> list:
+    """This machine's cards of `kind`, then every worker's."""
+    return [*_kind(kind), *worker_setup.remote_cards(kind)]
+
+
 def card_for_url(kind: str, url: str) -> dict | None:
     url = (url or "").rstrip("/")
     return next((c for c in _kind(kind) if c["url"] == url), None)
@@ -135,20 +147,27 @@ def current(project_dir, kind: str) -> dict:
     (cards.carry_over), and a card the project never set up gets its default."""
     setup = stored(project_dir, kind)
     defaults = default_setup(kind)
+    remote = {}
+    for c in worker_setup.remote_cards(kind):
+        remote[c["service"]] = {"enabled": True, **({"lines": DEFAULT_LINES} if kind == "tts" else {})}
+        if setup is not None and c["service"] in setup["cards"]:
+            remote[c["service"]] = setup["cards"][c["service"]]
     if setup is None:
-        return defaults
-    carried = cards.carry_over(kind, setup["cards"])
-    return {**setup, "cards": {s: carried.get(s, d) for s, d in defaults["cards"].items()}}
+        return {**defaults, "cards": {**defaults["cards"], **remote}}
+    carried = cards.carry_over(kind, {s: e for s, e in setup["cards"].items() if not worker_setup.is_key(s)})
+    return {**setup, "cards": {**{s: carried.get(s, d) for s, d in defaults["cards"].items()}, **remote}}
 
 
 def validate(kind: str, setup: dict) -> dict:
-    cards = _kind(kind)
+    cards = all_cards(kind)
     given = (setup or {}).get("cards") or {}
     unknown = set(given) - {c["service"] for c in cards}
     if unknown:
         raise SetupError(f"Unknown card(s): {', '.join(sorted(unknown))}.")
     out = {}
     for c in cards:
+        if c.get("worker") and c["service"] not in given:
+            continue              # a worker's card the popup did not send: left as it is
         entry = given.get(c["service"]) or {}
         enabled = True if c["primary"] else bool(entry.get("enabled", False))
         normalised = {"enabled": enabled}
@@ -198,6 +217,11 @@ def batch_limits(project_dir=None) -> dict:
         out[c["url"]] = (lines, lines * CHARS_PER_LINE)
     for c in CARDS["breeze"]:
         out[c["url"]] = c["batch"]
+    for c in worker_setup.remote_cards("tts"):
+        lines = (setup["cards"].get(c["service"]) or {}).get("lines", DEFAULT_LINES)
+        out[c["url"]] = (lines, lines * CHARS_PER_LINE)
+    for c in worker_setup.remote_cards("breeze"):
+        out[c["url"]] = c["batch"]     # the worker's own server batches to these
     return out
 
 
@@ -219,6 +243,7 @@ def _set_endpoints(kind: str, setup: dict) -> None:
     mine = [{"base_url": c["url"], "enabled": setup["cards"][c["service"]]["enabled"],
              "label": f"{c['service']} on {c['label']}"} for c in CARDS[kind]]
     endpoints.set_backends(kind, mine + others)
+    worker_setup.set_enabled(kind, setup["cards"])
 
 
 def services_to_run(setups: dict) -> tuple:
@@ -246,6 +271,20 @@ def write(project_dir) -> tuple:
     return run, stop
 
 
+def push_workers(project_dir) -> list:
+    """The workers' audio servers as the project wants them: the active
+    backend's on/off per its setup, the other backend's stopped. Returns the
+    errors (one string per worker card that could not be reached), [] when
+    every worker did as asked or there are none."""
+    active = kinds_for(audio_backend.active(project_dir))
+    errors = []
+    for kind in KINDS:
+        for r in worker_setup.apply_services(kind, current(project_dir, kind)["cards"], run=kind in active):
+            if r.get("error"):
+                errors.append(f"{r['label']}: {r['error']}")
+    return errors
+
+
 def apply_backend(project_dir) -> dict:
     """Bring the containers in line with the project's backend, after the
     Import step's switch: the other backend's servers stopped, this one's
@@ -259,7 +298,7 @@ def apply_backend(project_dir) -> dict:
         tts_mounts.stop_services(to_stop)
     if to_start:
         tts_mounts.start_services(to_start)
-    return {"started": to_start, "stopped": to_stop}
+    return {"started": to_start, "stopped": to_stop, "workers": push_workers(project_dir)}
 
 
 def _running(c: dict) -> bool:
@@ -361,6 +400,7 @@ def apply(project_dir, kind: str, setup: dict | None, *, measure: bool = True) -
         tts_mounts.stop_services(to_stop)
     if to_start:
         tts_mounts.start_services([c["service"] for c in to_start])
+    remote = worker_setup.apply_services(kind, effective["cards"])
 
     if measure and kind == "tts":
         # Nothing else may hold the cards while a worst case is measured.
@@ -385,6 +425,10 @@ def apply(project_dir, kind: str, setup: dict | None, *, measure: bool = True) -
             elif measure and kind == "tts":
                 out.update(_probe_tts(c, entry["lines"]))
         cards.append(out)
+    for r in remote:
+        entry = effective["cards"][r["service"]]
+        cards.append({**r, **({"lines": entry["lines"]} if kind == "tts" else {}),
+                      **({"note": "on a worker -- not measured"} if kind == "tts" and entry["enabled"] else {})})
     return {"kind": kind, "custom": setup is not None, "cards": cards}
 
 
@@ -425,6 +469,18 @@ def describe(project_dir, kind: str) -> dict:
             "used_mib": round(gpu["used"] / 2**20) if gpu else None,
             "measured": measured.get(c["service"]),
         })
+    described = worker_setup.describe()
+    for c in worker_setup.remote_cards(kind):
+        now = worker_setup.live(c, described)
+        entry = setup["cards"].get(c["service"]) or {"enabled": True}
+        cards.append({
+            "service": c["service"], "label": c["label"], "vendor": c["vendor"], "worker": c["host"],
+            "primary": False, "greedy": c["greedy"], "vram": c["vram"],
+            "enabled": entry["enabled"], "lines": entry.get("lines"),
+            "running": bool(now.get("running")), "resident": False,
+            "total_mib": now.get("total_mib"), "used_mib": now.get("used_mib"),
+            "error": (described.get(c["worker"]) or {}).get("error"), "measured": None,
+        })
     out = {"kind": kind, "label": LABELS[kind], "custom": own is not None, "cards": cards,
            "limits": {"min_lines": MIN_LINES, "max_lines": MAX_LINES, "chars_per_line": CHARS_PER_LINE}}
     if kind == "breeze":
@@ -437,10 +493,11 @@ def describe(project_dir, kind: str) -> dict:
 def summary(project_dir, kind: str) -> str:
     setup = current(project_dir, kind)
     parts = []
-    for c in CARDS[kind]:
+    for c in all_cards(kind):
         entry = setup["cards"].get(c["service"]) or {}
+        label = f"{c['label']} on {c['host']}" if c.get("host") else c["label"]
         if entry.get("enabled"):
-            parts.append(f"{c['label']} ({entry['lines']} lines/batch)" if kind == "tts" else c["label"])
+            parts.append(f"{label} ({entry['lines']} lines/batch)" if kind == "tts" else label)
     text = " + ".join(parts) if parts else "no card"
     if kind == "breeze":
         text += f", direction cfg {setup.get('direction_cfg', DIRECTION_CFG_DEFAULT):g}"

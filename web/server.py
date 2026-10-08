@@ -72,6 +72,7 @@ import text_hygiene
 import tts
 import tts_mounts
 import workers
+import worker_setup
 import vault
 import vault as vault_lib   # where a function's own `vault` names a path
 import vocal_events
@@ -673,6 +674,25 @@ def _apply_project_files(path) -> tuple:
     return extra, stop, note, changed
 
 
+def _push_workers(path) -> list:
+    """The project's setup for the workers' cards, sent to them: the LLM
+    cards it stored (no measuring -- a worker whose presets are unchanged only
+    confirms), and the audio servers on or off per backend. Best effort: a
+    worker that is off keeps what it has, and each problem comes back as text."""
+    problems = []
+    try:
+        if llm_setup.stored(path):
+            problems += [f"{r['label']}: {r['error']}" for r in worker_setup.apply_llm(llm_setup.current(path), measure=False)
+                         if r.get("error")]
+    except (llm_setup.SetupError, OSError) as e:
+        problems.append(f"LLM: {e}")
+    try:
+        problems += audio_setup.push_workers(path)
+    except (audio_setup.SetupError, OSError) as e:
+        problems.append(f"audio: {e}")
+    return problems
+
+
 def _switch_project(path: Path) -> dict:
     """Make `path` the loaded project: its setups, mounts, containers, and
     its OWN book (#7). Caller holds _exclusive.
@@ -719,6 +739,9 @@ def _switch_project(path: Path) -> dict:
                                 f"Could not switch to {path.name}: {why}. {back}")
     config.set_project(path, book_name=projects.book_of(path))
     narration.reset_voice_fingerprints()
+    problems = _push_workers(path)
+    if problems:
+        note = ((note + " ") if note else "") + "Not every worker took this project's setup: " + "; ".join(problems) + "."
     global _stack_error, _stack_warning
     # The model servers are up now, whatever failed or degraded at start.
     _stack_error = _stack_warning = None
@@ -1956,6 +1979,15 @@ def remove_worker(req: WorkerRef):
     except workers.WorkerError as e:
         raise HTTPException(400, str(e))
     return {"removed": req.address}
+
+
+@app.get("/api/topology")
+def get_topology():
+    """Every computer whose model servers this studio uses -- this one and each
+    worker -- with their cards and the servers on each: answering or not, in
+    the pools or not, requests in flight. For the Model servers panel."""
+    import cards
+    return worker_setup.topology(cards.load(), resource_monitor.query_gpus(), dict(llm._inflight))
 
 
 # -- resource/job monitor -----------------------------------------------------

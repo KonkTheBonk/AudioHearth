@@ -215,6 +215,8 @@ async function renderSideLinks() {
     ["llm", I.chip, "LLM", llmMeta], ["tts", I.mic, "TTS", ttsMeta],
     ...(breeze ? [] : [["seedvc", I.wave, "seed-vc", ""]]),
     ["servers", I.servers, "Model servers", ""], ["prompts", I.doc, "LLM prompts", ""], ["paths", I.folder, "Project paths", ""],
+    // Only inside the desktop app (0.3+), which runs the check and its dialogs.
+    ...(window.desktop?.checkUpdates ? [["updates", I.update, "Check for updates", ""]] : []),
   ];
   $("#side-links").innerHTML = links.map(([id, icon, label, meta]) =>
     `<button class="side-link" data-ro-ok data-setup="${id}" data-label="${label}">${icon}${label}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</button>`).join("");
@@ -223,6 +225,7 @@ async function renderSideLinks() {
 
 $("#side-links").addEventListener("click", e => {
   const link = e.target.closest("[data-setup]");
+  if (link?.dataset.setup === "updates") { window.desktop.checkUpdates(); log("Checking for updates…"); return; }
   if (link) openSetup(link.dataset.setup, () => { renderSideLinks(); loadSummary(); });
 });
 

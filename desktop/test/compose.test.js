@@ -155,13 +155,18 @@ test("the LLM leaves room for the desktop and the card's other servers", () => {
 
 test("a worker gets its model servers on a mirror and the agent on the LAN, and no web app", () => {
   const token = "k".repeat(32);
-  const out = render(laptop({ role: "worker", token, booksDir: "/home/tester/.local/share/audiobook-studio/mirror", controllerDir: null }));
+  const out = render(laptop({ role: "worker", token, booksDir: "/home/tester/.local/share/audiobook-studio/mirror" }));
   assert.equal(out.role, "worker");
   assert.equal(out.files["compose.studio.yaml"], undefined, "no web app on a worker");
   const s = parse(out.files["compose.yaml"]).services;
   const agent = s["worker-agent"];
   assert.deepEqual(agent.ports, ["8700:8700"], "every interface: the main machine connects here");
   assert.equal(agent.environment.WORKER_TOKEN_FILE, "/state/worker.token");
+  // The main machine's setup reaches these cards through the agent: presets and the app's controller.
+  assert.ok(agent.volumes.includes("./llm:/llm") && agent.volumes.includes("/run/user/1000/audiobook-studio:/run/audiobook"));
+  assert.equal(agent.environment.AUDIOBOOK_CONTROLLER, "unix:///run/audiobook/controller.sock");
+  assert.equal(agent.environment.AUDIOBOOK_LLM_PRESETS, "/llm");
+  assert.throws(() => render(laptop({ role: "worker", token, controllerDir: null })), /controllerDir/);
   assert.ok(agent.volumes.includes("/home/tester/.local/share/audiobook-studio/mirror:/projects"));
   assert.ok(s["breeze-tts-nvidia0"].volumes.includes("/home/tester/.local/share/audiobook-studio/mirror:/projects"),
     "the servers serve the mirror the agent fills");
@@ -169,5 +174,5 @@ test("a worker gets its model servers on a mirror and the agent on the LAN, and 
   assert.equal(out.files["state/worker.token"], `${token}\n`);
   assert.equal(out.modes["state/worker.token"], 0o600, "readable by its owner only");
   assert.ok(!out.services.includes("worker-agent"), "the agent is not a model server to check");
-  assert.throws(() => render(laptop({ role: "worker", token: "short", controllerDir: null })), /token/);
+  assert.throws(() => render(laptop({ role: "worker", token: "short" })), /token/);
 });

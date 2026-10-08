@@ -21,7 +21,10 @@ sys.path.insert(0, str(ROOT / "web"))
 sys.path.insert(0, str(ROOT / "lib"))
 
 TOKEN = "t" * 32
+MODEL = "Gemma 4 12B QAT - Audiobook"
+LLM_DIR = Path(tempfile.mkdtemp())
 seen = []
+compose_calls = []
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -41,14 +44,51 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/models":
+            # A llama.cpp router: serves MODEL with whatever its active preset says.
+            values = dict(line.split(" = ", 1) for line in (LLM_DIR / "active-nvidia0.ini").read_text().splitlines()
+                          if " = " in line)
+            data = json.dumps({"data": [{"id": MODEL, "status": {"value": "unloaded", "args": [
+                "--parallel", values["parallel"], "--ctx-size", values["ctx-size"]]}}]}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         self._answer(404 if self.path.startswith("/missing") else 200)
 
     def do_POST(self):
         self._answer()
 
 
+class Controller(BaseHTTPRequestHandler):
+    """The worker app's container controller (desktop/src/controller.js), recording."""
+    def log_message(self, *a):
+        pass
+
+    def _json(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self._json({"project": "audiobook-models", "engine": "podman"})
+
+    def do_POST(self):
+        compose_calls.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+        self._json({"code": 0, "stdout": "", "output": ""})
+
+
 upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
 threading.Thread(target=upstream.serve_forever, daemon=True).start()
+controller = ThreadingHTTPServer(("127.0.0.1", 0), Controller)
+threading.Thread(target=controller.serve_forever, daemon=True).start()
+(LLM_DIR / "presets-nvidia0.ini").write_text(f"[{MODEL}]\nm = /models/x.gguf\nctx-size = 300000\nparallel = 5\n")
+os.symlink("presets-nvidia0.ini", LLM_DIR / "active-nvidia0.ini")
 state = Path(tempfile.mkdtemp())
 (state / "cards.json").write_text(json.dumps({
     "schema": 1, "cards": [{"id": "nvidia0", "label": "RTX 3080 Ti Laptop GPU", "vendor": "nvidia"}],
@@ -58,7 +98,10 @@ state = Path(tempfile.mkdtemp())
                  {"kind": "llm", "card": "nvidia0", "service": "llm-nvidia0",
                   "url": f"http://127.0.0.1:{upstream.server_port}/v1"}]}))
 MIRROR = Path(tempfile.mkdtemp())
-os.environ.update(WORKER_TOKEN=TOKEN, WORKER_MIRROR=str(MIRROR), WORKER_CARDS=str(state / "cards.json"))
+os.environ.update(WORKER_TOKEN=TOKEN, WORKER_MIRROR=str(MIRROR), WORKER_CARDS=str(state / "cards.json"),
+                  # What /setup/* changes: this worker's install, as its compose file sets them.
+                  AUDIOBOOK_STATE_DIR=str(state), AUDIOBOOK_LLM_PRESETS=str(LLM_DIR),
+                  AUDIOBOOK_CONTROLLER=f"http://127.0.0.1:{controller.server_port}")
 
 from fastapi.testclient import TestClient  # noqa: E402
 import worker_agent  # noqa: E402
@@ -128,6 +171,49 @@ def test_the_mirror_refuses_anything_outside_a_projects_audio_trees():
         assert put("/files/Breeze2/Notes/a.wav", "Book") == 400, "only Voices and Clips"
         assert put("/files/Other/Voices/a.wav", "Book") == 400, "only Qwen and Breeze2"
     assert not any(MIRROR.parent.glob("escape*")) and not (MIRROR.parent / "x.wav").exists()
+
+
+def test_setup_reports_each_server_and_what_its_llm_runs():
+    with TestClient(worker_agent.app) as c:
+        s = c.get("/setup", headers=AUTH).json()
+        assert c.get("/setup").status_code == 401
+    assert s["controls"] is True
+    by = {x["service"]: x for x in s["services"]}
+    assert by["breeze-tts-nvidia0"]["running"] is True and by["breeze-tts-nvidia0"]["label"] == "RTX 3080 Ti Laptop GPU"
+    assert by["llm-nvidia0"]["workers"] == 5 and by["llm-nvidia0"]["ctx_per_worker"] == 60000, by["llm-nvidia0"]
+    assert by["llm-nvidia0"]["resident"] is False
+
+
+def test_the_main_machines_llm_setup_rewrites_the_preset_and_recreates_that_container():
+    compose_calls.clear()
+    with TestClient(worker_agent.app) as c:
+        r = c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 40000, "measure": False,
+                                                     "cards": {"llm-nvidia0": {"enabled": True, "workers": 3}}})
+        assert r.status_code == 200, r.text
+        card = r.json()["cards"][0]
+        assert card["service"] == "llm-nvidia0" and card["restarted"] is True and "error" not in card, card
+        text = (LLM_DIR / "active-nvidia0.ini").read_text()
+        assert "parallel = 3" in text and "ctx-size = 120000" in text, text
+        assert os.readlink(LLM_DIR / "active-nvidia0.ini") == "custom/presets-nvidia0.ini"
+        assert [(x["verb"], x["services"], x["force_recreate"]) for x in compose_calls] == [("up", ["llm-nvidia0"], True)]
+        # The same again changes nothing: no restart.
+        compose_calls.clear()
+        r = c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 40000, "measure": False,
+                                                     "cards": {"llm-nvidia0": {"enabled": True, "workers": 3}}})
+        assert r.json()["cards"][0]["restarted"] is False and compose_calls == []
+        assert c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 40000, "cards": {"llm-amd0": {}}}).status_code == 400
+        assert c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 1000, "cards": {}}).status_code == 400
+
+
+def test_audio_servers_go_on_and_off_but_never_an_llm_or_the_agent():
+    compose_calls.clear()
+    with TestClient(worker_agent.app) as c:
+        # The fake answers /health, so breeze counts as running: stop it; nothing to start.
+        r = c.post("/setup/services", headers=AUTH, json={"stop": ["breeze-tts-nvidia0"]})
+        assert r.json() == {"started": [], "stopped": ["breeze-tts-nvidia0"]}, r.text
+        assert [(x["verb"], x["services"]) for x in compose_calls] == [("stop", ["breeze-tts-nvidia0"])]
+        for bad in (["llm-nvidia0"], ["worker-agent"], ["nope"]):
+            assert c.post("/setup/services", headers=AUTH, json={"stop": bad}).status_code == 400, bad
 
 
 if __name__ == "__main__":

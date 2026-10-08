@@ -5,7 +5,8 @@
     python servers/tools/images.py check [ID ...]    every locked package at its locked version?
     python servers/tools/images.py push  [ID ...]    push, then record the digest in images.json
     python servers/tools/images.py probe [ID ...]    re-read the GPU facts of pushed images into images.json
-    python servers/tools/images.py write             rewrite images.json (models, probes) keeping digests
+    python servers/tools/images.py write [--release X]   rewrite images.json (models, probes) keeping digests
+    python servers/tools/images.py release           publish the release to installed machines (below)
 
 Run from anywhere; podman only (the development machine). IDs default to every
 image in IMAGES.
@@ -21,6 +22,21 @@ image its kind, vendor, reference BY DIGEST, size, the GPU architectures it
 can run on, the VRAM it needs and the model ids it loads; and every
 model file from models.lock.json. The upstream llama.cpp images are listed by
 the digest compose already pins; nothing of theirs is pushed.
+
+Updates (desktop/src/install/update.js): installed machines learn of a release
+from the same repository -- the GitHub one is private, and every machine is
+already logged in here for the images:
+
+    <repo>:channel             FROM scratch, /release/images.json = images.json
+                               + `appimage` {version, ref, file, sha256, size}
+    <repo>:appimage-<version>  FROM scratch, /release/<the AppImage>
+
+images.json's `release` names the release; `app_version` is the AppImage it
+needs (desktop/package.json). A release that changed only containers keeps the
+AppImage version, and `release` reuses the AppImage already pushed for it
+(servers/channel.json), so machines update their containers without
+downloading the app. Order: push the images, `write --release X`, commit,
+build the AppImage (it bundles images.json), then `release`.
 """
 import argparse
 import json
@@ -35,6 +51,7 @@ SERVERS = REPO_ROOT / "servers"
 IMAGES_JSON = SERVERS / "images.json"
 MODELS_LOCK = SERVERS / "models.lock.json"
 REGISTRY_REPO = "docker.io/konkthebonk/audiobook-studio"
+CHANNEL_JSON = SERVERS / "channel.json"      # the AppImage last pushed for updates
 
 # The studio image is built from the repository minus what .dockerignore keeps
 # out; these are the paths whose commits change it.
@@ -216,7 +233,7 @@ def reprobe(images):
     write(data)
 
 
-def write(data=None):
+def write(data=None, release=None):
     data = data or load()
     pushed = {e["id"]: e for e in data["images"]}
     lock = json.loads(MODELS_LOCK.read_text())
@@ -235,18 +252,83 @@ def write(data=None):
         entry["models"] = [m["id"] for m in lock["models"] if image["kind"] in m["backends"]]
         out.append(entry)
     version = json.loads((REPO_ROOT / "desktop/package.json").read_text())["version"]
-    IMAGES_JSON.write_text(json.dumps({"schema": 1, "app_version": version, "images": out,
+    release = release or data.get("release") or version
+    IMAGES_JSON.write_text(json.dumps({"schema": 1, "release": release, "app_version": version, "images": out,
                                        "models": lock["models"]}, indent=1) + "\n")
     print(f"wrote {IMAGES_JSON.relative_to(REPO_ROOT)}: {len(out)} images, {len(lock['models'])} models")
 
 
+def _push_scratch(files, tag):
+    """A FROM-scratch image holding `files` ({path inside: local file}) pushed
+    as <repo>:<tag>. Returns its reference by digest."""
+    remote = f"{REGISTRY_REPO}:{tag}"
+    with tempfile.TemporaryDirectory(dir=REPO_ROOT / "desktop" / "dist") as tmp:
+        lines = ["FROM scratch"]
+        for i, (inside, local) in enumerate(files.items()):
+            name = f"f{i}"
+            os_link(local, Path(tmp) / name)
+            lines.append(f"COPY {name} {inside}")
+        (Path(tmp) / "Containerfile").write_text("\n".join(lines) + "\n")
+        if subprocess.run(["podman", "build", "-q", "-t", remote, tmp]).returncode:
+            sys.exit(f"{tag}: build failed")
+        digestfile = Path(tmp) / "digest"
+        if subprocess.run(["podman", "push", "--digestfile", str(digestfile), remote]).returncode:
+            sys.exit(f"{tag}: push failed")
+        return f"{REGISTRY_REPO}@{digestfile.read_text().strip()}"
+
+
+def os_link(src, dst):
+    import os
+    import shutil
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def sha256_of(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def release():
+    """Publish images.json (and the AppImage it needs, if not pushed yet) to
+    the channel installed machines check."""
+    data = load()
+    version = data["app_version"]
+    if version != json.loads((REPO_ROOT / "desktop/package.json").read_text())["version"]:
+        sys.exit("images.json's app_version is not desktop/package.json's version -- run `write` first.")
+    channel = json.loads(CHANNEL_JSON.read_text()) if CHANNEL_JSON.exists() else {}
+    appimage = channel.get("appimage")
+    if not appimage or appimage["version"] != version:
+        file = REPO_ROOT / "desktop" / "dist" / f"Audiobook-Studio-{version}-x86_64.AppImage"
+        if not file.is_file():
+            sys.exit(f"{file.relative_to(REPO_ROOT)} is missing -- build the AppImage first (cd desktop && npm run dist).")
+        print(f"push the AppImage {file.name}", flush=True)
+        ref = _push_scratch({f"/release/{file.name}": file}, f"appimage-{version}")
+        appimage = {"version": version, "ref": ref, "file": file.name, "sha256": sha256_of(file), "size": file.stat().st_size}
+        CHANNEL_JSON.write_text(json.dumps({"appimage": appimage}, indent=1) + "\n")
+    published = {**data, "appimage": appimage}
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "images.json").write_text(json.dumps(published, indent=1) + "\n")
+        ref = _push_scratch({"/release/images.json": Path(tmp) / "images.json"}, "channel")
+    print(f"channel -> release {data.get('release')} (app {version}, {appimage['file']}): {ref}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["build", "check", "push", "probe", "write"])
+    parser.add_argument("command", choices=["build", "check", "push", "probe", "write", "release"])
     parser.add_argument("ids", nargs="*")
+    parser.add_argument("--release", help="write: the release's number (default: kept, else the app's version)")
     args = parser.parse_args()
     if args.command == "write":
-        return write()
+        return write(release=args.release)
+    if args.command == "release":
+        return release()
     images = selected(args.ids)
     {"build": build, "check": check, "push": push, "probe": reprobe}[args.command](images)
 

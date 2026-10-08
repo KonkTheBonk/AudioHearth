@@ -61,4 +61,5 @@ $("token-show").addEventListener("click", () => {
 });
 $("token-copy").addEventListener("click", () => copyFrom($("token-copy"), token));
 $("stop").addEventListener("click", () => api.stop());
+$("updates").addEventListener("click", () => api.checkUpdates());
 api.onStatus(renderStatus);

@@ -11,6 +11,9 @@ files those requests read and write:
     POST /files/have {project, files: [...]}     which of these the mirror lacks (by sha256)
     PUT  /files/<backend>/<tree>/<rel>?project=  one file into the mirror (header x-sha256)
     GET  /files/<backend>/<tree>/<rel>?project=  one file out (a clip a server wrote)
+    GET  /setup                                  each server: running, its card's VRAM, an LLM's workers
+    POST /setup/llm {ctx_per_worker, cards, measure}   the main machine's LLM Setup for these cards
+    POST /setup/services {start: [...], stop: [...]}   audio servers on or off (TTS Setup)
 
 (The project is a query parameter: it may contain slashes itself, and two
 free-form path segments in one route cannot be told apart.)
@@ -25,6 +28,9 @@ shown on the worker's screen). Plain HTTP: meant for a home LAN, not the interne
     WORKER_TOKEN  (or WORKER_TOKEN_FILE)  the token
     WORKER_MIRROR                         the mirror folder (default /mirror)
     WORKER_CARDS                          cards.json: the services and their addresses
+    AUDIOBOOK_LLM_PRESETS, AUDIOBOOK_CONTROLLER, AUDIOBOOK_STATE_DIR
+                                          what /setup/* changes: the install's LLM presets,
+                                          and its containers through the worker app's controller
 """
 import hashlib
 import hmac
@@ -69,7 +75,8 @@ def _services() -> dict:
     # Requests are passed to a server's ROOT: an LLM's cards.json address ends
     # in /v1 (for the web app), and the main machine adds /v1 itself.
     return {s["service"]: {"kind": s["kind"], "card": s["card"], "label": cards[s["card"]]["label"],
-                           "vendor": cards[s["card"]]["vendor"], "url": re.sub(r"/v1$", "", s["url"].rstrip("/"))}
+                           "vendor": cards[s["card"]]["vendor"], "url": re.sub(r"/v1$", "", s["url"].rstrip("/")),
+                           **({"batch": s["batch"]} if s.get("batch") else {})}
             for s in data.get("services", [])}
 
 
@@ -239,3 +246,141 @@ def get_file(backend: str, tree: str, rel: str, project: str):
     if not target.is_file():
         raise HTTPException(404, f"No {tree}/{rel} on the worker.")
     return FileResponse(target, headers={"x-sha256": _sha256(target) or ""})
+
+
+# -- the main machine's setup ------------------------------------------------------
+# The main machine's LLM and TTS Setup list this worker's cards beside its own
+# (lib/worker_setup.py) and send here what the user chose. Applied with the
+# code a studio runs for its own cards -- lib/llm_setup.py writes the presets in
+# <install>/llm, tts_mounts recreates, starts and stops containers through the
+# worker app's controller -- imported late: they read the install's state
+# folder at import, which only the agent's container has.
+
+_setup_lock = threading.Lock()
+
+
+def _controls() -> bool:
+    return bool((os.environ.get("AUDIOBOOK_CONTROLLER") or "").strip()
+                and (os.environ.get("AUDIOBOOK_LLM_PRESETS") or "").strip())
+
+
+def _require_controls() -> None:
+    if not _controls():
+        raise HTTPException(501, "This worker was set up by an older Audiobook Studio and cannot change its own "
+                                 "servers. Run setup on it again with the current version.")
+
+
+def _up(s: dict) -> dict:
+    """Whether a server answers, and for an LLM whether its model is loaded."""
+    try:
+        if s["kind"] == "llm":
+            r = httpx.get(f"{s['url']}/models", timeout=3)
+            r.raise_for_status()
+            states = [(m.get("status") or {}).get("value") for m in r.json().get("data", [])]
+            return {"running": True, "resident": any(v in ("loaded", "loading") for v in states)}
+        r = httpx.get(f"{s['url']}/health", timeout=3)
+        return {"running": r.status_code < 500}
+    except (httpx.HTTPError, ValueError):
+        return {"running": False}
+
+
+@app.get("/setup")
+def setup_state():
+    """What the main machine's setup popups show for this worker's cards."""
+    from concurrent.futures import ThreadPoolExecutor
+    services = _services()
+    try:
+        import resource_monitor
+        gpus = resource_monitor.query_gpus()
+    except Exception:          # telemetry is a courtesy, as in /status
+        gpus = []
+    llm_now = {}
+    if _controls():
+        try:
+            import llm_setup
+            llm_now = llm_setup.active_setup()
+        except Exception:      # an unreadable preset: the card shows without its numbers
+            llm_now = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        states = dict(zip(services, pool.map(_up, services.values())))
+    out = []
+    for name, s in services.items():
+        gpu = next((g for g in gpus if g.get("vendor") == s["vendor"]), None)
+        out.append({"service": name, "kind": s["kind"], "card": s["card"], "label": s["label"], "vendor": s["vendor"],
+                    "total_mib": round(gpu["total"] / 2**20) if gpu else None,
+                    "used_mib": round(gpu["used"] / 2**20) if gpu else None,
+                    **states[name], **llm_now.get(name, {})})
+    return {"app": "audiobook-worker", "controls": _controls(), "services": out}
+
+
+class LLMSetup(BaseModel):
+    ctx_per_worker: int
+    cards: dict
+    measure: bool = True
+
+
+@app.post("/setup/llm")
+def setup_llm(req: LLMSetup):
+    """The main machine's LLM Setup for this worker's cards: write the presets,
+    recreate what changed, wait for each card, and (by default) load once to
+    measure -- llm_setup.apply on this install. A card the request leaves out
+    keeps its worker count; the context is the project's one size."""
+    _require_controls()
+    import llm_setup
+    if not llm_setup.MIN_CTX <= req.ctx_per_worker <= llm_setup.MAX_CTX:
+        raise HTTPException(400, f"Context per worker must be between {llm_setup.MIN_CTX:,} and {llm_setup.MAX_CTX:,}.")
+    unknown = set(req.cards) - {c["service"] for c in llm_setup.CARDS}
+    if unknown:
+        raise HTTPException(400, f"This worker has no LLM {', '.join(sorted(unknown))}.")
+    now = llm_setup.active_setup()
+    cards = {}
+    for c in llm_setup.CARDS:
+        entry = req.cards.get(c["service"]) or {}
+        try:
+            workers = int(entry.get("workers") or (now.get(c["service"]) or {}).get("workers") or 1)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{c['label']}: workers must be a whole number.")
+        if not 1 <= workers <= llm_setup.MAX_WORKERS:
+            raise HTTPException(400, f"{c['label']}: workers must be between 1 and {llm_setup.MAX_WORKERS}.")
+        cards[c["service"]] = {"enabled": bool(entry.get("enabled", True)), "workers": workers}
+    if not _setup_lock.acquire(blocking=False):
+        raise HTTPException(409, "This worker is already applying a setup.")
+    try:
+        return llm_setup.apply({"ctx_per_worker": req.ctx_per_worker, "cards": cards}, measure_load=req.measure)
+    except (llm_setup.SetupError, RuntimeError, ValueError, OSError) as e:
+        raise HTTPException(500, f"The worker could not apply the LLM setup: {e}")
+    finally:
+        _setup_lock.release()
+
+
+class Services(BaseModel):
+    start: list[str] = []
+    stop: list[str] = []
+
+
+@app.post("/setup/services")
+def setup_services(req: Services):
+    """Audio servers on or off. Off STOPS the container (an idle server still
+    holds VRAM), as a studio does for its own cards (audio_setup). Never an
+    LLM -- the main machine takes one out of its pool and the container stays,
+    as llm_setup does locally -- and never the agent itself."""
+    _require_controls()
+    services = _services()
+    for name in (*req.start, *req.stop):
+        if name not in services or services[name]["kind"] == "llm":
+            raise HTTPException(400, f"Not an audio server of this worker: {name!r}.")
+    import tts_mounts
+    if not _setup_lock.acquire(blocking=False):
+        raise HTTPException(409, "This worker is already applying a setup.")
+    try:
+        stop = [n for n in req.stop if _up(services[n])["running"]]
+        start = [n for n in req.start if not _up(services[n])["running"]]
+        if stop:
+            tts_mounts.stop_services(stop)
+        if start:
+            tts_mounts.start_services(start)
+        return {"started": start, "stopped": stop}
+    except (RuntimeError, ValueError) as e:
+        raise HTTPException(500, f"The worker could not start or stop its servers: {e}")
+    finally:
+        _setup_lock.release()

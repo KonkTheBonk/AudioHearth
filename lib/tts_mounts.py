@@ -468,9 +468,16 @@ def verify_bound(project_dir, expected: int = None) -> dict:
     import tts
     # The tree of the backend whose servers are running (audio_setup stops the
     # other's), asked of that backend's server.
+    import endpoints
+    import workers
     backend = audio_backend.active(project_dir)
     voices_root = projects.voices_dir(project_dir, backend)
     on_disk = expected if expected is not None else sum(1 for _ in voices_root.rglob("*.wav"))
+    if workers.for_url(endpoints.base_url("breeze" if backend == "breeze" else "tts")):
+        # The server asked would be a worker's: its mirror holds copies of what
+        # requests needed, not the project, so its count says nothing (and a
+        # project it was never sent is a 400). Each request names its project.
+        return {"bound": None, "on_disk": on_disk, "serving": None, "skipped": "a worker's server"}
     # A server the load has just started is not listening yet: give it a
     # minute before calling it unreachable (with links, the recreate waited).
     deadline = time.monotonic() + (BOUND_WAIT if manages_containers() else 0)

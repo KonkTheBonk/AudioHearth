@@ -22,6 +22,7 @@ if (location.protocol === "file:" && location.pathname.endsWith("/pages/setup.ht
     hello: () => ipcRenderer.invoke("worker:hello"),
     copy: text => ipcRenderer.invoke("worker:copy", String(text)),
     stop: () => ipcRenderer.invoke("worker:stop"),
+    checkUpdates: () => ipcRenderer.invoke("worker:checkUpdates"),
     onStatus: callback => ipcRenderer.on("worker:status", (_event, s) => callback(s)),
   });
 } else if (location.protocol === "file:") {
@@ -40,5 +41,7 @@ if (location.protocol === "file:" && location.pathname.endsWith("/pages/setup.ht
     // {state: "completed" | "interrupted", file, path}: the window has no
     // download bar, so the page says how a download ended.
     onDownload: callback => ipcRenderer.on("desktop:download", (_event, d) => callback(d)),
+    // "Check for updates" in the sidebar's Setup section: the app's own dialogs take it from there.
+    checkUpdates: () => ipcRenderer.invoke("desktop:checkUpdates"),
   });
 }

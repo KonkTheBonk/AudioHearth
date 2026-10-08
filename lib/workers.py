@@ -105,7 +105,8 @@ def add(address: str, token: str) -> dict:
     info = status(address, token)
     host = urlparse(address).hostname
     worker = {"id": host, "address": address, "token": token, "label": host,
-              "services": [{k: s[k] for k in ("service", "kind", "label", "vendor", "path")} for s in info["services"]]}
+              "services": [{k: s[k] for k in ("service", "kind", "label", "vendor", "path", "card", "batch") if k in s}
+                           for s in info["services"]]}
     workers = [w for w in load() if w["address"] != address] + [worker]
     _save(workers)
     _sync_endpoints(worker)
@@ -120,6 +121,12 @@ def remove(address: str) -> None:
     _sync_endpoints(worker, remove=True)
 
 
+def endpoint_url(worker: dict, service: dict) -> str:
+    """A worker server's endpoints.json address: through the agent, and an
+    LLM's with the /v1 the OpenAI client expects."""
+    return f"{worker['address']}{service['path']}" + ("/v1" if service["kind"] == "llm" else "")
+
+
 def _sync_endpoints(worker: dict, remove: bool = False) -> None:
     """The worker's servers as endpoints.json entries (after every local one),
     or out of it. Entries are recognised by the worker's address."""
@@ -128,7 +135,7 @@ def _sync_endpoints(worker: dict, remove: bool = False) -> None:
         if not remove:
             for s in worker["services"]:
                 if s["kind"] == kind:
-                    url = f"{worker['address']}{s['path']}" + ("/v1" if kind == "llm" else "")
+                    url = endpoint_url(worker, s)
                     current.append({"base_url": url, "enabled": True, "label": f"{s['service']} on {worker['label']}"[:60]})
         endpoints.set_backends(service, current)
 

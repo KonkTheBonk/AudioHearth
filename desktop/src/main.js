@@ -19,6 +19,7 @@ const backend = require("./backend");
 const { Controller, defaultSocketPath } = require("./controller");
 const { Wizard } = require("./install/wizard");
 const deploy = require("./install/deploy");
+const updates = require("./install/update");
 
 const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -48,6 +49,10 @@ const TEST = !app.isPackaged ? {
   // menuSetup: "Set up this machine…" this many ms after the first Studio
   // page opens -- the native menu cannot be clicked by a test driver.
   menuSetup: Number(process.env.AUDIOBOOK_DESKTOP_TEST_MENU_SETUP_MS) || null,
+  // noUpdateCheck: no quiet update check at start (it may ask a question).
+  noUpdateCheck: process.env.AUDIOBOOK_DESKTOP_TEST_NO_UPDATE_CHECK === "1",
+  // channel: another update channel than Docker Hub's (a localhost/ test image).
+  channel: process.env.AUDIOBOOK_DESKTOP_TEST_CHANNEL || null,
 } : {};
 if (TEST.userData) app.setPath("userData", TEST.userData);
 
@@ -131,8 +136,17 @@ function readInstall() {
 // (build.extraResources), the checkout's own in development.
 function imagesFile() {
   if (TEST.images) return TEST.images;
-  return app.isPackaged ? path.join(process.resourcesPath, "images.json")
+  const bundled = app.isPackaged ? path.join(process.resourcesPath, "images.json")
     : path.resolve(__dirname, "..", "..", "servers", "images.json");
+  // A newer release fetched by "Check for updates" (release.json), when this
+  // app is new enough to install it: a release that changed only containers.
+  try {
+    const fetched = JSON.parse(fs.readFileSync(RELEASE_FILE(), "utf8"));
+    const own = JSON.parse(fs.readFileSync(bundled, "utf8"));
+    if (!updates.olderThan(app.getVersion(), fetched.app_version)
+        && updates.olderThan(own.release || own.app_version, fetched.release || fetched.app_version)) return RELEASE_FILE();
+  } catch { /* none fetched, or unreadable: the bundled list */ }
+  return bundled;
 }
 
 // What the app starts when nothing answers, in this order:
@@ -238,6 +252,9 @@ async function startWorker(install) {
   workerInstall = install;
   showShell({ state: "starting", title: "Starting the worker…", detail: "Starting this computer's model servers and the worker agent." });
   try {
+    // The agent changes this worker's containers for the main machine's setup
+    // (worker_agent /setup/*) through the same controller a studio's server uses.
+    await ensureController({ kind: "stack", models: install.compose, project: install.project, engine: install.engine });
     await deploy.ensureNetwork(install.engine, "audiobook");
     const [cmd, args] = install.engine === "docker"
       ? ["docker", ["compose", "-p", install.project, "-f", install.compose, "up", "-d"]]
@@ -254,7 +271,7 @@ async function startWorker(install) {
   attached = false;
   buildMenu();
   win.loadFile(WORKER_PAGE);
-  win.webContents.once("did-finish-load", () => offerUpdate().catch(report));
+  win.webContents.once("did-finish-load", () => afterOpen().catch(report));
   clearInterval(workerTimer);
   workerTimer = setInterval(() => workerFetchStatus().catch(() => {}), 2000);
 }
@@ -316,27 +333,172 @@ async function setupFromMenu() {
   showSetup();
 }
 
-// An install made by an older release: offer the update once per launch.
-// The menu is not enough -- KDE's global menu takes it out of the window, and
-// a user who never sees "Set up this machine…" never updates.
+// -- updates (install/update.js) ---------------------------------------------
+// "Check for updates" (sidebar, menu, worker screen, and quietly once a launch):
+// the channel tag says what the latest release is. A newer desktop app is
+// downloaded and swapped in first, then the app restarts and updates the
+// containers (offerUpdate); a release that changed only containers is
+// installed straight away. Either way only what changed is pulled, recreated
+// and checked.
+const RELEASE_FILE = () => userPath("release.json");
+let updateChecking = null;
+const releaseName = images => (images && (images.release || images.app_version)) || "?";
+
+function checkForUpdates(opts = {}) {
+  if (!updateChecking) updateChecking = doCheck(opts).finally(() => { updateChecking = null; });
+  return updateChecking;
+}
+
+async function doCheck({ quiet = false } = {}) {
+  const install = readInstall();
+  if (!install) {
+    if (!quiet) await ask({ type: "info", title: "Check for updates", message: "This computer has no install to update yet.",
+      detail: "Run setup first (File → Set up this machine…).", buttons: ["OK"], defaultId: 0 });
+    return { state: "no-install" };
+  }
+  let fetched;
+  try {
+    fetched = await updates.fetchRelease(install.engine, app.getPath("userData"), TEST.channel || updates.CHANNEL);
+  } catch (e) {
+    if (!quiet) await ask({ type: "warning", title: "Check for updates", message: "Could not check for updates.",
+      detail: e.message + (e.denied ? `\n\nIn a terminal:\n${deploy.loginCommand(install.engine, updates.CHANNEL)}\nand paste the access token at the password prompt.` : ""),
+      buttons: ["OK"], defaultId: 0 });
+    return { state: "error", error: e.message };
+  }
+  const { release, file } = fetched;
+  const current = install.release || install.app_version;
+  const needApp = updates.olderThan(app.getVersion(), release.app_version);
+  if (!needApp && !updates.olderThan(current, releaseName(release))) {
+    try { fs.unlinkSync(file); } catch { /* gone */ }
+    if (!quiet) await ask({ type: "info", title: "Check for updates", message: `Audiobook Studio is up to date (${current}).`, buttons: ["OK"], defaultId: 0 });
+    return { state: "current", release: current };
+  }
+  fs.renameSync(file, RELEASE_FILE());
+  wizard = null;                         // the next one reads the new release (imagesFile)
+  const size = release.appimage && release.appimage.size ? ` (${Math.round(release.appimage.size / 1e6)} MB)` : "";
+  const choice = await ask({ type: "question", title: "Update available",
+    message: `Audiobook Studio ${releaseName(release)} is available; this computer runs ${current}.`,
+    detail: (needApp ? `It needs a new version of this app${size}: it is downloaded and swapped in, the app restarts, and then the server images that changed are updated.`
+      : "The server images that changed are downloaded and their containers restarted; nothing else.")
+      + "\n\nBooks, voices, setups and models are kept; a model is downloaded only if the release changed it.",
+    buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 });
+  if (choice !== 0) return { state: "available", release: releaseName(release) };
+  if (needApp) await updateApp(release, install);
+  else await runUpdate();
+  return { state: "updating", release: releaseName(release) };
+}
+
+// The new AppImage over this one (renamed into place: this process keeps
+// running from the old file), then a restart into it.
+async function updateApp(release, install) {
+  const target = process.env.APPIMAGE;
+  if (!app.isPackaged || !target) {
+    await ask({ type: "info", title: "Update available", message: "This copy of the app cannot replace itself.",
+      detail: `It is not running as the AppImage. Download Audiobook Studio ${release.app_version} and run it instead.`, buttons: ["OK"], defaultId: 0 });
+    return;
+  }
+  const previous = status;
+  try {
+    win.setProgressBar(2);               // indeterminate while it downloads
+    const next = await updates.downloadAppImage(install.engine, release.appimage, target);
+    fs.renameSync(next, target);
+  } catch (e) {
+    await ask({ type: "warning", title: "Update", message: "The new app could not be downloaded.", detail: e.message, buttons: ["OK"], defaultId: 0 });
+    return;
+  } finally {
+    win.setProgressBar(-1);
+  }
+  const choice = await ask({ type: "info", title: "Update", message: `Audiobook Studio ${release.app_version} is downloaded.`,
+    detail: "Restart now to finish: the app opens again and updates the server images that changed.",
+    buttons: ["Restart now", "Later"], defaultId: 0, cancelId: 1 });
+  if (choice !== 0) return;
+  app.relaunch({ execPath: target, args: [] });
+  if (previous && win) win.close();      // the usual quit: a running job is asked about first
+}
+
+// Containers to the release this app installs (imagesFile): the web app is
+// stopped (a running job is asked about first), what changed is pulled and
+// recreated, then the app starts its server again.
+async function runUpdate() {
+  const install = readInstall();
+  if (!install) return;
+  const s = server;
+  if (install.role !== "worker" && !s && attached) {
+    await ask({ type: "info", title: "Update", message: "This window did not start the server it shows.",
+      detail: "Stop that server first, then update.", buttons: ["OK"], defaultId: 0 });
+    return;
+  }
+  if (s) {
+    stopMonitor();
+    const choice = await clearToStop(s, "update");
+    if (choice === "cancel") { backToStudio(); return; }
+    if (choice === "stop" && server === s) {
+      showShell({ state: "stopping", title: "Stopping the server for the update…" });
+      s.onExit = null;
+      server = null;
+      seenStudio = false;
+      try { await s.stop(); }
+      catch (err) { return failed("The server could not be stopped", `${err.message}\n\nThe update needs it stopped.`, { canOpenLog: true }); }
+    }
+  }
+  if (workerInstall) { clearInterval(workerTimer); workerTimer = null; }
+  wizard = null;
+  const w = getWizard();
+  const title = `Updating to Audiobook Studio ${releaseName(w.images)}…`;
+  showShell({ state: "starting", title, detail: "Working out what changed." });
+  let result;
+  try {
+    result = await w.update({ onProgress: p => showShell({ state: "starting", title, detail: updateLine(p) }) });
+    w.stamp();
+  } catch (e) {
+    return failed("The update did not finish", `${e.message}\n\nNothing was lost. Retry starts the servers as they are; Check for updates tries again.`,
+      { canOpenLog: false });
+  }
+  // release.json stays: it is the release this computer runs now, and setup run
+  // again must install it, not the older list bundled in this app (imagesFile
+  // drops it once an app with a newer bundled release runs).
+  const install2 = readInstall();
+  if (install2 && install2.role === "worker") await startWorker(install2);
+  else await connect();
+  const what = [result.studio ? "the web app" : null, ...result.services].filter(Boolean);
+  await ask({ type: "info", title: "Update", message: `This computer runs Audiobook Studio ${releaseName(w.images)} now.`,
+    detail: what.length ? `Updated: ${what.join(", ")}.` : "Nothing needed changing.", buttons: ["OK"], defaultId: 0 });
+}
+
+function updateLine(p) {
+  if (p.phase === "pull") {
+    const got = p.written || p.bytes || 0;
+    return `${p.message || `Downloading image ${p.index + 1} of ${p.count}`}${got && p.expected ? ` -- ${(got / 1e9).toFixed(1)} of ${(p.expected / 1e9).toFixed(1)} GB` : ""}`;
+  }
+  if (p.phase === "models") return p.file ? `Model files: ${p.file}` : (p.message || "Checking the models");
+  if (p.phase === "check") return `Checking ${p.service}${p.state === "ok" ? " -- ok" : "…"}`;
+  if (p.phase === "health") return `Waiting for ${p.service || "the servers"} to answer`;
+  return p.message || "";
+}
+
+// An install made by an older release (this app was just updated, or a newer
+// AppImage was started): offer the update once per launch. Otherwise, once a
+// launch, ask the channel quietly -- a dialog only when there is something.
+// The menu is not enough -- KDE's global menu takes it out of the window.
 let updateOffered = false;
-function olderThan(a, b) {
-  const parse = v => [0, 1, 2].map(i => Number(String(v || "0").split(/[.+-]/)[i]) || 0);
-  const [x, y] = [parse(a), parse(b)];
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
-  return false;
+let quietChecked = false;
+async function afterOpen() {
+  await offerUpdate();
+  if (updateOffered || quietChecked || TEST.noUpdateCheck || !readInstall()) return;
+  quietChecked = true;
+  await checkForUpdates({ quiet: true });
 }
 async function offerUpdate() {
   if (updateOffered || process.env.AUDIOBOOK_STUDIO_STACK || process.env.AUDIOBOOK_STUDIO_REPO) return;
   const install = readInstall();
-  if (!install || !olderThan(install.app_version, app.getVersion())) return;
+  if (!install || !updates.olderThan(install.app_version, app.getVersion())) return;
   updateOffered = true;
   const choice = await ask({ type: "question", title: "Update this computer",
     message: `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
-    detail: "Updating downloads the new server images and restarts the servers. Books, voices and downloaded models are kept."
-      + "\n\nLater: it is also in the menu (File → Set up this machine…) and on the right-click menu.",
+    detail: "Updating downloads the server images that changed and restarts those servers. Books, voices, setups and models are kept."
+      + "\n\nLater: Check for updates (in the sidebar's Setup section, the File menu, or the right-click menu) does it.",
     buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 });
-  if (choice === 0) await setupFromMenu();
+  if (choice === 0) await runUpdate();
 }
 
 function showSetup() {
@@ -464,7 +626,7 @@ function openStudio(identity) {
   if (TEST.menuSetup) { const ms = TEST.menuSetup; TEST.menuSetup = null; setTimeout(() => setupFromMenu().catch(report), ms); }
   startMonitor();
   buildMenu();
-  win.webContents.once("did-finish-load", () => offerUpdate().catch(report));
+  win.webContents.once("did-finish-load", () => afterOpen().catch(report));
 }
 
 let lastLogSource = null;     // the server that was lost, for its log
@@ -587,7 +749,7 @@ async function ask(options) {
 // sure nothing is lost without the user saying so. Returns "stop", "detach"
 // (quit only: leave it running) or "cancel".
 async function clearToStop(s, purpose) {
-  const verb = purpose === "quit" ? "quit" : purpose === "setup" ? "run setup" : "restart";
+  const verb = purpose === "quit" ? "quit" : purpose === "setup" ? "run setup" : purpose === "update" ? "update" : "restart";
   // While a dialog or a wait was open the server may have died ("stop":
   // nothing left to stop) or the user started another one ("cancel": that
   // one is not what they asked to stop).
@@ -619,7 +781,7 @@ async function clearToStop(s, purpose) {
         detail: purpose === "quit"
           ? `${describeJobs(a.jobs)}\n\nKeep the server running in the background and the job carries on; `
             + "opening Audiobook Studio again picks it back up. Or stop the job: what it finished so far is kept."
-          : `${describeJobs(a.jobs)}\n\n${purpose === "setup" ? "Running setup" : "Restarting"} stops it; what it finished so far is kept.`,
+          : `${describeJobs(a.jobs)}\n\n${purpose === "setup" ? "Running setup" : purpose === "update" ? "Updating" : "Restarting"} stops it; what it finished so far is kept.`,
         buttons: purpose === "quit" ? ["Keep running in the background", "Stop the job and quit", "Cancel"] : [`Stop the job and ${verb}`, "Cancel"],
         defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
       if (r === (purpose === "quit" ? 2 : 1)) return "cancel";      // the user's Cancel stands, whatever happened meanwhile
@@ -798,6 +960,7 @@ function editMenu(contents, params) {
   // The File menu's way to update, where a global menu hides the menu bar.
   if (contents === (win && win.webContents) && (status.state === "studio" || status.state === "worker")) {
     if (items.length) items.push({ type: "separator" });
+    items.push({ label: "Check for updates…", click: () => checkForUpdates().catch(report) });
     items.push({ label: "Set up this machine…", click: () => setupFromMenu().catch(report) });
   }
   if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(contents) });
@@ -836,6 +999,7 @@ function buildMenu() {
       { label: "Choose the server folder…", click: () => chooseFolderFromMenu().catch(report) },
       // Also how an install is updated to a new release (setupFromMenu).
       { label: "Set up this machine…", click: () => setupFromMenu().catch(report) },
+      { label: "Check for updates…", click: () => checkForUpdates().catch(report) },
       { type: "separator" },
       { role: "quit" },
     ] },
@@ -909,6 +1073,10 @@ function registerWorkerIpc() {
     ? { status: workerStatus, port: workerInstall.agentPort, addresses: lanAddresses(), token: workerToken(workerInstall) } : null));
   ipcMain.handle("worker:copy", (event, text) => { if (fromWorker(event)) clipboard.writeText(String(text).slice(0, 2000)); return true; });
   ipcMain.handle("worker:stop", event => { if (fromWorker(event) && win) win.close(); return true; });
+  // "Check for updates" from the worker screen or the web interface's sidebar:
+  // the dialogs are the app's own; the page only starts it.
+  ipcMain.handle("worker:checkUpdates", event => { if (fromWorker(event)) checkForUpdates().catch(report); return true; });
+  ipcMain.handle("desktop:checkUpdates", event => { if (fromStudio(event)) checkForUpdates().catch(report); return true; });
 }
 
 // Each wizard step, for the setup page only; every one returns the new state.

@@ -12,6 +12,28 @@ const { run, sleep } = require("../backend");
 // state/home -- are created if missing and never emptied.
 const MERGED = new Set(["state/config.json"]);
 
+// endpoints.json on a re-run (an update): setup's own servers first, in its
+// order, each keeping the on/off the project's setup gave it; then every entry
+// setup does not own -- a worker added in Model servers, an address typed in by
+// hand -- as it was. Replacing it whole dropped the workers.
+function mergeEndpoints(existingText, generatedText) {
+  let existing;
+  try { existing = JSON.parse(existingText); } catch { return generatedText; }
+  const generated = JSON.parse(generatedText);
+  const out = {};
+  for (const service of new Set([...Object.keys(generated), ...Object.keys(existing || {})])) {
+    const mine = ((generated[service] || {}).backends || []);
+    const had = (((existing || {})[service] || {}).backends || []);
+    const key = b => String(b.base_url || "").replace(/\/+$/, "");
+    const before = new Map(had.map(b => [key(b), b]));
+    const owned = new Set(mine.map(key));
+    out[service] = { ...(existing || {})[service], ...generated[service],
+      backends: [...mine.map(b => before.has(key(b)) ? { ...b, enabled: before.get(key(b)).enabled !== false } : b),
+        ...had.filter(b => !owned.has(key(b)))] };
+  }
+  return JSON.stringify(out, null, 2) + "\n";
+}
+
 function writeInstall(installDir, rendered) {
   for (const dir of rendered.dirs) fs.mkdirSync(path.join(installDir, dir), { recursive: true });
   for (const [rel, generated] of Object.entries(rendered.files)) {
@@ -23,6 +45,9 @@ function writeInstall(installDir, rendered) {
     if (MERGED.has(rel)) {
       try { text = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...JSON.parse(generated) }, null, 2) + "\n"; }
       catch { /* none yet, or unreadable: setup's own */ }
+    }
+    if (rel === "state/endpoints.json") {
+      try { text = mergeEndpoints(fs.readFileSync(file, "utf8"), generated); } catch { /* none yet: setup's own */ }
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(`${file}.tmp`, text, { mode: (rendered.modes || {})[rel] || 0o644 });
@@ -223,4 +248,4 @@ async function seesGpu(engine, service, kind, vendor = "nvidia") {
   return { ok: r.code === 0 && name !== "no GPU", detail: name };
 }
 
-module.exports = { writeInstall, ensureNetwork, pull, parsePullLine, loginCommand, loginStatus, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED };
+module.exports = { writeInstall, mergeEndpoints, ensureNetwork, pull, parsePullLine, loginCommand, loginStatus, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED };

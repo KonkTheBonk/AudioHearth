@@ -13,6 +13,15 @@ const bar = (svc, kind) => `<div style="height:10px;border-radius:6px;background
   <div data-${kind}-others="${svc}" style="background:var(--muted)"></div><div data-${kind}-est="${svc}" style="background:var(--accent)"></div></div>
   <div class="note" data-${kind}-text="${svc}"></div>`;
 
+// Cards grouped by computer: this one first, then each worker (its cards come
+// with `worker` = the worker's name). A heading only once there is a worker.
+const machineHeading = (cards, i) => {
+  const c = cards[i], prev = cards[i - 1];
+  if (!cards.some(x => x.worker) || (prev && prev.worker === c.worker)) return "";
+  return `<div class="small muted" style="margin:14px 0 4px;text-transform:uppercase;letter-spacing:.06em">${c.worker ? `Worker ${esc(c.worker)}` : "This computer"}</div>`;
+};
+const workerTrouble = c => c.error ? `<div class="note warn">${esc(c.error)} -- its cards keep what they have.</div>` : "";
+
 // Every panel locks itself while a request is in flight and reports into #setup-result.
 async function busy(el, promise, text) {
   el.dataset.busy = "1";
@@ -36,7 +45,7 @@ export async function llmSetup(onChange) {
   let d;
   try { d = await api("/api/llm/setup"); } catch (e) { openModal({ title: "LLM setup", lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
   const lim = d.limits;
-  const running = Object.fromEntries(d.cards.map(c => [c.service, { workers: c.workers, ctx: d.ctx_per_worker }]));
+  const running = Object.fromEntries(d.cards.map(c => [c.service, { workers: c.running_workers || c.workers, ctx: c.running_ctx || d.ctx_per_worker }]));
   const st = { ctx: d.ctx_per_worker, cards: Object.fromEntries(d.cards.map(c => [c.service, { enabled: c.enabled, workers: c.workers }])) };
   const estimate = (c, workers, ctx) => Math.round(c.vram.fixed + c.vram.per_1k * workers * ctx / 1000 + c.vram.per_worker * workers);
   const chips = [40000, 60000, 90000, 128000].filter(v => v >= lim.min_ctx && v <= lim.max_ctx);
@@ -49,8 +58,8 @@ export async function llmSetup(onChange) {
           ${chips.map(v => `<button class="chip-val" data-ctx="${v}">${v / 1000}k</button>`).join("")}</div>
         <div class="note">${lim.min_ctx.toLocaleString()} to ${lim.max_ctx.toLocaleString()}. Below ${lim.min_ctx / 1000}k the largest calls (a long chapter in extraction, speaker resolution) no longer fit.</div></div>
       <div style="margin-top:14px">${LEGEND("this setup's model (estimate)")}</div>
-      ${d.cards.map(c => `<div class="card-row" style="grid-template-columns:1fr auto">
-        <div><b>${esc(c.label)}</b><div class="small muted mono">${esc(c.service)}${c.reachable ? "" : ' · <span style="color:var(--danger)">not answering</span>'}</div></div>
+      ${d.cards.map((c, i) => `${machineHeading(d.cards, i)}<div class="card-row" style="grid-template-columns:1fr auto">
+        <div><b>${esc(c.label)}</b><div class="small muted mono">${esc(c.worker ? c.service.split("/").pop() : c.service)}${c.reachable ? "" : ' · <span style="color:var(--danger)">not answering</span>'}</div>${workerTrouble(c)}</div>
         <button class="switch ${c.enabled ? "on" : ""}" data-llm-on="${c.service}" title="Take this card out to keep it free for something else" aria-label="Use this card"></button>
         <div style="grid-column:1/-1"><div class="field"><label>Workers</label><input class="input mono" type="number" min="1" max="${lim.max_workers}" value="${c.workers}" data-llm-workers="${c.service}" style="width:90px"></div>
           ${bar(c.service, "llm")}
@@ -135,14 +144,15 @@ export async function audioSetup(kind, onChange) {
   const el = openModal({
     title, wide: true, lede: `${lede} Switching a card off stops its container. Saved with this project.`,
     body: `${LEGEND(tts ? "this setup's peak (estimate)" : "this server (estimate)")}
-      ${d.cards.map(c => `<div class="card-row" style="grid-template-columns:1fr auto">
-        <div><b>${esc(c.label)}</b>${c.primary ? ' <span class="small muted">· primary -- registers and designs voices</span>' : ""}<div class="small muted mono">${esc(c.service)}</div></div>
+      ${d.cards.map((c, i) => `${machineHeading(d.cards, i)}<div class="card-row" style="grid-template-columns:1fr auto">
+        <div><b>${esc(c.label)}</b>${c.primary ? ' <span class="small muted">· primary -- registers and designs voices</span>' : ""}<div class="small muted mono">${esc(c.worker ? c.service.split("/").pop() : c.service)}</div>${workerTrouble(c)}</div>
         <button class="switch ${c.enabled ? "on" : ""}" data-au-on="${c.service}" ${c.primary ? 'disabled title="Registers and designs every voice -- always on"' : 'title="Off stops this card\'s container"'} aria-label="Use this card"></button>
         <div style="grid-column:1/-1">${tts ? `<div class="field"><label>Lines per batch</label><input class="input mono" type="number" min="${lim.min_lines}" max="${lim.max_lines}" value="${c.lines}" data-au-lines="${c.service}" style="width:90px"></div>` : ""}
           ${bar(c.service, "au")}
           ${c.greedy ? `<div class="note">ROCm also takes spare memory for kernel workspaces while this card works, so real use can climb above the estimate.</div>` : ""}
           ${c.measured?.error ? `<div class="note warn">Last applied: ${esc(c.measured.error)}</div>` : c.measured?.peak_mib != null ? `<div class="note">Last applied: peak ${gb(c.measured.peak_mib)} GB at ${c.measured.lines} lines per batch${c.measured.lines_per_second ? `, ${c.measured.lines_per_second} lines/s` : ""}.</div>` : ""}
-          ${c.enabled && !c.running ? `<div class="note warn">Its container is not running -- Apply starts it.</div>` : ""}</div>
+          ${c.enabled && !c.running && !c.error ? `<div class="note warn">Its container is not running -- Apply starts it.</div>` : ""}
+          ${c.worker && tts ? `<div class="note">On a worker: not measured -- the estimate is from this kind of card.</div>` : ""}</div>
       </div>`).join("")}
       ${kind === "breeze" ? `<div class="card-row" style="grid-template-columns:1fr"><div class="field"><label>Direction cfg</label>
         <input class="input mono" type="number" id="au-cfg" step="0.5" min="${d.direction_cfg_range[0]}" max="${d.direction_cfg_range[1]}" value="${d.direction_cfg}" style="width:90px"></div>
@@ -203,15 +213,37 @@ export async function audioSetup(kind, onChange) {
 }
 
 // -- model servers ----------------------------------------------------------------
+const KIND_LABEL = { llm: "LLM", tts: "Qwen TTS", seed_vc: "seed-vc", breeze: "Breeze" };
+
+// One server on a card: answering or not, in this machine's pools or not, busy.
+function serviceChip(s) {
+  const colour = s.running === false ? "var(--danger)" : s.running ? "var(--ok)" : "var(--muted)";
+  const state = s.running === false ? "stopped" : s.running ? (s.in_flight ? `${s.in_flight} running` : "idle") : "unknown";
+  const title = `${s.service}: ${state}${s.in_pool ? "" : ", not in this computer's pool"}${s.served ? `, ${s.served} served` : ""}`;
+  return `<span title="${esc(title)}" style="display:inline-flex;gap:6px;align-items:center;padding:3px 9px;border:1px solid var(--border);border-radius:99px;font-size:12px;${s.in_pool ? "" : "opacity:.55"}">
+    <i style="width:7px;height:7px;border-radius:50%;background:${colour}"></i>${esc(KIND_LABEL[s.kind] || s.kind)}<span class="muted">${esc(state)}${s.in_pool ? "" : " · off"}</span></span>`;
+}
+
 export async function endpointsSetup() {
   let services;
   try { ({ services } = await api("/api/endpoints")); } catch (e) { openModal({ title: "Model servers", lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
   const el = openModal({
     title: "Model servers", wide: true,
-    lede: "Where each service runs. Takes effect on the next request -- no restart; a job already running keeps the address it started with.",
-    body: Object.entries(services).map(([key, s]) => {
-      const extras = (s.backends || []).slice(1);
-      return `<div class="card-row" style="grid-template-columns:1fr">
+    lede: "Every computer whose graphics cards this studio uses, and the servers on each card. Which cards are used, and how, is set in LLM Setup and TTS Setup.",
+    body: `<div id="topo" class="small muted">Asking every computer…</div>
+      <div class="card-row" style="grid-template-columns:1fr">
+        <div class="row"><b>Add a worker</b><span class="spacer"></span><span class="small muted">another computer lending its graphics cards</span></div>
+        <div class="small muted">Run setup on the other computer and choose to lend its cards. Its screen shows the address and token to enter here. Its servers then join this computer's: narration, voice design and the LLM spread over them too.</div>
+        ${app.readOnly ? "" : `<div class="row" style="flex-wrap:nowrap"><input class="input mono" id="wk-address" placeholder="192.168.1.20:8700" style="max-width:220px">
+          <input class="input mono" id="wk-token" placeholder="token" type="password">
+          <button class="btn sm" id="wk-add">Add worker</button></div>`}
+        <div class="small" id="wk-result"></div>
+      </div>
+      <details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">Addresses (advanced)</summary>
+      <div class="small muted" style="margin:8px 0">Where each service runs. Takes effect on the next request -- no restart; a job already running keeps the address it started with.</div>
+      ${Object.entries(services).map(([key, s]) => {
+        const extras = (s.backends || []).slice(1);
+        return `<div class="card-row" style="grid-template-columns:1fr">
         <div class="row"><b>${esc(s.label)}</b><span class="spacer"></span><span class="small muted mono">default ${esc(s.default)}</span></div>
         <div class="small muted">${esc(s.help)}</div>
         <div class="row" style="flex-wrap:nowrap"><input class="input mono" data-ep="${key}" value="${esc(s.active)}" ${s.locked_by_env ? "disabled" : ""}>
@@ -222,46 +254,49 @@ export async function endpointsSetup() {
           : key === "tts" ? " -- narration renders on every enabled server that is up; the first alone registers and designs voices."
           : key === "breeze" ? " -- every enabled Breeze server designs and narrates." : " -- not used: this service uses only its first address."}</div>` : ""}
       </div>`;
-    }).join("") + `<div class="card-row" style="grid-template-columns:1fr">
-        <div class="row"><b>Workers</b><span class="spacer"></span><span class="small muted">other computers lending their graphics cards</span></div>
-        <div class="small muted">A worker is another computer running Audiobook Studio set up as a worker. Its servers join the ones above: narration, voice design and the LLM spread over them too. Its screen shows its address and token.</div>
-        <div id="wk-list" class="small muted">Checking workers…</div>
-        ${app.readOnly ? "" : `<div class="row" style="flex-wrap:nowrap"><input class="input mono" id="wk-address" placeholder="192.168.1.20:8700" style="max-width:220px">
-          <input class="input mono" id="wk-token" placeholder="token" type="password">
-          <button class="btn sm" id="wk-add">Add worker</button></div>`}
-        <div class="small" id="wk-result"></div>
-      </div>` + `<div class="note warn" id="ep-error"></div>`,
-    footer: `<button class="btn" data-close>Close</button><button class="btn primary" id="ep-save">Save</button>`,
+      }).join("")}</details><div class="note warn" id="ep-error"></div>`,
+    footer: `<button class="btn" data-close>Close</button><button class="btn primary" id="ep-save">Save addresses</button>`,
   });
-  // Workers: listed after the panel opens (each one is asked how it is).
-  const drawWorkers = async () => {
-    const box = el.querySelector("#wk-list");
+  // The computers, asked again every few seconds while the panel is open.
+  // (One modal element serves every panel: open = this panel's #topo is still in it.)
+  const open = () => !!el.querySelector("#topo") && document.querySelector("#scrim")?.classList.contains("open");
+  const drawTopology = async () => {
+    const box = el.querySelector("#topo");
+    if (!box) return;
     try {
-      const { workers } = await api("/api/workers");
-      box.innerHTML = workers.length ? workers.map(w => `<div class="row" style="align-items:flex-start">
-          <span style="color:${w.reachable ? "var(--ok)" : "var(--danger)"}">${w.reachable ? "●" : "○"}</span>
-          <div><b class="mono">${esc(w.address)}</b> <span class="muted">${w.reachable ? (w.in_flight ? `${w.in_flight} request(s) running` : "idle") : esc(w.detail || "not answering")}</span>
-            <div class="muted">${w.services.map(s => `${esc(s.service)} (${esc(s.label)})`).join(" · ")}</div></div>
-          <span class="spacer"></span>${app.readOnly ? "" : `<button class="btn sm ghost" data-wk-remove="${esc(w.address)}">Remove</button>`}</div>`).join("")
-        : "None added.";
+      const { machines } = await api("/api/topology");
+      if (!box.isConnected) return;
+      box.classList.remove("muted");
+      box.innerHTML = machines.map(m => `<div class="card-row" style="grid-template-columns:1fr">
+        <div class="row"><span style="color:${m.reachable ? "var(--ok)" : "var(--danger)"}">${m.reachable ? "●" : "○"}</span><b>${esc(m.name)}</b>
+          ${m.address ? `<span class="small muted mono">${esc(m.address)}</span>` : ""}<span class="spacer"></span>
+          ${m.address ? `<span class="small muted">${m.reachable ? (m.in_flight ? `${m.in_flight} request(s) running` : "idle") : "not answering"}</span>
+            ${app.readOnly ? "" : `<button class="btn sm ghost" data-wk-remove="${esc(m.address)}">Remove</button>`}` : ""}</div>
+        ${m.error ? `<div class="note warn">${esc(m.error)}</div>` : ""}
+        ${m.reachable && !m.cards.length ? `<div class="small muted">No model servers on this computer.</div>` : ""}
+        ${m.cards.map(c => `<div style="margin-top:8px"><div class="small"><b>${esc(c.label)}</b>
+            <span class="muted">${c.total_mib ? ` · ${gb(c.used_mib)} of ${gb(c.total_mib)} GB in use` : ""}</span></div>
+          <div class="row" style="gap:6px;margin-top:5px;flex-wrap:wrap">${c.services.map(serviceChip).join("")}</div></div>`).join("")}
+      </div>`).join("");
     } catch (err) { box.textContent = err.message; }
   };
-  drawWorkers();
+  drawTopology();
+  const timer = setInterval(() => { if (!open()) { clearInterval(timer); return; } drawTopology(); }, 4000);
   el.addEventListener("click", async e => {
     if (e.target.closest("#wk-add")) {
       const out = el.querySelector("#wk-result");
       out.textContent = "Connecting…";
       try {
         const r = await api("/api/workers", { json: { address: el.querySelector("#wk-address").value.trim(), token: el.querySelector("#wk-token").value.trim() } });
-        out.innerHTML = `<span style="color:var(--ok)">✓ Added ${esc(r.address)}: ${esc(r.services.join(", "))}</span>`;
+        out.innerHTML = `<span style="color:var(--ok)">✓ Added ${esc(r.address)}: ${esc(r.services.join(", "))}. Its cards are now in LLM Setup and TTS Setup.</span>`;
         el.querySelector("#wk-token").value = "";
-        drawWorkers();
+        drawTopology();
       } catch (err) { out.innerHTML = `<span style="color:var(--danger)">✕ ${esc(err.message)}</span>`; }
       return;
     }
     const rm = e.target.closest("[data-wk-remove]");
     if (rm) {
-      try { await api("/api/workers/remove", { json: { address: rm.dataset.wkRemove } }); drawWorkers(); }
+      try { await api("/api/workers/remove", { json: { address: rm.dataset.wkRemove } }); drawTopology(); }
       catch (err) { el.querySelector("#wk-result").textContent = err.message; }
       return;
     }

@@ -9,6 +9,10 @@ when it STARTS -- it has no reload. That file is a symlink:
     active-4070.ini -> presets-4070.ini           hand-kept starting point
     active-4070.ini -> custom/presets-4070.ini    written here from a setup
 
+Workers' cards (other machines lending theirs, lib/worker_setup.py) are listed
+and stored beside this machine's, keyed `<worker host:port>/<service>`; their
+presets and containers are the worker's own, so Apply sends their part there.
+
 A setup is stored per project (manifest key `llm`, see projects.defaults) and
 applied by writing the custom files, repointing the links, enabling or
 disabling each card's entry in endpoints.json, and recreating every container
@@ -37,6 +41,7 @@ import llm
 import projects
 import resource_monitor
 import tts_mounts
+import worker_setup
 
 # The LLM workers' preset folder: AUDIOBOOK_LLM_PRESETS (the install's, mounted
 # into the server's container), else the managed stack's llm/, else none.
@@ -130,7 +135,10 @@ def _parse_preset(path: Path) -> tuple:
 
 def model_id() -> str:
     """The id the starting files serve. Every card must serve the same one --
-    that shared id is what makes them one pool (llm.list_presets)."""
+    that shared id is what makes them one pool (llm.list_presets). With no
+    LLM card of its own (only workers'), the id every install's setup writes."""
+    if not CARDS:
+        return llm.DEFAULT_MODEL
     ids = {_parse_preset(_base_path(c))[0] for c in CARDS}
     if len(ids) != 1:
         raise SetupError(f"The cards' starting presets serve different models ({', '.join(sorted(ids))}); "
@@ -151,6 +159,27 @@ def base_setup() -> dict:
     return {"ctx_per_worker": ctx or MIN_CTX, "cards": cards}
 
 
+def active_setup() -> dict:
+    """What each card's container loads now (its active-<card>.ini, the
+    starting file or a custom one): {service: {workers, ctx_per_worker}}. For
+    a worker's agent, which reports it to the main machine's popup."""
+    out = {}
+    for c in CARDS:
+        try:
+            values = dict(_parse_preset(_active_link(c))[1])
+        except (OSError, SetupError):
+            continue
+        workers = int(values.get("parallel", 1) or 1)
+        total = int(values.get("ctx-size", 0) or 0)
+        out[c["service"]] = {"workers": workers, "ctx_per_worker": total // workers if total else None}
+    return out
+
+
+def all_cards() -> list:
+    """This machine's cards, then every worker's."""
+    return [*CARDS, *worker_setup.remote_cards("llm")]
+
+
 def stored(project_dir) -> dict | None:
     """The project's own setup, or None when it uses the starting files."""
     if project_dir is None:
@@ -162,13 +191,17 @@ def stored(project_dir) -> dict | None:
 def current(project_dir) -> dict:
     """The project's setup on THIS install's cards: an entry stored under
     another machine's service name carries over by vendor (cards.carry_over),
-    and a card the project never set up gets the starting file's values."""
+    and a card the project never set up gets the starting file's values.
+    A worker's card is in it only once the project stored it: until then the
+    worker runs what its own setup chose, and nothing is sent to it."""
     setup = stored(project_dir)
     if setup is None:
         return base_setup()
     base = base_setup()["cards"]
-    carried = cards.carry_over("llm", setup["cards"])
-    return {**setup, "cards": {s: carried.get(s, d) for s, d in base.items()}}
+    carried = cards.carry_over("llm", {s: e for s, e in setup["cards"].items() if not worker_setup.is_key(s)})
+    remote = {c["service"] for c in worker_setup.remote_cards("llm")}
+    return {**setup, "cards": {**{s: carried.get(s, d) for s, d in base.items()},
+                               **{s: e for s, e in setup["cards"].items() if s in remote}}}
 
 
 def validate(setup: dict) -> dict:
@@ -181,11 +214,14 @@ def validate(setup: dict) -> dict:
         raise SetupError(f"Context per worker must be between {MIN_CTX:,} and {MAX_CTX:,} tokens "
                          f"(the model's own limit); got {ctx:,}.")
     given = setup.get("cards") or {}
-    unknown = set(given) - {c["service"] for c in CARDS}
+    known = all_cards()
+    unknown = set(given) - {c["service"] for c in known}
     if unknown:
         raise SetupError(f"Unknown card(s): {', '.join(sorted(unknown))}.")
     cards = {}
-    for c in CARDS:
+    for c in known:
+        if c.get("worker") and c["service"] not in given:
+            continue              # a worker's card the popup did not send: left as the worker has it
         entry = given.get(c["service"]) or {}
         enabled = bool(entry.get("enabled", False))
         try:
@@ -273,6 +309,8 @@ def write(setup: dict | None) -> list:
     Split from apply() for project loading, which recreates every container
     anyway. Without a managed stack there are no files to write: [].
     """
+    if setup is not None:
+        worker_setup.set_enabled("llm", setup["cards"])   # workers' cards: this machine's pool only
     if LLM_DIR is None:
         return []
     model_id()   # refuse before writing anything if the cards disagree
@@ -388,9 +426,14 @@ def measure(c: dict, model: str) -> dict:
 
 def apply(setup: dict | None, *, measure_load: bool = True) -> dict:
     """Write `setup`, recreate what changed, wait for every enabled card to
-    serve it, and (by default) load once per card to measure it."""
+    serve it, and (by default) load once per card to measure it. A worker's
+    cards in it go to that worker, which does the same there, alongside."""
+    from concurrent.futures import ThreadPoolExecutor
     effective = setup or base_setup()
     model = model_id()
+    pool = ThreadPoolExecutor(max_workers=1)
+    remote = pool.submit(worker_setup.apply_llm, setup, measure_load) if setup else None
+    pool.shutdown(wait=False)
     changed = write(setup)
     if changed:
         tts_mounts.recreate_services(changed)
@@ -414,6 +457,8 @@ def apply(setup: dict | None, *, measure_load: bool = True) -> dict:
         elif measure_load:
             out.update(measure(c, model))
         cards.append(out)
+    if remote is not None:
+        cards.extend(remote.result())
     _forget_cached_presets()
     return {"model": model, "ctx_per_worker": effective["ctx_per_worker"], "custom": setup is not None,
             "changed": changed, "cards": cards}
@@ -447,16 +492,35 @@ def describe(project_dir) -> dict:
             "reachable": status is not None,
             "measured": ((own or {}).get("measured") or {}).get(c["service"]),
         })
+    described = worker_setup.describe()
+    for c in worker_setup.remote_cards("llm"):
+        now = worker_setup.live(c, described)
+        error = (described.get(c["worker"]) or {}).get("error")
+        # Not stored by the project yet: what the worker runs now.
+        entry = setup["cards"].get(c["service"]) or {"enabled": True, "workers": now.get("workers") or 1}
+        cards.append({
+            "service": c["service"], "label": c["label"], "vendor": c["vendor"], "worker": c["host"],
+            "enabled": entry["enabled"], "workers": entry["workers"], "vram": c["vram"],
+            "total_mib": now.get("total_mib"), "used_mib": now.get("used_mib"),
+            "llm_resident": bool(now.get("resident")), "reachable": bool(now.get("running")),
+            "running_workers": now.get("workers"), "running_ctx": now.get("ctx_per_worker"),
+            "error": error, "measured": ((own or {}).get("measured") or {}).get(c["service"]),
+        })
+    ctx = setup["ctx_per_worker"]
+    if own is None and not CARDS:
+        # Only workers' cards and nothing stored: the context they run now,
+        # not a made-up starting value Apply would shrink them to.
+        ctx = next((c["running_ctx"] for c in cards if c.get("running_ctx")), ctx)
     return {"model": model, "model_error": model_error, "custom": own is not None,
-            "ctx_per_worker": setup["ctx_per_worker"], "cards": cards,
+            "ctx_per_worker": ctx, "cards": cards,
             "limits": {"min_ctx": MIN_CTX, "max_ctx": MAX_CTX, "max_workers": MAX_WORKERS, "ctx_step": CTX_STEP}}
 
 
 def summary(project_dir) -> str:
     """One line for the button row."""
     setup = current(project_dir)
-    parts = [f"{c['label']} {setup['cards'][c['service']]['workers']}"
-             for c in CARDS if setup["cards"].get(c["service"], {}).get("enabled")]
-    total = sum(setup["cards"][c["service"]]["workers"] for c in CARDS
-                if setup["cards"].get(c["service"], {}).get("enabled"))
+    on = [c for c in all_cards() if setup["cards"].get(c["service"], {}).get("enabled")]
+    parts = [f"{c['label']}{' on ' + c['host'] if c.get('host') else ''} {setup['cards'][c['service']]['workers']}"
+             for c in on]
+    total = sum(setup["cards"][c["service"]]["workers"] for c in on)
     return f"{' + '.join(parts)} = {total} worker(s), {setup['ctx_per_worker'] // 1000}k context each"

@@ -18,6 +18,7 @@ const compose = require("./compose");
 const deploy = require("./deploy");
 const models = require("./models");
 const smoke = require("./smoke");
+const updates = require("./update");
 const { defaultSocketPath } = require("../controller");
 
 const STEPS = ["role", "hardware", "engine", "folders", "install", "models", "check", "done"];
@@ -258,15 +259,87 @@ class Wizard {
     return this.save({ checkResults: r.results, step: r.ok ? "done" : "check" });
   }
 
+  // An update in place (update.js): this install's own choices rendered with
+  // this.images -- the release being installed. Only what changed is pulled,
+  // recreated and checked; a model is downloaded only if the release changed
+  // one. The caller has stopped the web app (it restarts it on the new image).
+  // Returns {services, studio, files, results}; throws with `needsLogin` set
+  // when the registry refuses a pull.
+  async update({ onProgress = () => {} } = {}) {
+    if (!this.state.rendered || !this.state.installDir || !this.state.engine) throw new Error("This computer has no finished setup to update.");
+    const { engine, installDir } = this.state;
+    const rendered = compose.render(this.plan());
+    const diff = updates.changes(rendered, installDir);
+    const services = [...(diff.services["compose.yaml"] || [])];
+    // A starting preset that changed reaches its LLM only through a recreate --
+    // unless the LLM Setup points the card at its own copy.
+    for (const rel of diff.files.filter(f => /^llm\/presets-[a-z0-9]+\.ini$/.test(f))) {
+      const id = rel.slice("llm/presets-".length, -".ini".length);
+      let active = null;
+      try { active = fs.readlinkSync(path.join(installDir, "llm", `active-${id}.ini`)); } catch { /* none */ }
+      if ((!active || active === `presets-${id}.ini`) && !services.includes(`llm-${id}`)) services.push(`llm-${id}`);
+    }
+    const studio = (diff.services["compose.studio.yaml"] || []).length > 0;
+    const refs = [...new Set([...(studio ? updates.imagesOf(rendered, "compose.studio.yaml", ["studio"]) : []),
+      ...updates.imagesOf(rendered, "compose.yaml", services)])];
+    const sizeOf = ref => (this.images.images.find(i => i.ref === ref) || {}).size || null;
+    for (const [i, ref] of refs.entries()) {
+      onProgress({ phase: "pull", message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref, expected: sizeOf(ref) });
+      const r = await deploy.pull(engine, ref, p => onProgress({ phase: "pull", ...p, index: i, count: refs.length, expected: sizeOf(ref) }));
+      if (r.denied) throw Object.assign(new Error(`The registry refused ${ref}. Log in again with:\n${deploy.loginCommand(engine, ref)}`), { needsLogin: true });
+      if (!r.ok) throw new Error(`Could not download ${ref}:\n${r.output.trim().split("\n").slice(-8).join("\n")}`);
+    }
+    const m = await models.download({ lock: { models: this.images.models }, kinds: this.kinds(),
+      modelsDir: path.join(installDir, "models"), onProgress: p => onProgress({ phase: "models", ...p }) });
+    if (!m.ok) throw new Error(`Could not download the models:\n${m.failed.join("\n")}`);
+    if (studio && fs.existsSync(path.join(installDir, "compose.studio.yaml"))) {
+      onProgress({ phase: "files", message: "Removing the previous web-app container" });
+      await deploy.composeDown(engine, rendered.studioProject, path.join(installDir, "compose.studio.yaml"));
+    }
+    onProgress({ phase: "files", message: "Writing the install folder" });
+    deploy.writeInstall(installDir, rendered);
+    await deploy.ensureNetwork(engine, rendered.network);
+    const cards = JSON.parse(rendered.files["state/cards.json"]).services;
+    let results = [];
+    if (services.length) {
+      onProgress({ phase: "start", message: `Restarting ${services.join(", ")}` });
+      await deploy.composeUp(engine, rendered.project, path.join(installDir, "compose.yaml"), services);
+      const ports = Object.fromEntries(Object.entries(rendered.ports).filter(([s]) => services.includes(s)));
+      const health = await deploy.waitHealthy(ports, { onStatus: st => onProgress({ phase: "health", ...st }) });
+      if (!health.ok) throw new Error(`These servers did not answer after the update: ${health.unhealthy.join(", ")}.`);
+      const changed = cards.filter(c => services.includes(c.service));
+      if (changed.length) {
+        const r = await smoke.run({ booksDir: this.state.booksDir, services: changed, ports: rendered.ports,
+          onStatus: st => onProgress({ phase: "check", ...st }) });
+        results = r.results;
+        if (!r.ok) throw Object.assign(new Error(`The check failed after the update: ${r.results.filter(x => !x.ok).map(x => `${x.service}: ${x.detail}`).join("; ")}`), { results });
+      }
+    }
+    this.save({ rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services: cards,
+      role: rendered.role, agentPort: rendered.agentPort }, checkResults: results.length ? results : this.state.checkResults });
+    return { services, studio, files: diff.files, results };
+  }
+
   // The install, for main.js's production mode.
   finish() {
     if (this.state.step !== "done") throw new Error("Setup is not finished.");
     const { installDir, booksDir, engine, rendered } = this.state;
     const worker = rendered.role === "worker";
-    const install = { version: 1, app_version: this.appVersion, completed: new Date().toISOString(), engine, installDir, booksDir,
+    const install = { version: 1, app_version: this.appVersion, release: this.images.release || this.images.app_version,
+      completed: new Date().toISOString(), engine, installDir, booksDir,
       role: worker ? "worker" : "studio", agentPort: rendered.agentPort || null,
       compose: path.join(installDir, "compose.yaml"), studioCompose: worker ? null : path.join(installDir, "compose.studio.yaml"),
       project: rendered.project, studioProject: rendered.studioProject };
+    fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
+    fs.renameSync(`${this.installFile}.tmp`, this.installFile);
+    return install;
+  }
+
+  // install.json after an update: the app and the release this computer runs now.
+  stamp() {
+    const install = JSON.parse(fs.readFileSync(this.installFile, "utf8"));
+    Object.assign(install, { app_version: this.appVersion, release: this.images.release || this.images.app_version,
+      updated: new Date().toISOString() });
     fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
     fs.renameSync(`${this.installFile}.tmp`, this.installFile);
     return install;

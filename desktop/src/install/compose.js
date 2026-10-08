@@ -211,6 +211,9 @@ function nvidiaForMonitoring(plan) {
 // no web app; its model servers serve the agent's MIRROR (passed as booksDir,
 // mounted at /projects as the books folder is), and the agent is published on
 // the LAN. Every other service setting is the same as a studio install's.
+// The main machine's LLM and TTS Setup reach this worker's cards through the
+// agent, which applies them as a studio does its own: the LLM presets (./llm)
+// and the containers, through the worker app's controller.
 function agentService(plan) {
   return Object.assign({
     image: imageFor(plan.images, "studio"),
@@ -221,14 +224,15 @@ function agentService(plan) {
     // agent refuses every request without the token.
     ports: [`${AGENT_PORT}:${AGENT_PORT}`],
     environment: { HOME: "/state/home", WORKER_TOKEN_FILE: "/state/worker.token", WORKER_MIRROR: "/projects",
-      WORKER_CARDS: "/state/cards.json" },
-    volumes: ["./state:/state", `${plan.booksDir}:/projects`],
+      WORKER_CARDS: "/state/cards.json", AUDIOBOOK_STATE_DIR: "/state", AUDIOBOOK_PROJECTS_ROOT: "/projects",
+      AUDIOBOOK_LLM_PRESETS: "/llm", AUDIOBOOK_CONTROLLER: "unix:///run/audiobook/controller.sock" },
+    volumes: ["./state:/state", `${plan.booksDir}:/projects`, "./llm:/llm", `${plan.controllerDir}:/run/audiobook`],
     restart: "unless-stopped",
   }, common(plan, null), nvidiaForMonitoring(plan));
 }
 
 function validate(plan) {
-  const needed = plan.role === "worker" ? ["engine", "booksDir", "images", "token"] : ["engine", "booksDir", "controllerDir", "images"];
+  const needed = plan.role === "worker" ? ["engine", "booksDir", "controllerDir", "images", "token"] : ["engine", "booksDir", "controllerDir", "images"];
   for (const key of needed) {
     if (!plan[key]) throw new PlanError(`The plan has no ${key}.`);
   }
