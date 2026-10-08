@@ -35,6 +35,7 @@ from pydantic import BaseModel
 import access
 import archive
 import audio_backend
+import audio_mastering
 import breeze_extend
 import audio_setup
 import cards
@@ -71,6 +72,7 @@ import speaker_resolution
 import text_hygiene
 import tts
 import tts_mounts
+import voice_gain
 import workers
 import worker_setup
 import vault
@@ -3676,6 +3678,74 @@ def neutral_voice_audio(character: str):
     if path is None:
         raise HTTPException(404, "No neutral clip for that character.")
     return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})  # see voice_samples_audio's comment on why
+
+
+# -- per-voice volume (lib/voice_gain.py) --------------------------------------------------------
+
+def _voice_folder(character: str) -> str:
+    """The registry folder of a character's (or archetype's) voice in the
+    active backend's tree: `<book>/<category>/<name>`."""
+    book = config.book_name()
+    category = voice_paths.GENERIC_VOICES if character in generic_cast.ARCHETYPES else voice_paths.MAIN_CHARACTERS
+    path = voice_generation.resolve_neutral_clip_path(book, category, character)
+    if path is None:
+        raise HTTPException(404, f"{character} has no voice yet.")
+    try:
+        return Path(path).resolve().parent.relative_to(voice_paths.root().resolve()).as_posix()
+    except ValueError:
+        return f"{book}/{category}/{character}"
+
+
+@app.get("/api/voices/gains")
+def voice_gains():
+    """Every voice's volume in the loaded project's backend, by character name
+    (this book's voices only)."""
+    book = config.book_name() or ""
+    gains = {folder.rsplit("/", 1)[-1]: db for folder, db in voice_gain.load().items()
+             if folder.startswith(f"{book}/")}
+    return {"gains": gains, "min_db": voice_gain.MIN_DB, "max_db": voice_gain.MAX_DB, "step_db": voice_gain.STEP_DB}
+
+
+class VoiceGainReq(BaseModel):
+    character: str
+    gain_db: float
+
+
+@app.post("/api/voices/gain")
+def set_voice_gain(req: VoiceGainReq):
+    """Store one voice's volume. Rendered clips are untouched; a chapter takes
+    it the next time it is assembled (a narration run rebuilds the chapters it
+    changes -- narration._built_from)."""
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "Load a project first -- volumes are saved per project.")
+    try:
+        gain = voice_gain.set_gain(project, audio_backend.active(project), _voice_folder(req.character), req.gain_db)
+    except voice_gain.GainError as e:
+        raise HTTPException(400, str(e))
+    return {"character": req.character, "gain_db": gain}
+
+
+@app.get("/api/voices/gain/preview")
+def preview_voice_gain(character: str, gain_db: float = 0.0):
+    """The character's clip levelled as a chapter will level it at this gain
+    -- the same levelling every other voice gets, so two previews compare."""
+    import tempfile
+    from starlette.background import BackgroundTask
+    if not voice_gain.MIN_DB <= gain_db <= voice_gain.MAX_DB:
+        raise HTTPException(400, "Gain out of range.")
+    book = config.book_name()
+    category = voice_paths.GENERIC_VOICES if character in generic_cast.ARCHETYPES else voice_paths.MAIN_CHARACTERS
+    path = voice_generation.resolve_neutral_clip_path(book, category, character)
+    if path is None:
+        raise HTTPException(404, f"{character} has no voice yet.")
+    out = Path(tempfile.mkdtemp(prefix="gain-preview-")) / "preview.wav"
+    try:
+        audio_mastering.normalize_loudness(Path(path), out, target_mean_db=audio_mastering.TARGET_MEAN_DB + gain_db)
+    except (subprocess.CalledProcessError, RuntimeError) as e:
+        raise HTTPException(500, f"Could not level the clip: {e}")
+    return FileResponse(out, media_type="audio/wav", headers={"Cache-Control": "no-store"},
+                        background=BackgroundTask(shutil.rmtree, out.parent, ignore_errors=True))
 
 
 # -- voice pack import -------------------------------------------------------------------------

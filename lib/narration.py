@@ -40,6 +40,7 @@ import text_chunking
 import vault
 import tts
 import voice_packs
+import voice_gain
 import voice_paths
 import workers
 from speaker_matching import (FIRST_PERSON_ALIASES, build_alias_index, build_presence,
@@ -1977,6 +1978,21 @@ def _done_hashes(chunks) -> list:
     return [c["hash"] for c in sorted(chunks, key=lambda c: c["index"]) if c.get("status") == "done"]
 
 
+def _with_gain(clip_hash: str, gain: float) -> str:
+    return f"{clip_hash}@{gain:+g}dB" if gain else clip_hash
+
+
+def _built_from(chunks, gains: dict = None) -> list:
+    """What a chapter wav assembled now would hold: the done clips' hashes,
+    each with its voice's gain when it has one (lib/voice_gain.py). Compared
+    with the manifest's `assembled_from`, so a changed gain rebuilds the
+    chapter -- and with no gains this is exactly _done_hashes, so no chapter
+    assembled before gains existed is rebuilt for nothing."""
+    gains = voice_gain.load() if gains is None else gains
+    return [_with_gain(c["hash"], voice_gain.of_clip(c.get("voice_name"), gains))
+            for c in sorted(chunks, key=lambda c: c["index"]) if c.get("status") == "done"]
+
+
 def _assembled_from(manifest: dict):
     """What the chapter wav was built from. A manifest written before this
     was recorded falls back to its own done clips, which is what the wav was
@@ -2138,11 +2154,11 @@ def generate_chapter_narration(
     failed_entries = [c for c in chunks_manifest if c["status"] == "failed"]
     chapter_wav = _chapter_wav_path(vault_path, book_name, label)
 
-    if (any_new or not chapter_wav.is_file() or _done_hashes(chunks_manifest) != assembled_before) and done_entries:
+    built_from = _built_from(chunks_manifest)
+    if (any_new or not chapter_wav.is_file() or built_from != assembled_before) and done_entries:
         _build_chapter_wav(vault_path, book_name, label, units, done_entries, raw_dir, local_dir, chapter_wav,
                            progress_callback)
-        fileio.atomic_write_text(manifest_path, _manifest_json(script_hash, units, chunks_manifest,
-                                                               _done_hashes(chunks_manifest)))
+        fileio.atomic_write_text(manifest_path, _manifest_json(script_hash, units, chunks_manifest, built_from))
         if progress_callback:
             progress_callback({"message": f"Chapter {label}: assembled ({len(done_entries)}/{len(chunks_manifest)} chunk(s))."})
 
@@ -2300,8 +2316,10 @@ def _build_chapter_wav(vault_path: Path, book_name: str, label: str, units: list
     if progress_callback:
         progress_callback({"message": f"Chapter {label}: normalizing {len(done_entries)} clip(s)..."})
     ordered = sorted(done_entries, key=lambda c: c["index"])
+    gains = voice_gain.load()
     normalized = audio_mastering.normalize_batch([raw_dir / f"{c['index']:04d}.wav" for c in ordered],
-                                                 local_dir / "normalized")
+                                                 local_dir / "normalized",
+                                                 gains=[voice_gain.of_clip(c.get("voice_name"), gains) for c in ordered])
     settings = pacing.load_settings(vault_path, book_name)
     by_index = {u["index"]: u for u in units}
     local_chapter_wav = local_dir / "_full_chapter.wav"
@@ -2336,7 +2354,7 @@ def _assemble_chapter(vault_path: Path, book_name: str, work: dict, progress_cal
     done_entries = [c for c in chunks_manifest if c["status"] == "done"]
     failed_entries = [c for c in chunks_manifest if c["status"] == "failed"]
     chapter_wav = _chapter_wav_path(vault_path, book_name, label)
-    built_from = _done_hashes(chunks_manifest)
+    built_from = _built_from(chunks_manifest)
     if (work["any_new"] or not chapter_wav.is_file() or built_from != work.get("assembled_from")) and done_entries:
         _build_chapter_wav(vault_path, book_name, label, units, done_entries, work["raw_dir"], work["local_dir"],
                            chapter_wav, progress_callback)
@@ -2413,8 +2431,10 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
         report(f"[{i}/{len(labels)}] {label}: re-assembling {len(ordered)} clip(s)...",
                current=i, total=len(labels))
         local_dir = _local_output_dir(book_name, label)
+        gains = voice_gain.load()
+        clip_gains = [voice_gain.of_clip(u.get("voice_name"), gains) for u in ordered]
         normalized = audio_mastering.normalize_batch([clips[u["index"]] for u in ordered],
-                                                     local_dir / "normalized")
+                                                     local_dir / "normalized", gains=clip_gains)
         target = local_dir / "_full_chapter.wav"
         try:
             # Off is a butt-splice inside assemble(); it used to be faked here
@@ -2428,7 +2448,8 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
         chapter_wav = _chapter_wav_path(vault_path, book_name, label)
         chapter_wav.parent.mkdir(parents=True, exist_ok=True)
         chapter_wav.write_bytes(target.read_bytes())
-        _record_assembled(vault_path, book_name, label, [_unit_hash(u) for u in ordered])
+        _record_assembled(vault_path, book_name, label,
+                          [_with_gain(_unit_hash(u), g) for u, g in zip(ordered, clip_gains)])
         reassembled.append({"label": label, "seconds": summary["seconds"],
                             "trimmed_seconds": summary["trimmed_seconds"],
                             "inserted_seconds": summary["inserted_seconds"],

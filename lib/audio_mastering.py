@@ -105,10 +105,13 @@ def _sample_rate(path: Path) -> int:
         return 24000
 
 
-def normalize_batch(input_paths: list, output_dir: Path) -> list:
+def normalize_batch(input_paths: list, output_dir: Path, gains: list = None) -> list:
     """normalize_loudness() over a list of clips, writing each to output_dir
     under its own filename. Returns the list of output paths in the same
     order -- callers doing a later concat should use these, not the originals.
+
+    `gains`: dB per clip, in the same order, added to the target (the voice's
+    own volume, lib/voice_gain.py); None = 0 for every clip.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     # Whether what is already in here was made by the CURRENT method. The
@@ -117,24 +120,55 @@ def normalize_batch(input_paths: list, output_dir: Path) -> list:
     # books only and leave every finished one uneven.
     stamp = _stamp_path(output_dir)
     current_method = stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == METHOD_VERSION
+    # The gain each output was made with: a voice's changed gain re-levels its
+    # clips (and only them) even though the source did not change.
+    made_with = _load_gains(output_dir)
+    gains = list(gains) if gains is not None else [0.0] * len(input_paths)
     outputs = []
-    for input_path in input_paths:
+    for input_path, gain in zip(input_paths, gains):
         input_path = Path(input_path)
         output_path = output_dir / input_path.name
+        gain = float(gain or 0.0)
         # Skip a clip already normalized from this exact source. Each one
         # costs two ffmpeg calls (measure, then apply), so re-assembling a
         # 190-clip chapter to change its PACING would otherwise re-run ~380
         # subprocesses to reproduce files that already exist byte-for-byte.
         # Keyed on mtime rather than existence, so a regenerated clip is
         # still re-normalized.
-        if current_method and output_path.is_file() and \
+        if current_method and output_path.is_file() and made_with.get(output_path.name, 0.0) == gain and \
                 output_path.stat().st_mtime >= input_path.stat().st_mtime:
             outputs.append(output_path)
             continue
-        normalize_loudness(input_path, output_path)
+        normalize_loudness(input_path, output_path, target_mean_db=TARGET_MEAN_DB + gain)
+        if gain:
+            made_with[output_path.name] = gain
+        else:
+            made_with.pop(output_path.name, None)
         outputs.append(output_path)
+    _save_gains(output_dir, made_with)
     stamp.write_text(METHOD_VERSION, encoding="utf-8")
     return outputs
+
+
+def _gains_path(output_dir: Path) -> Path:
+    return Path(output_dir) / ".gains.json"
+
+
+def _load_gains(output_dir: Path) -> dict:
+    import json
+    try:
+        return {k: float(v) for k, v in json.loads(_gains_path(output_dir).read_text(encoding="utf-8")).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _save_gains(output_dir: Path, gains: dict) -> None:
+    import json
+    path = _gains_path(output_dir)
+    if gains:
+        path.write_text(json.dumps(gains, indent=1, sort_keys=True), encoding="utf-8")
+    elif path.exists():
+        path.unlink()
 
 
 def _stamp_path(output_dir: Path) -> Path:

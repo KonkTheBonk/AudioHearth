@@ -17,6 +17,8 @@ const st = {
   selected: null,          // "c<index>" | "a<name>"
   query: "", threshold: SIMILARITY_DEFAULT, similarity: null,
   edits: {},               // key -> {text, seed, param, instruct}: unsaved fields survive redraws
+  gains: {}, gainLimits: { min_db: -12, max_db: 12, step_db: 0.5 },   // voice volume, by name (lib/voice_gain.py)
+  gainEdits: {},           // key -> dB not saved yet
 };
 const breeze = () => app.backend === "breeze";
 const TABS = () => [["main", "Main cast voices"], ...(breeze() ? [] : [["pool", "Emotion pool"]]), ["arch", "Archetypes"]];
@@ -41,12 +43,14 @@ export async function render(container) {
 }
 
 async function refresh() {
-  const [chars, neutral, arch, pool] = await Promise.all([
+  const [chars, neutral, arch, pool, gains] = await Promise.all([
     api("/api/characters").catch(() => ({ characters: [] })),
     api("/api/voices/neutral/status").catch(() => ({ statuses: [] })),
     api("/api/voices/archetypes/status").catch(() => ({ archetypes: [] })),
     breeze() ? null : api("/api/voices/pool/clips").catch(() => ({ clips: [] })),
+    api("/api/voices/gains").catch(() => null),
   ]);
+  if (gains) { st.gains = gains.gains || {}; st.gainLimits = gains; }
   st.characters = chars.characters || [];
   st.statuses = neutral.statuses || [];
   st.archetypes = arch.archetypes || [];
@@ -127,6 +131,7 @@ function inspector(key) {
       ${v.pack ? `<div class="row" style="margin-top:10px;gap:6px">${(v.pack.clips || []).filter(c => c.exists).map(c =>
         `<button class="chip-val" data-ro-ok data-play-emo="${esc(c.emotion)}">${playing === `${key}:${c.emotion}` ? "❚❚" : "▶"} ${esc(c.emotion)}</button>`).join("") || '<span class="small muted">no emotion pack yet</span>'}</div>` : ""}
     </div>
+    ${v.exists ? gainSection(v) : ""}
     <div class="insp-sec"><h4>${breeze() ? "Voice design" : "Instruct"} ${tip(breeze() ? "What Breeze designs the voice from: written by Enrich (the design, plus any invented accent). Edits here apply to this voice's next generation only." : "The instruction Qwen3-TTS voice design reads, built by Enrich from pitch, traits and vocal trait. Edits here apply to this voice's next generation only.")}</h4>
       <textarea class="input" rows="4" data-vf="instruct" ${ro} placeholder="${!enriched ? (breeze() ? "No Breeze design yet -- run Enrich or Extend to Breeze (Step 2), or write one here" : "Not enriched yet -- enrich this character first (Step 2)") : ""}">${esc(f.instruct)}</textarea>
       <div class="note">One fixed sound -- conditions like “when angry” are ignored by every engine.</div></div>
@@ -150,6 +155,21 @@ function inspector(key) {
       <div class="note">The reference text above must be its exact transcript -- cloning conditions on it. Overwrites the current clip.</div></div>
     <div class="insp-sec row"><button class="btn sm" id="vi-import" title="${breeze() ? "Adopt a finished Breeze voice (clip + transcript) from this project or another" : "Adopt a finished voice pack (neutral + 16 emotions) from this project or another"}">Import pack…</button></div>` : ""}
   </aside>`;
+}
+
+// The voice's volume: added to the levelling every clip gets, so a voice that
+// carries its own room (reverb) can be brought up to the rest. Preview plays
+// the clip levelled exactly as a chapter will level it.
+const fmtDb = db => `${db > 0 ? "+" : ""}${Number(db).toFixed(1)} dB`;
+function gainSection(v) {
+  const saved = st.gains[v.name] || 0;
+  const now = st.gainEdits[v.key] ?? saved;
+  const L = st.gainLimits;
+  return `<div class="insp-sec"><h4>Volume ${tip("Raises or lowers this voice against the others. Every clip is levelled to the same loudness; a voice with heavy reverb or breath gets there partly with that, so its words end up quieter -- raise it here. Rendered clips are untouched.")}</h4>
+    <div class="param"><input type="range" class="range" id="vi-gain" min="${L.min_db}" max="${L.max_db}" step="${L.step_db}" value="${now}" ${app.readOnly ? "disabled" : ""}><span class="val" id="vi-gain-val">${fmtDb(now)}</span></div>
+    <div class="row" style="margin-top:8px"><button class="btn sm" data-ro-ok id="vi-gain-preview">${playing === `${v.key}:gain` ? "❚❚ Stop" : "▶ Preview at this volume"}</button>
+      ${app.readOnly ? "" : `<button class="btn sm ${now !== saved ? "primary" : ""}" id="vi-gain-save" ${now !== saved ? "" : "disabled"}>Save</button>`}</div>
+    <div class="note">${saved ? `Saved at ${fmtDb(saved)}. ` : ""}Chapters take a change the next time they are assembled: the next Recording booth run rebuilds the ones with this voice, nothing is re-rendered.</div></div>`;
 }
 
 // -- main cast ----------------------------------------------------------------
@@ -181,7 +201,7 @@ function mainTab() {
         <div class="vtop">${avatar(c.name)}<div style="flex:1;min-width:0"><div class="nm">${esc(c.name)}</div><div class="ds">${esc(c.sex || "?")} · ${esc(c.age || "?")}</div></div></div>
         <div class="row" style="flex-wrap:nowrap"><button class="play" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>
           <span class="small muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.instruct || "")}</span></div>
-        <div class="vfoot"><span class="mono">seed ${esc(m.seed ?? "?")}</span>${m.server ? `<span class="tag mono">${esc(m.server.replace(/^https?:\/\/[^:]+/, ""))}</span>` : ""}<span class="spacer"></span>
+        <div class="vfoot"><span class="mono">seed ${esc(m.seed ?? "?")}</span>${m.server ? `<span class="tag mono">${esc(m.server.replace(/^https?:\/\/[^:]+/, ""))}</span>` : ""}${st.gains[c.name] ? `<span class="tag mono" title="Volume">${fmtDb(st.gains[c.name])}</span>` : ""}<span class="spacer"></span>
           ${flaggedNames.has(c.name) ? '<span class="tag warn">similar</span>' : '<span class="tag ok">ready</span>'}</div></div>`
       : `<div class="vcard missing ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
         <div class="vtop">${avatar(c.name)}<div style="flex:1"><div class="nm">${esc(c.name)}</div><div class="ds">no voice yet${s.is_enriched === false ? " · not enriched" : ""}</div></div></div>
@@ -336,6 +356,22 @@ document.addEventListener("click", async e => {
   let b;
   if ((b = hit("[data-vtab]"))) { tab = b.dataset.vtab; st.selected = null; try { localStorage.setItem("v2.voices.tab", tab); } catch { /* */ } draw(); return; }
   if ((b = hit("[data-play]"))) { e.stopPropagation(); play(voiceOf(b.dataset.play).audio, b.dataset.play); return; }
+  if (hit("#vi-gain-preview")) {
+    const v = voiceOf(st.selected), db = st.gainEdits[v.key] ?? st.gains[v.name] ?? 0;
+    play(`/api/voices/gain/preview?character=${encodeURIComponent(v.name)}&gain_db=${db}`, `${v.key}:gain`);
+    return;
+  }
+  if (hit("#vi-gain-save")) {
+    const v = voiceOf(st.selected), db = Number(st.gainEdits[v.key] ?? 0);
+    try {
+      const r = await api("/api/voices/gain", { json: { character: v.name, gain_db: db } });
+      if (r.gain_db) st.gains[v.name] = r.gain_db; else delete st.gains[v.name];
+      delete st.gainEdits[v.key];
+      log(`${v.name}: volume ${fmtDb(r.gain_db)}. Chapters with this voice take it on their next assembly.`, "ok");
+      draw();
+    } catch (err) { toast(err.message); }
+    return;
+  }
   if ((b = hit("[data-play-emo]"))) {
     const v = voiceOf(st.selected);
     play(`/api/voice-samples/audio?character=${encodeURIComponent(v.name)}&emotion=${encodeURIComponent(b.dataset.playEmo)}`, `${st.selected}:${b.dataset.playEmo}`);
@@ -414,6 +450,14 @@ document.addEventListener("input", e => {
     return;
   }
   if (e.target.id === "v-threshold") { st.threshold = e.target.value; return; }
+  if (e.target.id === "vi-gain" && st.selected) {
+    const v = voiceOf(st.selected), db = Number(e.target.value), saved = st.gains[v.name] || 0;
+    st.gainEdits[v.key] = db;
+    root.querySelector("#vi-gain-val").textContent = fmtDb(db);
+    const save = root.querySelector("#vi-gain-save");
+    if (save) { save.disabled = db === saved; save.classList.toggle("primary", db !== saved); }
+    return;
+  }
   const f = e.target.closest?.("[data-vf]");
   if (f && st.selected) {
     st.edits[st.selected] = { ...(st.edits[st.selected] || {}), [f.dataset.vf]: f.value };

@@ -247,6 +247,39 @@ def test_a_small_stage_spreads_over_unequal_cards():
     _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 900000, 15)]}, check)
 
 
+def test_calls_go_to_the_fastest_card_and_the_slow_one_joins_when_the_fast_one_is_busy():
+    """A laptop card at 57 tok/s beside a worker's at 120: a stage of three
+    calls put one on each and waited on the slowest (2026-10-08)."""
+    def check():
+        llm._inflight.clear()
+        llm._speed.clear()
+        picks = []
+        try:
+            assert llm._acquire_backend(POOL) == NV, "nothing measured yet: the old pick"
+            llm._release_backend(NV)
+            for url, tok_s in ((NV, 57.0), (AMD, 120.0)):
+                llm._inflight[url] = 1          # the call that measured it, still counted
+                llm._note_speed(url, tok_s)
+                llm._inflight[url] = 0
+            picks = [llm._acquire_backend(POOL) for _ in range(3)]
+            # 120 alone beats 57; 120/2 = 60 still beats 57; then 120/3 = 40 loses to 57.
+            assert picks == [AMD, AMD, NV], picks
+            # Measured while sharing the card: two calls at 50 each = 100 alone.
+            for u in picks:
+                llm._release_backend(u)
+            picks = []
+            llm._speed.pop(AMD)
+            llm._inflight[AMD] = 2
+            llm._note_speed(AMD, 50.0)
+            llm._inflight[AMD] = 0
+            assert llm._speed[AMD] == 100.0
+        finally:
+            for u in picks:
+                llm._release_backend(u)
+            llm._speed.clear()
+    _with_backends({NV: [(POOL, 300000, 5)], AMD: [(POOL, 300000, 5)]}, check)
+
+
 def test_a_force_stop_ends_the_retries_instead_of_returning_none():
     """None means "the model could not answer", and B2 writes a fallback page
     for it -- a force-stop must raise instead, mid-call or between retries."""

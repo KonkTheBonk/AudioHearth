@@ -135,6 +135,8 @@ def defaults() -> dict:
         # restored project narrates at the width that produced it -- change it
         # and every chunk hash changes, which re-synthesizes the book.
         "narration": {"min_chunk_chars": 50},
+        # Per-voice volume, dB, by backend and voice folder (lib/voice_gain.py).
+        "voice_gain": {},
         # Per stage, recorded when the stage RUNS rather than when a dropdown
         # moves: what actually produced the artifacts on disk, not what
         # someone selected and never used. This is the half of issue #8 that
@@ -202,7 +204,7 @@ def _merge(stored: dict, base: dict) -> dict:
             continue
         if key in SEED_KEYS.values():
             out[key] = {str(k): v for k, v in (value or {}).items()} if isinstance(value, dict) else {}
-        elif key in ("llm", "audio"):
+        elif key in ("llm", "audio", "voice_gain"):
             # Replaced whole, never merged: Reset saves {} and must clear it,
             # and a card dropped from a setup must not survive from the last.
             out[key] = dict(value) if isinstance(value, dict) else {}

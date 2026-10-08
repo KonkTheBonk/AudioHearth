@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import threading
 import time
@@ -478,7 +479,18 @@ def release_dedicated(progress_callback=None) -> list:
 # bigger card takes the rest. It used to be "most free slots", which sent
 # every call of a small stage (5 groups, 5 calls) to the 15-slot card and left
 # the other card idle with its model unloaded -- seen live, 2026-10-02.
+#
+# Since 2026-10-08 the pick also weighs each card's SPEED: a pool can mix a
+# throttling laptop card (~57 tok/s) with a worker's desktop cards, and a stage
+# of three calls put one on each, then waited on the slowest. Each answer's
+# server-reported decode speed, times the calls the card was running (they
+# share it), estimates what the card does alone (_speed, a moving average);
+# a call goes where it should run fastest: that speed over the calls already
+# there plus itself. A card not yet measured counts as fastest, so every card
+# is tried once -- and with nothing measured the pick is exactly the old one.
 _inflight: dict = {}
+_speed: dict = {}
+SPEED_WEIGHT = 0.3            # how much one answer moves a card's estimate
 _pool_lock = threading.Lock()
 # Serializes make_room: ten workers starting together must not each decide to
 # unload, and the second must see what the first already cleared.
@@ -495,7 +507,8 @@ def _acquire_backend(model: str) -> str:
         def rank(b):
             busy = _inflight.get(b["url"], 0)
             free = b["parallel"] - busy
-            return (free > 0, -busy, free)
+            alone = _speed.get(b["url"], math.inf)
+            return (free > 0, alone / (busy + 1), -busy, free)
         best = max(backends, key=rank)
         _inflight[best["url"]] = _inflight.get(best["url"], 0) + 1
         return best["url"]
@@ -504,6 +517,16 @@ def _acquire_backend(model: str) -> str:
 def _release_backend(url: str) -> None:
     with _pool_lock:
         _inflight[url] = max(0, _inflight.get(url, 0) - 1)
+
+
+def _note_speed(url: str, tok_s) -> None:
+    """One answer's decode speed into the card's estimate of what it does alone."""
+    if not tok_s or tok_s <= 0:
+        return
+    with _pool_lock:
+        alone = tok_s * max(1, _inflight.get(url, 1))
+        before = _speed.get(url)
+        _speed[url] = alone if before is None else before + SPEED_WEIGHT * (alone - before)
 
 
 def make_room(url: str, model: str, progress_callback=None, timeout: float = MAKE_ROOM_TIMEOUT) -> None:
@@ -692,6 +715,9 @@ def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperatu
     hit_cap = finish_reason == "length"
     reasoning_tokens = int(reasoning_chars / CHARS_PER_TOKEN) if reasoning_chars else 0
 
+    # Only answers long enough for the speed to mean something.
+    if n_tokens and n_tokens >= 64:
+        _note_speed(url, tok_s)
     if n_tokens is not None and tok_s is not None:
         message = f"[{label}] {n_tokens} tokens in {elapsed:.1f}s ({tok_s:.1f} tok/s)"
         if prompt_n is not None and prompt_ms is not None:
