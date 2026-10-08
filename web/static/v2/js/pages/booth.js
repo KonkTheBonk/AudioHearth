@@ -66,6 +66,10 @@ function draw() {
   const rendered = chapters.filter(c => c.status === "done").length;
   const pct = total ? Math.round((rendered / total) * 100) : 0;
   const ready = chapters.some(c => !notReady(c) && c.status !== "done" && !c.accepted);
+  // The open chapters' players survive the redraw: the page redraws on every
+  // finished chapter, every finished job and the minute's summary, and a new
+  // <audio> stopped the one playing and sent it back to the start.
+  const players = new Map([...root.querySelectorAll("[data-detail] audio")].map(a => [a.closest("[data-detail]").dataset.detail, a]));
   root.innerHTML = `
   <div class="page-head"><div><div class="kicker">Step 5</div><h1>Recording booth</h1>
     <p class="lede">Render every script line in its speaker's voice and assemble each chapter.</p></div></div>
@@ -88,6 +92,10 @@ function draw() {
         ${chip("todo", "Not rendered", chapters.filter(c => c.status !== "done").length)}${chip("finished", "Finished", chapters.filter(c => c.accepted).length)}</div></div>
     <div class="list" id="chapter-list">${chapterRows()}</div>
   </div>`;
+  for (const [label, player] of players) {
+    const fresh = root.querySelector(`[data-detail="${CSS.escape(label)}"] audio`);
+    if (fresh && fresh.getAttribute("src") === player.getAttribute("src")) fresh.replaceWith(player);
+  }
 }
 
 function cardTags() {
@@ -174,6 +182,7 @@ function row(c, title, lineCount, dirty) {
     c.stale_patch?.length ? `<span class="tag warn" title="Accepted rewrites that no longer apply">rewrites not applied</span>` : "",
     c.accepted_stale ? `<span class="tag warn" title="The chapter changed after it was marked finished">finished flag out of date</span>` : "",
     dirty ? `<span class="tag warn">needs regeneration</span>` : "",
+    c.voice_changed?.length ? `<span class="tag warn" title="Redesigned since these lines were rendered: the next run re-renders them, nothing else">voice changed: ${esc(c.voice_changed.join(", "))}</span>` : "",
     doubledCount(c.label) ? `<span class="tag warn">${doubledCount(c.label)} doubled clip${doubledCount(c.label) === 1 ? "" : "s"}</span>` : "",
   ].join("");
   const p = c.total_chunks ? Math.round((c.done_chunks / c.total_chunks) * 100) : 0;

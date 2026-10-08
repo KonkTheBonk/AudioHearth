@@ -305,6 +305,17 @@ def reusable_prior(entries, units: list) -> dict:
     return by_hash
 
 
+def _same_voice(entry: dict) -> bool:
+    """A rendered entry's voice is still the clip it was made with (the rule
+    reusable_prior applies). Both render paths first reuse a clip that kept
+    its position and hash -- and that check never asked, so a redesigned
+    voice's lines were reused in the OLD voice on every render; only clips
+    that had moved went through reusable_prior (issue #29's fix covered half
+    of the reuse; found 2026-10-08 on two chapters of a redesigned character)."""
+    recorded, name = entry.get("voice_fp"), entry.get("voice_name")
+    return not (recorded and name and voice_fingerprint(name) != recorded)
+
+
 def _hash_chunk(text: str, voice_name: str, seed, temperature: float) -> str:
     payload = f"{text}|{voice_name}|{seed}|{temperature}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -1686,8 +1697,11 @@ def accepted_state(vault_path: Path, book_name: str, label: str, lines: list = N
     """'no' | 'yes' | 'stale' for one chapter's finished flag.
 
     'stale' means the flag is set but the chapter's script has changed since
-    -- a re-chunk, an accepted rewrite, a different chunk window. The chapter
-    now holds different content, so the decision no longer describes it.
+    -- a re-chunk, an accepted rewrite, a different chunk window -- or a voice
+    its lines were rendered in has been redesigned since (2026-10-08: the
+    flag kept a redesigned character's old voice in two finished chapters,
+    Generate all skipping them by design). The chapter now holds different
+    content, so the decision no longer describes it.
 
     This is the last human decision in the codebase with no link back to what
     it was a decision ABOUT; everywhere else now resolves by content
@@ -1700,14 +1714,37 @@ def accepted_state(vault_path: Path, book_name: str, label: str, lines: list = N
     if label not in stored:
         return ACCEPTED_NO
     recorded = stored[label]
-    if not recorded:
-        return ACCEPTED_YES          # grandfathered: accepted before hashes were stored
+    if recorded:
+        try:
+            if lines is None:
+                lines = _read_script(vault_path, book_name, label)
+        except ChapterNotReadyError:
+            return ACCEPTED_YES      # cannot judge; do not silently un-finish
+        if _script_content_hash(lines) != recorded:
+            return ACCEPTED_STALE
+    # Grandfathered flags (accepted before hashes were stored) too: a voice
+    # redesigned since is a different chapter whatever the script says.
+    return ACCEPTED_STALE if voices_changed(vault_path, book_name, label) else ACCEPTED_YES
+
+
+def voices_changed(vault_path: Path, book_name: str, label: str) -> list:
+    """The voices (character folder names) redesigned since the chapter's
+    rendered lines were made in them -- the same rule generation reuses by
+    (reusable_prior). [] when nothing changed or nothing is rendered."""
     try:
-        if lines is None:
-            lines = _read_script(vault_path, book_name, label)
-    except ChapterNotReadyError:
-        return ACCEPTED_YES          # cannot judge; do not silently un-finish
-    return ACCEPTED_YES if _script_content_hash(lines) == recorded else ACCEPTED_STALE
+        manifest = json.loads(_manifest_path(vault_path, book_name, label).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    chunks = manifest.get("chunks", [])
+    reusable = reusable_prior(chunks, [{"voice_name": c.get("voice_name")} for c in chunks])
+    return sorted({_voice_label(c.get("voice_name", "")) for c in chunks
+                   if c.get("status") == "done" and reusable.get(c.get("hash")) is None})
+
+
+def _voice_label(voice_name: str) -> str:
+    """`<book>/<category>/<name>/<clip>` -> `<name>`."""
+    parts = voice_name.split("/")
+    return parts[-2] if len(parts) >= 2 else voice_name
 
 
 def set_accepted(vault_path: Path, book_name: str, label: str, accepted: bool) -> set:
@@ -1876,10 +1913,18 @@ def chapter_status(vault_path: Path, book_name: str, label: str, characters: lis
             chunks = manifest.get("chunks", [])
             total_units = manifest.get("total_units")
             if total_units is not None and len(chunks) == total_units:
-                done = [c for c in chunks if c["status"] == "done"]
+                # Done AND still in the voice it was rendered with -- the rule
+                # generation reuses by (reusable_prior). Counting every "done"
+                # entry reported a chapter whose character was redesigned as
+                # finished, while the next run was going to re-render its lines.
+                reusable = reusable_prior(chunks, [{"voice_name": c.get("voice_name")} for c in chunks])
+                done = [c for c in chunks if c["status"] == "done" and reusable.get(c.get("hash")) is not None]
+                changed = sorted({_voice_label(c.get("voice_name", "")) for c in chunks
+                                  if c["status"] == "done" and reusable.get(c.get("hash")) is None})
                 failed = [c for c in chunks if c["status"] == "failed"]
                 status = "done" if chunks and len(done) == len(chunks) else ("partial" if done else "pending")
                 return {**base, "status": status, "total_chunks": len(chunks), "done_chunks": len(done),
+                        "voice_changed": changed,
                         "failed_chunks": [{"index": c["index"], "error": c.get("error")} for c in failed]}
 
     # No manifest yet, the script changed since the last one, or the
@@ -2101,7 +2146,8 @@ def generate_chapter_narration(
         chunk_hash = _unit_hash(unit)
         raw_path = raw_dir / f"{unit['index']:04d}.wav"
         prior = prior_chunks.get(unit["index"])
-        if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" and raw_path.is_file():
+        if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" and raw_path.is_file() \
+                and _same_voice(prior):
             chunks_manifest.append(prior)
             continue
         source = prior_by_hash.get(chunk_hash)
@@ -2275,7 +2321,7 @@ def _prepare_chapter_work(vault_path: Path, book_name: str, label: str, characte
         chunk_hash = _unit_hash(unit)
         prior = prior_chunks.get(unit["index"])
         if prior is not None and prior.get("hash") == chunk_hash and prior.get("status") == "done" \
-                and (raw_dir / f"{unit['index']:04d}.wav").is_file():
+                and (raw_dir / f"{unit['index']:04d}.wav").is_file() and _same_voice(prior):
             chunks_manifest.append(prior)
             continue
         source = prior_by_hash.get(chunk_hash)

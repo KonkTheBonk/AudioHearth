@@ -102,6 +102,82 @@ def test_a_dropped_line_on_the_pooled_path():
             _check_clips(project, render)
 
 
+def test_a_redesigned_voice_shows_its_lines_as_needing_a_render():
+    """The booth read a finished manifest as "done" without checking voices,
+    so a redesigned character's chapters still looked finished while the next
+    run was going to re-render their lines (2026-10-08)."""
+    import os
+    import time
+    import voice_paths
+    with tb._project(_lines()) as (project, _requests):
+        _fake_tts(project)
+        narration.generate_chapter_narration(project, tb.BOOK, "1", tb.CAST)
+        before = narration.chapter_status(project, tb.BOOK, "1", tb.CAST)
+        assert before["status"] == "done" and not before.get("voice_changed"), before
+        lines = narration._read_script(project, tb.BOOK, "1")
+        units = narration.resolve_chapter_units(tb.BOOK, "1", lines, tb.CAST, narration._registered_voices())["units"]
+        anna = next(u["voice_name"] for u in units if "/Anna/" in u["voice_name"])
+        root = voice_paths.root()
+        meta, wav = root / f"{anna}.meta.json", root / f"{anna}.wav"
+        target = meta if meta.is_file() else wav            # what voice_fingerprint reads
+        target.write_bytes(target.read_bytes() + b" ")      # the voice redesigned
+        os.utime(target, ns=(time.time_ns(), time.time_ns()))
+        after = narration.chapter_status(project, tb.BOOK, "1", tb.CAST)
+        annas = sum(1 for u in units if u["voice_name"] == anna)
+        assert after["status"] == "partial" and after["voice_changed"] == ["Anna"], after
+        assert after["done_chunks"] == after["total_chunks"] - annas, after
+
+
+def test_a_redesigned_voice_unfinishes_a_finished_chapter_and_generate_all_rerenders_it():
+    """Chapters marked finished kept a redesigned character's old voice:
+    Generate all skips finished chapters (2026-10-08). A redesign now makes
+    the mark out of date, as a script change does, and the next run
+    re-renders that voice's lines."""
+    import os
+    import time
+    import voice_paths
+    with tb._project(_lines()) as (project, _requests):
+        _fake_tts(project)
+        narration.generate_chapter_narration(project, tb.BOOK, "1", tb.CAST)
+        narration.set_accepted(project, tb.BOOK, "1", True)
+        assert narration.accepted_state(project, tb.BOOK, "1") == narration.ACCEPTED_YES
+        lines = narration._read_script(project, tb.BOOK, "1")
+        units = narration.resolve_chapter_units(tb.BOOK, "1", lines, tb.CAST, narration._registered_voices())["units"]
+        anna = next(u["voice_name"] for u in units if "/Anna/" in u["voice_name"])
+        root = voice_paths.root()
+        target = root / f"{anna}.meta.json" if (root / f"{anna}.meta.json").is_file() else root / f"{anna}.wav"
+        target.write_bytes(target.read_bytes() + b" ")
+        os.utime(target, ns=(time.time_ns(), time.time_ns()))
+        assert narration.accepted_state(project, tb.BOOK, "1") == narration.ACCEPTED_STALE
+        assert narration.voices_changed(project, tb.BOOK, "1") == ["Anna"]
+        raw = narration._local_output_dir(tb.BOOK, "1") / "raw"
+        stamps = {u["index"]: (raw / f"{u['index']:04d}.wav").stat().st_mtime_ns for u in units}
+        time.sleep(0.01)
+        assert narration.generate_chapter_narration(project, tb.BOOK, "1", tb.CAST)["status"] == "done"
+        assert narration.voices_changed(project, tb.BOOK, "1") == [], "re-rendered in the new voice"
+        redone = {u["index"] for u in units if (raw / f"{u['index']:04d}.wav").stat().st_mtime_ns != stamps[u["index"]]}
+        assert redone == {u["index"] for u in units if u["voice_name"] == anna}, "Anna's lines, and only hers"
+
+
+def test_the_pooled_path_rerenders_a_redesigned_voices_lines_and_only_those():
+    import os
+    import time
+    import voice_paths
+    with tb._project(_lines()) as (project, _requests):
+        _fake_tts(project)
+        narration.generate_chapter_narration(project, tb.BOOK, "1", tb.CAST)
+        lines = narration._read_script(project, tb.BOOK, "1")
+        units = narration.resolve_chapter_units(tb.BOOK, "1", lines, tb.CAST, narration._registered_voices())["units"]
+        anna = next(u["voice_name"] for u in units if "/Anna/" in u["voice_name"])
+        root = voice_paths.root()
+        target = root / f"{anna}.meta.json" if (root / f"{anna}.meta.json").is_file() else root / f"{anna}.wav"
+        target.write_bytes(target.read_bytes() + b" ")
+        os.utime(target, ns=(time.time_ns(), time.time_ns()))
+        work = narration._prepare_chapter_work(project, tb.BOOK, "1", tb.CAST, narration._registered_voices(),
+                                               narration.TEMPERATURE_DEFAULT)
+        assert sorted(u["index"] for u in work["todo_units"]) == sorted(u["index"] for u in units if u["voice_name"] == anna)
+
+
 def test_an_unchanged_chapter_is_not_rebuilt():
     with tb._project(_lines()) as (project, _requests):
         _fake_tts(project)
