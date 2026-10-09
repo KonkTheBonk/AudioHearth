@@ -143,6 +143,20 @@ def test_a_request_reaches_its_server_and_comes_back_as_answered():
     assert counts["breeze-tts-nvidia0"] >= 3
 
 
+def test_a_request_naming_a_new_project_finds_it_in_the_mirror():
+    """A voice design reads no file, so nothing was uploaded first and the
+    server answered 400 "not a project" (found 2026-10-09 with a fresh project)."""
+    with TestClient(worker_agent.app) as c:
+        r = c.post("/s/breeze-tts-nvidia0/v1/voice_design", headers=AUTH,
+                   json={"description": "d", "text": "t", "output_path": "a/b", "seed": 1, "project": "Fresh Book"})
+        assert r.status_code == 200
+        assert (MIRROR / "Fresh Book/Fresh Book.absp").is_file()
+        assert (MIRROR / "Fresh Book/Data/TTS_Data/Breeze2/Clips").is_dir(), "the servers want the book layout too"
+        assert c.post("/s/breeze-tts-nvidia0/v1/voice_design", headers=AUTH,
+                      json={"project": "../escape"}).status_code == 400
+    assert not (MIRROR.parent / "escape").exists()
+
+
 def test_the_mirror_takes_a_projects_audio_files_checked_by_hash():
     clip = b"RIFF....WAVEfake" * 100
     sha = hashlib.sha256(clip).hexdigest()

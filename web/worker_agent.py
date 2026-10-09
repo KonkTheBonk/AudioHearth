@@ -134,11 +134,13 @@ async def proxy(service: str, path: str, request: Request):
     if request.url.query:
         url += f"?{request.url.query}"
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
+    content = await request.body()
+    _ensure_named_project(content)
     with _lock:
         _in_flight[service] = _in_flight.get(service, 0) + 1
     try:
         upstream = await _client.send(_client.build_request(request.method, url, headers=headers,
-                                                            content=await request.body()), stream=True)
+                                                            content=content), stream=True)
     except httpx.HTTPError as e:
         with _lock:
             _in_flight[service] -= 1
@@ -175,11 +177,30 @@ def _path(project: str, backend: str, tree: str, rel: str) -> Path:
     return target
 
 
+def _ensure_named_project(content: bytes) -> None:
+    """The mirror folder of the project a request names, made before the
+    server sees the request. Only uploads made it before: a request that reads
+    no file -- a Breeze voice design, the first thing a new project sends --
+    reached the server for a project the mirror had never seen and got 400
+    "not a project" (2026-10-09)."""
+    if not content.startswith(b"{"):
+        return
+    try:
+        project = json.loads(content).get("project")
+    except (ValueError, AttributeError):
+        return
+    if isinstance(project, str) and project:
+        _path(project, BACKENDS[0], TREES[0], "x")       # the same 400 for a path outside the mirror
+        _ensure_project(project)
+
+
 def _ensure_project(project: str) -> None:
     """The model servers serve a folder only if it looks like a project: a
     `<name>.absp` beside `Data/`."""
     root = MIRROR / project
-    (root / "Data").mkdir(parents=True, exist_ok=True)
+    for backend in BACKENDS:                     # project_roots refuses a project without its TTS tree
+        for tree in TREES:
+            (root / "Data" / "TTS_Data" / backend / tree).mkdir(parents=True, exist_ok=True)
     manifest = root / f"{Path(project).name}.absp"
     if not manifest.exists():
         manifest.write_text(json.dumps({"name": Path(project).name, "worker_mirror": True}), encoding="utf-8")
