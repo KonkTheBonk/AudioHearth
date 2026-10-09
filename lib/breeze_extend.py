@@ -40,10 +40,9 @@ BATCH_LINES = 40
 EXTEND_MAX_TOKENS = 16000
 EXTEND_MAX_RETRIES = 2
 
-# How each of the 16 tags reads as words. The draft's vocabulary, and the
-# fallback narration uses for a line with tags and no direction.
+# How each of the 16 tags reads as words: the draft's vocabulary.
 TAG_DIRECTIONS = {
-    "neutral": "even and plain",
+    "neutral": "natural and unhurried",
     "furious": "furious, barely controlled",
     "fearful": "frightened, breath short",
     "tense": "tense and urgent, voice kept low",
@@ -70,17 +69,17 @@ def _tags(line: dict) -> list:
 
 
 def draft_direction(line: dict) -> str:
-    """The direction a line's tags imply, in words. "" when every sentence is
-    neutral -- nothing to direct. Consecutive repeats collapse: tense, tense,
-    pensive reads "Tense and urgent, voice kept low, then thoughtful and
-    unhurried." """
+    """The direction a line's tags imply, in words -- never "": an all-neutral
+    line still gets one (an undirected line reads flat). Consecutive repeats
+    collapse: tense, tense, pensive reads "Tense and urgent, voice kept low,
+    then thoughtful and unhurried." """
     phrases = []
     for tag in _tags(line):
         phrase = TAG_DIRECTIONS.get(tag)
         if phrase and (not phrases or phrases[-1] != phrase):
             phrases.append(phrase)
-    if not phrases or phrases == [TAG_DIRECTIONS["neutral"]]:
-        return ""
+    if not phrases:
+        phrases = [TAG_DIRECTIONS["neutral"]]
     text = ", then ".join(phrases)
     return text[0].upper() + text[1:] + "."
 
@@ -98,10 +97,14 @@ def _read_lines(path: Path) -> list:
 
 
 def _missing(lines: list) -> list:
-    """Indices of spoken lines that have no `direction` key at all. "" counts
-    as done -- it is a decision ("nothing to direct"), not an absence."""
+    """Indices of spoken lines with no direction: no `direction` key, or "".
+    "" used to count as done ("nothing to direct" -- chunking was told to
+    leave most narration so), until the user heard those lines rendered as
+    flat plain clones (2026-10-09). Narration now gives them a fallback
+    direction, and this pass can give them their own."""
     return [i for i, line in enumerate(lines)
-            if isinstance(line, dict) and (line.get("text") or "").strip() and "direction" not in line]
+            if isinstance(line, dict) and (line.get("text") or "").strip()
+            and not (line.get("direction") or "").strip()]
 
 
 def status(vault_path: Path, book_name: str, labels: list) -> dict:
@@ -125,7 +128,7 @@ def _format_batch(lines: list, batch: list) -> str:
         line = lines[i]
         text = (line.get("text") or "").replace("\n", " ")
         out.append(f'{i}. [{line.get("speaker") or "NARRATOR"}] (tags: {", ".join(_tags(line))}) {text}\n'
-                   f'    draft: {draft_direction(line) or "(none -- neutral)"}')
+                   f'    draft: {draft_direction(line)}')
     return "\n".join(out)
 
 
@@ -151,9 +154,7 @@ def _run_batch(lines: list, batch: list, reasoning_effort: str, model: str) -> d
         # An index the model was never shown must not reach an unrelated line.
         if not isinstance(index, int) or index not in allowed:
             continue
-        if direction is None:
-            direction = ""
-        if validation.direction(direction):
+        if not isinstance(direction, str) or not direction.strip() or validation.direction(direction):
             continue
         chosen[index] = " ".join(direction.split())
     drafted = [i for i in batch if i not in chosen]

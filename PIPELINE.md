@@ -141,7 +141,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - Accepted edits are stored as patches beside the untouched script, and only the lines they change are re-narrated.
 - A pass can be scoped to Breeze only.
 - **Vocal events** are a Breeze-only pass. It writes short performable sounds, "(laughing)" or "(sighs)", onto the line they belong to.
-- **Extend to Breeze** fills in the Breeze-only directions for scripts chunked before they existed, and casts the Breeze voices. It never touches the text, the speakers or the Qwen fields.
+- **Extend to Breeze** fills in the Breeze-only directions for lines that have none (scripts chunked before directions existed, and narration older chunking left undirected), and casts the Breeze voices. It never touches the text, the speakers or the Qwen fields.
 
 ## 3. Voice
 
@@ -179,7 +179,7 @@ Breeze doesn't need this step. It takes the delivery as a text direction when it
 **What gets rendered.**
 - Script lines become TTS units of up to ~250 characters, cut only between words.
   - **Qwen:** each sentence keeps its own emotion tag. Consecutive sentences with the same speaker and emotion merge, even across a line, and each unit clones that speaker's clip for its emotion.
-  - **Breeze:** a line with a direction is its own unit, cloned from the speaker's anchor *with* that direction at the project's direction strength (cfg, default 4; higher sounds more emotive). Narration without a direction merges and renders as a plain clone.
+  - **Breeze:** a line with a direction is its own unit, cloned from the speaker's anchor *with* that direction at the project's direction strength (cfg, default 4; higher sounds more emotive). A line without a direction gets a fallback one (a default narration direction for the narrator, a sentence from its emotion tag for a character), and consecutive lines with the same fallback merge into one unit. Nothing renders as a plain clone: undirected, Breeze reads flat. No cfg goes below 2.
 - A unit's identity is a hash of what decides its sound: text, voice, seed and temperature, plus direction and cfg on Breeze. Re-running a chapter reuses every clip whose hash still matches.
 
 **How it's rendered.**

@@ -18,8 +18,8 @@ clones and directs, so any one of them may be the only one up.
 Three modes, decided by what a request carries:
 
     voice + no instruction   plain clone        cfg fixed at 1.0 (no negative prompt)
-    voice + instruction      directed clone     cfg from the request, default 4
-    no voice + instruction   design             cfg from the request, default 4
+    voice + instruction      directed clone     cfg from the request, default 4, never below CFG_MIN
+    no voice + instruction   design             cfg from the request, default 4, never below CFG_MIN
 
 There is no registry call. A voice exists for Breeze when its wav and
 `.reference.txt` sit in the Breeze voices tree -- writing them IS registering.
@@ -42,6 +42,16 @@ TIMEOUT = httpx.Timeout(connect=5.0, read=900.0, write=60.0, pool=900.0)
 
 # Upstream's README value for design and direction; also the server's default.
 DESIGN_CFG_DEFAULT = 4.0
+# The floor for every cfg this app sends (the user's rule, 2026-10-09): near 1
+# the guidance is gone and the delivery goes flat -- what an undirected plain
+# clone sounds like. Applied where each payload is built, so a value stored
+# before the rule (a project's 1.5, a voice's design cfg) is raised too.
+CFG_MIN = 2.0
+
+
+def cfg(value: float) -> float:
+    """`value` raised to CFG_MIN."""
+    return max(CFG_MIN, float(value))
 
 
 class BreezeTTSError(tts.TTSError):
@@ -167,7 +177,7 @@ def design(description: str, text: str, output_path: str, seed: int, cfg_scale: 
     started = time.monotonic()
     payload = {"description": description, "text": text, "output_path": output_path, "seed": int(seed)}
     if cfg_scale is not None:
-        payload["cfg_scale"] = float(cfg_scale)
+        payload["cfg_scale"] = cfg(cfg_scale)
     clip = _post("/v1/voice_design", payload, base_url)["clips"][0]
     print(f"  [breeze] designed {output_path!r}: {clip.get('seconds')}s in {time.monotonic() - started:.1f}s")
     return clip
@@ -182,8 +192,8 @@ def clone(text: str, voice: str, output_path: str = None, instruction: str = Non
         payload["output_path"] = output_path
     if instruction:
         payload["instruction"] = instruction
-    if cfg_scale is not None:
-        payload["cfg_scale"] = float(cfg_scale)
+        if cfg_scale is not None:
+            payload["cfg_scale"] = cfg(cfg_scale)
     return _post("/v1/voice_clone", payload, base_url)
 
 

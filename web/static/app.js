@@ -1719,8 +1719,8 @@ async function showAudioSetupModal(kind) {
       </label>
       <div style="font-size:12px;color:var(--color-neutral-700);margin-top:4px">How hard a directed line follows its
         direction (default ${d.direction_cfg_default}). Lower is gentler but may ignore the direction and vocal events;
-        higher is more emphatic and can turn harsh. Changing it re-renders every directed line on the next run --
-        plain narration is unaffected.</div>
+        higher is more emphatic and can turn harsh. Every line is directed (narration without its own direction gets a
+        default one), so changing it re-renders the whole book on the next run. Never below 2.</div>
     </div>` : ""}
     <div id="audio-result"></div>
     <div class="ab-modal-actions">

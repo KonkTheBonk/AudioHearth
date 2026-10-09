@@ -113,7 +113,7 @@ function inspector(key) {
   const v = voiceOf(key);
   const f = fieldValues(v);
   const [noteCls, note] = seedNote(v, f.seed);
-  const p = breeze() ? { label: "Design cfg", min: 1, max: 8, step: 0.1, lo: "gentler", hi: "follows the design harder" }
+  const p = breeze() ? { label: "Design cfg", min: 2, max: 8, step: 0.1, lo: "gentler", hi: "follows the design harder" }
                      : { label: "Temperature", min: 0.3, max: 1.2, step: 0.01, lo: "steadier", hi: "more varied" };
   const server = v.meta.server ? v.meta.server.replace(/^https?:\/\/[^:]+/, "") : "";
   const close = v.kind === "character" && st.similarity ? st.similarity.flagged.filter(x => x.a === v.name || x.b === v.name) : [];

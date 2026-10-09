@@ -276,7 +276,8 @@ def test_a_bad_direction_is_dropped_not_retried():
 
 
 def test_a_draft_direction_reads_the_tags():
-    assert breeze_extend.draft_direction({"sentence_emotions": ["neutral", "neutral"]}) == ""
+    assert breeze_extend.draft_direction({"sentence_emotions": ["neutral", "neutral"]}) == "Natural and unhurried.", \
+        "an all-neutral line still gets a direction"
     assert breeze_extend.draft_direction({"sentence_emotions": ["tense", "tense", "pensive"]}) == \
         "Tense and urgent, voice kept low, then thoughtful and unhurried."
     assert breeze_extend.draft_direction({"emotion": "furious"}) == "Furious, barely controlled."
@@ -300,29 +301,33 @@ def _with_model(answer_fn, check):
 
 def test_extending_a_script_writes_direction_and_nothing_else():
     vault = _tmp()
-    lines = [{"speaker": "NARRATOR", "text": "Night fell.", "emotion": "neutral", "sentence_emotions": ["neutral"]},
+    lines = [{"speaker": "NARRATOR", "text": "Night fell.", "emotion": "neutral", "sentence_emotions": ["neutral"],
+              "direction": ""},                       # older chunking's "nothing to direct" counts as missing
              {"speaker": "ANA", "text": "Run!", "emotion": "fearful", "sentence_emotions": ["fearful"]},
              {"speaker": "BO", "text": "Why?", "emotion": "surprised", "sentence_emotions": ["surprised"]},
              {"speaker": "ANA", "text": "Already directed.", "emotion": "tense", "direction": "keep"}]
     path = _script(vault, "1", lines)
 
     def answer(prompt):
-        # Line 0 answered, line 1 answered, line 2 skipped (keeps its draft),
-        # plus an index the model was never shown and a rewrite attempt.
-        assert "3." not in prompt.split("LINES:")[1], "an already-directed line was sent again"
+        # Line 0 answered "" (refused: keeps its draft), line 1 answered, line 2
+        # skipped (keeps its draft), plus an index the model was never shown
+        # and a rewrite attempt.
+        shown = prompt.split("LINES:")[1]
+        assert "0. [NARRATOR]" in shown, "a line with direction \"\" was not sent"
+        assert "3." not in shown, "an already-directed line was sent again"
         return [{"i": 0, "direction": ""}, {"i": 1, "direction": "A panicked shout.", "text": "CHANGED"},
                 {"i": 99, "direction": "stray"}]
 
     def check():
         result = breeze_extend.extend_scripts(vault, BOOK, ["1"], workers=1)
-        assert result["lines"] == 3 and result["drafted"] == 1, result
+        assert result["lines"] == 3 and result["drafted"] == 2, result
     _with_model(answer, check)
     after = json.loads(path.read_text())
     assert len(after) == len(lines)
     for before, now in zip(lines, after):
         assert {k: v for k, v in now.items() if k != "direction"} == \
                {k: v for k, v in before.items() if k != "direction"}, "only `direction` may change"
-    assert [l["direction"] for l in after] == ["", "A panicked shout.", "Surprised, quick.", "keep"]
+    assert [l["direction"] for l in after] == ["Natural and unhurried.", "A panicked shout.", "Surprised, quick.", "keep"]
     assert breeze_extend.status(vault, BOOK, ["1"])["lines_missing"] == 0
 
 

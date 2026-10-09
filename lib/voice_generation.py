@@ -511,7 +511,7 @@ def _generate_breeze_neutral(character: dict, all_characters: list, *, book_name
     server = _breeze_server(base_url or previous.get("server"))
     resolved_text = text or REFERENCE_TEXT
     resolved_seed = seed if seed is not None else resolve_seed(character, all_characters, book_name, category)
-    resolved_cfg = cfg_scale if cfg_scale is not None else CFG_DEFAULT
+    resolved_cfg = breeze_tts.cfg(cfg_scale if cfg_scale is not None else CFG_DEFAULT)
     breeze = character.get("breeze") or {}
     age_bucket, age_number, _ = breeze_casting.age_fields(character)
     metadata = {

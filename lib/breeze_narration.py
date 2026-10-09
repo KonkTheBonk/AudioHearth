@@ -11,29 +11,32 @@ this module at four points when the loaded project is switched to Breeze:
   synthesize_batch    one batch on one server, with the retry ladder
 
 HOW A LINE IS DELIVERED. Breeze clones a voice from its anchor and can DIRECT
-it with free text. A unit is therefore one of:
+it with free text. Every unit is directed, at the project's direction cfg (TTS
+Setup, default 4, never below breeze_tts.CFG_MIN), by one of:
 
-  directed    the line's own `direction` from chunking (a dialogue line
-              without one falls back to a sentence built from its emotion
-              tag), at the project's direction cfg (TTS Setup, default 4).
-              One unit per script line -- a direction describes that line's
-              arc, so two lines are never merged into one. A line longer than
-              the chunker's ~250-300 characters is split at sentence
-              boundaries and every piece keeps the line's direction.
-  plain       a plain clone of the anchor (cfg 1: that template has no
-              negative prompt). Narrator lines chunking gave no direction,
-              merged with their neighbours into ~250-character chunks exactly
-              as Qwen merges them, minus the emotion boundary.
+  its own     the line's `direction` from chunking (or Extend to Breeze). One
+              unit per script line -- a direction describes that line's arc,
+              so two lines are never merged into one. A line longer than the
+              chunker's ~250-300 characters is split at sentence boundaries
+              and every piece keeps the line's direction.
+  a fallback  for a line with none: a narrator line gets NARRATION_DIRECTION,
+              a character's line a sentence built from its emotion tag
+              (EMOTION_INSTRUCTIONS). A fallback describes no arc, so
+              consecutive lines with the same one merge into ~250-character
+              chunks exactly as Qwen merges them, minus the emotion boundary.
 
-(Decided with the user 2026-10-03: a narrator line uses its direction when it
-has one -- 23% of Zenith's narration did.) Inline vocal events ("(laughs)
-Yes!") are already in the text the script layers produce; Breeze performs
-them, and the narrator never has any.
+Until 2026-10-09 a line with no direction was a PLAIN clone (cfg 1: that
+template has no negative prompt), and chunking left most narration undirected
+on purpose (77% of Zenith's). By ear that is flat and robotic next to the
+directed lines around it -- the user heard the whole narrator that way -- so
+nothing is a plain clone any more except the runaway repair's last resort.
+Inline vocal events ("(laughs) Yes!") are already in the text the script
+layers produce; Breeze performs them, and the narrator never has any.
 
-A unit carries `instruction` (None for a plain clone) and `cfg` (None for a
-plain clone) on top of Qwen's fields; narration._unit_hash includes both, so a
-Breeze unit never matches a Qwen one and a changed direction cfg re-renders
-exactly the directed lines. `temperature` is None: Breeze fixes it per server.
+A unit carries `instruction` and `cfg` on top of Qwen's fields;
+narration._unit_hash includes both, so a Breeze unit never matches a Qwen one
+and a changed direction cfg or fallback wording re-renders exactly the lines
+it reaches. `temperature` is None: Breeze fixes it per server.
 
 The voice is the character's Breeze anchor (Step 3) -- an archetype-mode
 character's archetype's -- and the seed its `breeze.seed`. Batches mix voices;
@@ -55,10 +58,15 @@ import voice_packs
 import voice_paths
 import workers
 
+# A narrator line with no direction of its own. Delivery only -- never
+# identity, which is the anchor's job -- and no music words (Breeze sings
+# "melodic", "lilting"...). A first wording, to be settled by ear.
+NARRATION_DIRECTION = "Natural, engaged audiobook narration at an easy, steady pace, warm and attentive."
+
 # When a dialogue line has no direction (4% of Zenith's), its emotion tag
-# becomes one. Delivery only -- never identity, which is the anchor's job.
-# "neutral" has no entry: a neutral line without a direction is a plain clone.
+# becomes one.
 EMOTION_INSTRUCTIONS = {
+    "neutral": "Natural and conversational, relaxed and even.",
     "amused": "Amused, with a light smile in the voice.",
     "awe": "Hushed and awed, full of wonder.",
     "contemptuous": "Cold and contemptuous, with open disdain.",
@@ -95,14 +103,15 @@ def direction_cfg() -> float:
     return audio_setup.direction_cfg()
 
 
-def instruction_for(line: dict, narrator: bool) -> str | None:
-    """What a line is directed with, or None for a plain clone."""
+def instruction_for(line: dict, narrator: bool) -> tuple:
+    """(what a line is directed with, whether it is the line's own direction
+    rather than a fallback)."""
     direction = (line.get("direction") or "").strip()
     if direction:
-        return direction
+        return direction, True
     if narrator:
-        return None
-    return EMOTION_INSTRUCTIONS.get(line.get("emotion") or "neutral")
+        return NARRATION_DIRECTION, False
+    return EMOTION_INSTRUCTIONS.get(line.get("emotion") or "neutral", EMOTION_INSTRUCTIONS["neutral"]), False
 
 
 def cap_seconds(text: str) -> float:
@@ -176,21 +185,23 @@ def resolve_units(book_name: str, label: str, lines: list, characters: list, reg
     cfg = direction_cfg()
     min_chars = narration.min_chunk_chars()
 
-    # Segments in document order: a run of consecutive plain lines (merged by
-    # the chunker), or one directed line (split only if too long).
-    segments, run = [], []
+    # Segments in document order: a run of consecutive lines sharing one
+    # fallback direction (merged by the chunker), or one line with its own
+    # direction (split only if too long).
+    segments, run, run_instruction = [], [], None
     for line in lines:
         character_name = speaker_map.get(line["speaker"])
-        instruction = instruction_for(line, narrator=character_name == narrator)
-        if instruction is None:
-            run.append(line)
-            continue
-        if run:
-            segments.append((run, None))
+        instruction, own = instruction_for(line, narrator=character_name == narrator)
+        if run and (own or instruction != run_instruction):
+            segments.append((run, run_instruction))
             run = []
-        segments.append(([line], instruction))
+        if own:
+            segments.append(([line], instruction))
+        else:
+            run.append(line)
+            run_instruction = instruction
     if run:
-        segments.append((run, None))
+        segments.append((run, run_instruction))
 
     blocked, units = {}, []
     voices = {}
@@ -222,7 +233,7 @@ def resolve_units(book_name: str, label: str, lines: list, characters: list, reg
                 "paragraph_break": opens_paragraph, "chapter_start": opens_chapter,
                 "index": len(units), "text": chunk_text, "character": character_name,
                 "voice_name": voice, "seed": seed, "temperature": None,
-                "instruction": instruction, "cfg": cfg if instruction else None,
+                "instruction": instruction, "cfg": cfg,
                 "emotion_mapped": False, "note": None,
             })
     return {"units": units, "unmatched": unmatched, "blocked": blocked}
@@ -284,7 +295,7 @@ def _item(unit: dict, output_path: str, seed=None, instruction="keep") -> dict:
     if instruction:
         item["instruction"] = instruction
         if unit.get("cfg") is not None:
-            item["cfg_scale"] = unit["cfg"]
+            item["cfg_scale"] = breeze_tts.cfg(unit["cfg"])
     return item
 
 

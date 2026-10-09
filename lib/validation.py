@@ -98,9 +98,11 @@ DIRECTION_MAX_WORDS = 40
 
 
 def direction(value) -> list:
-    """Validate a script line's Breeze `direction`. Absent (None) is fine --
-    scripts chunked before it existed have none, and "" means nothing to
-    direct. Returns problems."""
+    """Validate a script line's Breeze `direction`. Absent (None) or "" is not
+    a problem here -- scripts chunked before it existed have none, and older
+    chunking left most narration "" on purpose; narration gives such a line a
+    fallback direction and Extend to Breeze can give it its own. Returns
+    problems."""
     if value is None:
         return []
     if not isinstance(value, str):

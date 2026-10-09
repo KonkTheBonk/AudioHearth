@@ -156,7 +156,7 @@ export async function audioSetup(kind, onChange) {
       </div>`).join("")}
       ${kind === "breeze" ? `<div class="card-row" style="grid-template-columns:1fr"><div class="field"><label>Direction cfg</label>
         <input class="input mono" type="number" id="au-cfg" step="0.5" min="${d.direction_cfg_range[0]}" max="${d.direction_cfg_range[1]}" value="${d.direction_cfg}" style="width:90px"></div>
-        <div class="note">How hard a directed line follows its direction (default ${d.direction_cfg_default}). Lower is gentler but may ignore the direction and vocal events; higher is more emphatic and can turn harsh. Changing it re-renders every directed line on the next run -- plain narration is unaffected.</div></div>` : ""}
+        <div class="note">How hard a directed line follows its direction (default ${d.direction_cfg_default}). Lower is gentler but may ignore the direction and vocal events; higher is more emphatic and can turn harsh. Every line is directed (narration without its own direction gets a default one), so changing it re-renders the whole book on the next run. Never below 2: near 1 the delivery goes flat.</div></div>` : ""}
       <div id="setup-result" style="margin-top:10px"></div>`,
     footer: `${d.custom ? `<button class="btn ghost" id="au-reset">Reset to default</button>` : ""}<span class="spacer"></span>
       <button class="btn" data-close>Cancel</button><button class="btn primary" id="au-apply">Apply</button>`,

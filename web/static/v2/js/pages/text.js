@@ -51,7 +51,7 @@ function breezeCallout() {
   if (!cast && !lines) return "";
   return `<div class="callout accent" style="margin-bottom:16px">${I.info}<div class="body"><b>Breeze needs more.</b>
     ${cast ? `${cast} of ${readiness.cast.total} characters need a Breeze casting: no design yet, a design from before the current casting, or an age or sex that changed since. Their voices are redone on the Voices step. ` : ""}
-    ${lines ? `${lines} of ${readiness.scripts.lines_total} script lines, in ${readiness.scripts.chapters_missing} chapters, have no direction; extending fills only that field and changes no text or speaker. ` : ""}</div>
+    ${lines ? `${lines} of ${readiness.scripts.lines_total} script lines, in ${readiness.scripts.chapters_missing} chapters, have no direction of their own and narrate with a default one; extending gives each its own and changes no text or speaker. ` : ""}</div>
     ${cast ? `<button class="btn sm" id="extend-cast">Cast for Breeze</button>` : ""}${lines ? `<button class="btn sm" id="extend-scripts">Extend scripts</button>` : ""}</div>`;
 }
 async function loadReadiness() {

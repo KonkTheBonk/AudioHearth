@@ -9,9 +9,9 @@ For every line, write its "direction":
 - Say how the line is delivered: emotion, tone, pace, volume, and how that shifts across its sentences ("opens as a triumphant boast, eases into matter-of-fact detail, ends wry").
 - Delivery ONLY. Never the speaker's identity, age, accent or timbre -- those are fixed elsewhere and must not change line to line. Never what the line means, who it is said to, what it describes, or what happens next -- say how it should SOUND. WRONG: "describes a chaotic, noisy scene". RIGHT: "Even at first, then quicker and more urgent."
 - At most 25 words, plain English.
-- Use "" for a plain, neutral line with nothing to direct -- most NARRATOR lines whose tags are all neutral.
+- Every line gets a direction, NARRATOR lines included: narration is performed too, and an undirected line is read flat. For calm narration, say how it flows -- its pace, its warmth, where it slows or tightens. Never "".
 
-Respond with ONLY a JSON array, one object per line shown, in order: [{"i": <number>, "direction": "<direction or empty string>"}, ...]. Use exactly the numbers shown. Do not repeat or change the text.
+Respond with ONLY a JSON array, one object per line shown, in order: [{"i": <number>, "direction": "<direction>"}, ...]. Use exactly the numbers shown. Do not repeat or change the text.
 
 LINES:
 {lines}

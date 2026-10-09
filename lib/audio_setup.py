@@ -81,9 +81,10 @@ KINDS = tuple(CARDS)
 # Breeze's direction cfg: how hard a directed line follows its direction. The
 # project's one value (part of every directed chunk's hash, so changing it
 # re-renders those lines and nothing else). 4 = upstream's and the Phase 0
-# listening test's; above ~5 deliveries get harsh, at 1 there is no guidance.
+# listening test's; above ~5 deliveries get harsh, near 1 there is no guidance
+# (floor = breeze_tts.CFG_MIN; a project saved at 1.5 before it reads as 2).
 DIRECTION_CFG_DEFAULT = 4.0
-DIRECTION_CFG_RANGE = (1.5, 6.0)
+DIRECTION_CFG_RANGE = (2.0, 6.0)
 LABELS = {"tts": "TTS", "seed_vc": "seed-vc", "breeze": "Breeze TTS"}
 # The kinds each audio backend runs; the rest are stopped while it is active.
 BACKEND_KINDS = {"qwen": ("tts", "seed_vc"), "breeze": ("breeze",)}
@@ -229,7 +230,8 @@ def direction_cfg(project_dir=None) -> float:
     """The loaded project's Breeze direction cfg (TTS Setup in Breeze mode)."""
     if project_dir is None:
         project_dir = projects.active_project()
-    return float(current(project_dir, "breeze").get("direction_cfg", DIRECTION_CFG_DEFAULT))
+    value = float(current(project_dir, "breeze").get("direction_cfg", DIRECTION_CFG_DEFAULT))
+    return max(DIRECTION_CFG_RANGE[0], value)
 
 
 # -- applying ------------------------------------------------------------------

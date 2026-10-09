@@ -126,27 +126,30 @@ def _units(lines):
     return narration.resolve_chapter_units(BOOK, "1", lines, CAST, narration._registered_voices())
 
 
-def test_a_line_is_directed_by_its_direction_and_plain_narration_merges():
+def test_every_line_is_directed_and_fallback_narration_merges():
     lines = [
         _line("NARRATOR", "The wind rose."),
         _line("NARRATOR", "The lanterns swung and the watchmen pulled their cloaks tight against it."),
         _line("ANNA", "(laughs) You call that a storm?", "amused", "Teasing, light and quick."),
         _line("NARRATOR", "She was already walking away.", direction="Quiet, a little wistful."),
         _line("BO", "Wait!", "furious"),                      # no direction: from its emotion
-        _line("BO", "Fine.", "neutral"),                      # neutral, no direction: plain
+        _line("BO", "Fine.", "neutral"),                      # neutral, no direction: the neutral fallback
+        _line("NARRATOR", "He shrugged.", direction=""),      # "" from older chunking: the narration fallback
     ]
     with _project(lines):
         units = _units(lines)["units"]
         assert [(u["character"], u["instruction"]) for u in units] == [
-            ("Narrator", None),
+            ("Narrator", breeze_narration.NARRATION_DIRECTION),
             ("Anna", "Teasing, light and quick."),
             ("Narrator", "Quiet, a little wistful."),
             ("Bo", breeze_narration.EMOTION_INSTRUCTIONS["furious"]),
-            ("Bo", None),
+            ("Bo", breeze_narration.EMOTION_INSTRUCTIONS["neutral"]),
+            ("Narrator", breeze_narration.NARRATION_DIRECTION),
         ], units
-        assert units[0]["text"].startswith("The wind rose. The lanterns"), "plain narration lines merge"
+        assert units[0]["text"].startswith("The wind rose. The lanterns"), "fallback narration lines merge"
         assert units[1]["text"] == "(laughs) You call that a storm?", "the vocal event reaches the server"
-        assert units[1]["cfg"] == 4.0 and units[0]["cfg"] is None and units[0]["temperature"] is None
+        assert all(u["cfg"] == 4.0 for u in units), "nothing is a plain clone"
+        assert units[0]["temperature"] is None
         assert units[0]["voice_name"] == f"{BOOK}/main_characters/Narrator/neutral" and units[0]["seed"] == 1000
 
 
@@ -175,20 +178,17 @@ def test_the_hash_keeps_qwen_and_moves_with_direction_and_cfg():
     assert len(hashes) == 4 and narration._unit_hash(qwen) not in hashes
 
 
-def test_batches_mix_voices_but_never_plain_with_directed():
+def test_batches_mix_voices_and_every_item_is_directed():
     lines = [_line("NARRATOR", f"Line {i} of the story went on a while.", direction=None) if i % 2 else
              _line("ANNA" if i % 4 else "BO", f"Spoken {i}.", "tense", "Clipped.") for i in range(20)]
     with _project(lines) as (project, requests):
         narration.generate_chapter_narration(project, BOOK, "1", CAST)
-        for r in requests:
-            assert len({bool(i.get("instruction")) for i in r["items"]}) == 1, "one template per request"
-            assert all(i.get("cfg_scale") == 4.0 for i in r["items"] if i.get("instruction"))
-            assert all("cfg_scale" not in i for i in r["items"] if not i.get("instruction"))
-        directed = [r for r in requests if r["items"][0].get("instruction")]
-        assert any(len({i["voice"] for i in r["items"]}) > 1 for r in directed), "a batch mixes voices"
+        items = [i for r in requests for i in r["items"]]
+        assert items and all(i.get("instruction") and i.get("cfg_scale") == 4.0 for i in items), items
+        assert any(len({i["voice"] for i in r["items"]}) > 1 for r in requests), "a batch mixes voices"
 
 
-def test_a_chapter_renders_reuses_and_rerenders_only_directed_lines_on_a_new_cfg():
+def test_a_chapter_renders_reuses_and_rerenders_every_line_on_a_new_cfg():
     lines = [_line("NARRATOR", "It was late."), _line("ANNA", "Go home.", "weary", "Tired, gentle."),
              _line("NARRATOR", "Nobody moved.")]
     with _project(lines) as (project, requests):
@@ -211,7 +211,8 @@ def test_a_chapter_renders_reuses_and_rerenders_only_directed_lines_on_a_new_cfg
         requests.clear()
         narration.generate_chapter_narration(project, BOOK, "1", CAST)
         again = [i for r in requests for i in r["items"]]
-        assert [i["text"] for i in again] == ["Go home."] and again[0]["cfg_scale"] == 3.0, again
+        assert sorted(i["text"] for i in again) == ["Go home.", "It was late.", "Nobody moved."], again
+        assert all(i["cfg_scale"] == 3.0 for i in again), again
 
 
 def test_a_runaway_is_retried_alone_then_as_a_plain_clone():
@@ -243,7 +244,7 @@ def test_the_rocm_batch_bug_falls_back_to_one_line_at_a_time():
         working = breeze_tts.synthesize_items
 
         def rocm(items, base_url=None):
-            if len(items) > 1 and not items[0].get("instruction"):
+            if len(items) > 1:
                 raise breeze_tts.BreezeTTSError("/v1/synthesize_items failed (500): expected scalar type BFloat16 but found Float")
             return working(items, base_url)
         breeze_tts.synthesize_items = rocm
@@ -299,6 +300,31 @@ def test_the_direction_cfg_is_checked():
         except audio_setup.SetupError:
             continue
         raise AssertionError(f"direction cfg {bad!r} accepted")
+
+
+def test_no_cfg_goes_below_two():
+    try:
+        audio_setup.validate("breeze", {"cards": {"breeze-tts": {"enabled": True}}, "direction_cfg": 1.5})
+    except audio_setup.SetupError:
+        pass
+    else:
+        raise AssertionError("direction cfg 1.5 accepted")
+    with _project() as (project, requests):
+        projects.save(project, {"audio": {"breeze": {"cards": {"breeze-tts": {"enabled": True}},
+                                                "direction_cfg": 1.5}}})   # saved before the rule
+        assert audio_setup.direction_cfg(project) == 2.0
+    item = breeze_narration._item({"text": "Hi.", "voice_name": "v", "seed": 1, "instruction": "Soft.", "cfg": 1.0}, "x")
+    assert item["cfg_scale"] == 2.0
+    sent = []
+    saved = breeze_tts._post
+    breeze_tts._post = lambda route, payload, base_url=None: sent.append(payload) or {"clips": [{}]}
+    try:
+        breeze_tts.design("A calm man.", "Hello.", "out", 1, cfg_scale=1.0)
+        breeze_tts.clone("Hello.", "v", instruction="Soft.", cfg_scale=1.2)
+        breeze_tts.clone("Hello.", "v", cfg_scale=3.0)
+    finally:
+        breeze_tts._post = saved
+    assert [p.get("cfg_scale") for p in sent] == [2.0, 2.0, None], sent
 
 
 if __name__ == "__main__":
