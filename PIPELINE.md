@@ -140,6 +140,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review.
 - Accepted edits are stored as patches beside the untouched script, and only the lines they change are re-narrated.
 - A pass can be scoped to Breeze only.
+- The whole book's 40-line batches go through one queue across every LLM card; a chapter's patch is written when its last batch returns. The instructions apply to each line's words only: a speaker name the model echoes into a line, or a JSON quote it drops, is undone in code.
 - **Vocal events** are a Breeze-only pass. It writes short performable sounds, "(laughing)" or "(sighs)", onto the line they belong to.
 - **Extend to Breeze** fills in the Breeze-only directions for lines that have none (scripts chunked before directions existed, and narration older chunking left undirected), and casts the Breeze voices. It never touches the text, the speakers or the Qwen fields.
 

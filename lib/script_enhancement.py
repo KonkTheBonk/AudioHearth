@@ -51,7 +51,7 @@ out across the chosen preset's slots (`workers`).
 import json
 import re
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -92,6 +92,7 @@ Rules:
 - Lines under "CONTEXT" are there so you can read what surrounds the batch; never return them.
 - Never invent, split, merge, drop or reorder lines. Only replace the text of an existing numbered line.
 - Keep the replacement text natural spoken prose. Do not add commentary, quotes around the whole line, or speaker names.
+- The editor's instructions apply ONLY to the words of each line. They never apply to the line numbers, the [SPEAKER] tags or the JSON you answer with: every "text" value stays a JSON string in double quotes (a quote mark kept inside it is written \\"), and the speaker never goes into it.
 - Change as little as the instruction requires. Leave everything else exactly as it is.
 
 Return only the JSON array."""
@@ -643,7 +644,7 @@ _LEADING_NUMBER = re.compile(r"^\s*\d{1,5}\s*[.)]\s+")
 _LEADING_LABEL = re.compile(r"^\s*\[([^\]]{1,40})\]\s*")
 
 
-def strip_echoed_prefix(text: str, speaker: str) -> str:
+def strip_echoed_prefix(text: str, speaker: str, before: str = None) -> str:
     """Remove a batch number or `[SPEAKER]` tag the model copied from its input.
 
     Measured on a real partial run: **15% of rewritten lines came back with a
@@ -658,6 +659,12 @@ def strip_echoed_prefix(text: str, speaker: str) -> str:
     speaker, or looks like a speaker label (upper-case, no sentence
     punctuation). A legitimate line genuinely starting with "[Something]" is
     left alone.
+
+    With `before` (the line's text as it was), a BARE speaker name the line
+    did not start with is stripped too -- "RONALD text", "Ronald: text". An
+    instruction to remove square brackets turned the echoed "[RONALD]" into
+    exactly that on a whole think-off run (2026-10-10), and the bracket rule
+    let every one through.
     """
     out = _LEADING_NUMBER.sub("", text or "")
     match = _LEADING_LABEL.match(out)
@@ -667,6 +674,12 @@ def strip_echoed_prefix(text: str, speaker: str) -> str:
         looks_like_label = label == label.upper() and not any(c in label for c in ".!?,")
         if same or looks_like_label:
             out = out[match.end():]
+    name = (speaker or "").strip()
+    if before is not None and name:
+        echoed = re.match(rf"\s*{re.escape(name)}(?:\s*[:\-\u2013\u2014]\s*|\s+)", out, re.IGNORECASE)
+        if echoed and out[echoed.end():].strip() \
+                and not re.match(rf"\s*{re.escape(name)}\b", before, re.IGNORECASE):
+            out = out[echoed.end():]
     return out.strip()
 
 
@@ -700,6 +713,18 @@ def _unknown_events(before: str, after: str) -> list:
             if tag not in existing and tag.lower() not in VOCAL_EVENTS]
 
 
+# A "text" value whose opening quote is missing: `{"i": 40, "text": Correct?"}`.
+# An instruction to remove quotation marks reached the answer's own JSON on a
+# think-off run (2026-10-10) and every such batch failed to parse.
+_UNQUOTED_TEXT = re.compile(r'("text"\s*:\s*)(?=[^"\s])')
+
+
+def _requote_text_values(response: str) -> str:
+    """The answer with the missing opening quotes put back -- tried only when
+    it did not parse as it was."""
+    return _UNQUOTED_TEXT.sub(r'\1"', response)
+
+
 class BatchFailed(RuntimeError):
     """A rewrite batch got no usable answer from the LLM."""
 
@@ -719,7 +744,10 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
 
     def _parse(response, _raw=raw):
         _raw["text"] = response
-        return llm.parse_json_array(response)
+        parsed = llm.parse_json_array(response)
+        if parsed is None and response:
+            parsed = llm.parse_json_array(_requote_text_values(response))
+        return parsed
 
     edits = llm.chat_with_retry(
         prompt, ENHANCE_MAX_TOKENS, ENHANCE_MAX_RETRIES, "enhance", _parse,
@@ -750,7 +778,7 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
             continue
         before = lines[index].get("text") or ""
         speaker = lines[index].get("speaker")
-        text = strip_echoed_prefix(text, speaker)
+        text = strip_echoed_prefix(text, speaker, before)
         if not text or text == before.strip():
             continue
         if scope == "breeze" and _unknown_events(before, text):
@@ -767,6 +795,49 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
     return changes, None, rejected
 
 
+class _Chapter:
+    """One chapter's batches as they come back, in any order."""
+
+    def __init__(self, lines: list, instruction: str):
+        self.lines, self.instruction = lines, instruction
+        self.batches = [list(range(start, min(start + BATCH_LINES, len(lines))))
+                        for start in range(0, len(lines), BATCH_LINES)]
+        self.left = len(self.batches)
+        self.changes, self.rejected = {}, []
+        self.seen = self.refused = self.failed = 0
+        self.refusal_text = None
+
+    def add(self, future) -> None:
+        self.left -= 1
+        self.seen += 1
+        try:
+            batch_changes, refusal, batch_rejected = future.result()
+        except Exception:
+            # Counted, not swallowed: a chapter with a failed batch is not a
+            # chapter that "needed no changes" (issue #71).
+            self.failed += 1
+            return
+        self.changes.update(batch_changes)
+        self.rejected.extend(batch_rejected)
+        if refusal:
+            self.refused += 1
+            if self.refusal_text is None:
+                self.refusal_text = refusal
+
+    def result(self) -> dict:
+        return {"changes": self.changes, "refused_batches": self.refused, "batches": self.seen,
+                "refusal_text": self.refusal_text, "failed_batches": self.failed, "rejected": self.rejected}
+
+
+def _refusal_settled(refused: int, seen: int) -> bool:
+    """Refusal is a property of the instruction, not of the batch, so it holds
+    for all ~460 of them. Stop rather than spend the whole book proving it.
+    Checked against completions rather than submissions -- with a pool in
+    flight, "the first three results were all refusals" is the strongest
+    early signal available without serialising."""
+    return refused >= REFUSAL_ABORT_AFTER and refused == seen
+
+
 def enhance_lines(lines: list, instruction: str, progress_callback=None,
                   reasoning_effort: str = "none", model: str = None, workers: int = 1,
                   scope: str = "both") -> dict:
@@ -774,52 +845,22 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
 
     Returns a sparse patch: {index: {base_sha, before, after}} for changed
     lines only. `lines` is never mutated and the pristine script is never
-    written -- see the module docstring.
+    written -- see the module docstring. A whole run goes through run_all,
+    which keeps every chapter's batches in one queue.
     """
-    total = len(lines)
-    batches = [list(range(start, min(start + BATCH_LINES, total)))
-               for start in range(0, total, BATCH_LINES)]
-    changes, seen, refused, first_refusal, failed, rejected = {}, 0, 0, None, 0, []
-
-    # Fanned out across the preset's slots. Measured sequentially first: 460
-    # calls at ~3.9s each is ~30 minutes for the two-book vault, against a
-    # server configured for 3 concurrent requests -- i.e. two thirds of the
-    # capacity was idle. Every other LLM stage here (Phase A, orphan
-    # inference) already sizes a pool from the preset; this one didn't.
+    chapter = _Chapter(lines, instruction)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
-        futures = {executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model, scope): b
-                   for b in batches}
+        futures = [executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model, scope)
+                   for b in chapter.batches]
         for future in as_completed(futures):
-            try:
-                batch_changes, refusal, batch_rejected = future.result()
-            except Exception:
-                # Counted, not swallowed: a chapter with a failed batch is not
-                # a chapter that "needed no changes" (issue #71).
-                seen += 1
-                failed += 1
-                continue
-            seen += 1
-            changes.update(batch_changes)
-            rejected.extend(batch_rejected)
-            if refusal:
-                refused += 1
-                if first_refusal is None:
-                    first_refusal = refusal
-                # Refusal is a property of the instruction, not of the batch,
-                # so it holds for all ~460 of them. Stop rather than spend the
-                # whole book proving it. Checked against completions rather
-                # than submissions -- with a pool in flight, "the first three
-                # results were all refusals" is the strongest early signal
-                # available without serialising.
-                if refused >= REFUSAL_ABORT_AFTER and refused == seen:
-                    for pending_future in futures:
-                        pending_future.cancel()
-                    raise PromptRefused(first_refusal)
-
-    if progress_callback and changes:
-        progress_callback({"message": f"  {len(changes)} of {total} line(s) rewritten"})
-    return {"changes": changes, "refused_batches": refused, "batches": seen, "refusal_text": first_refusal,
-            "failed_batches": failed, "rejected": rejected}
+            chapter.add(future)
+            if _refusal_settled(chapter.refused, chapter.seen):
+                for pending_future in futures:
+                    pending_future.cancel()
+                raise PromptRefused(chapter.refusal_text)
+    if progress_callback and chapter.changes:
+        progress_callback({"message": f"  {len(chapter.changes)} of {len(lines)} line(s) rewritten"})
+    return chapter.result()
 
 
 def run_all(vault_path: Path, book_name: str, labels: list, *,
@@ -836,6 +877,14 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
     for review; only `accept()` promotes it. That split is the point of the
     feature: an LLM rewriting a whole book's dialogue unsupervised is exactly
     the kind of change that should be read before it reaches audio.
+
+    ONE QUEUE FOR THE WHOLE RUN (2026-10-10). Every chapter's batches go
+    through one pool, `workers` in flight at a time, taken in chapter order;
+    a chapter is written the moment its last batch is back. It used to be a
+    pool per chapter: a chapter is only 4-6 batches against 12 slots, and the
+    next chapter waited for the slowest one -- on a three-card run, both
+    workstation cards sat idle 1-2.5 minutes a chapter while the laptop's
+    card (50-60 tok/s against 120-170) finished the last call.
     """
     all_prompts = [p for p in read_prompts(vault_path, book_name) if prompt_scope(p) == _scope(scope)]
     prompts = enabled_prompts(all_prompts)
@@ -872,51 +921,25 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
     _record_completed()
 
     script_dir = vault.book_dir(vault_path, book_name) / "script"
-    chapters, total, incomplete, rejected_total = [], 0, [], 0
-    refused_batches, total_batches, refusal_sample = 0, 0, None
-    for step, label in enumerate(covered, start=1):
-        if cancel_event is not None and cancel_event.is_set():
-            if progress_callback:
-                progress_callback({"message": "Cancelled -- not processing further chapters."})
-            break
-        source = script_dir / f"Chapter {label}.json"
-        if not source.is_file():
-            continue
-        try:
-            lines = json.loads(source.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            if progress_callback:
-                progress_callback({"message": f"[{step}/{len(covered)}] {label}: script unreadable, skipped."})
-            continue
-        if scope != "both":
-            lines, _ = flatten(lines, read_patch(vault_path, book_name, "accepted", label, "both"))
+    tally = {"chapters": [], "total": 0, "incomplete": [], "rejected": 0, "refused": 0, "batches": 0,
+             "refusal_sample": None, "finished": 0}
 
-        # Built PER CHAPTER, not once per run: with spans, which prompts apply
-        # differs chapter to chapter, and numbering them 1..N against the wrong
-        # subset would hand the model instructions it must not apply here.
-        chapter_prompts = prompts_for_chapter(all_prompts, label, labels)
-        instruction = build_instruction(chapter_prompts)
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
 
-        try:
-            result = enhance_lines(lines, instruction, progress_callback=progress_callback, scope=scope,
-                                   reasoning_effort=reasoning_effort, model=model, workers=workers)
-        except PromptRefused as e:
-            # Surfaced as a RESULT, not an exception: the user needs the
-            # model's own words to know which prompt to reword, and a failed
-            # job that only says "error" tells them nothing actionable.
-            message = (f"REFUSED: the model declined this instruction and no text was changed. "
-                       f"It said: {str(e)!r}. Reword the prompt, or try a different model preset "
-                       f"-- how strictly this is refused varies between them.")
-            if progress_callback:
-                progress_callback({"message": message})
-            return {"chapters": chapters, "total_changes": total, "refused": True, "refusal_text": str(e)}
-        changes = result["changes"]
-        refused_batches += result["refused_batches"]
-        total_batches += result["batches"]
-        if result["refusal_text"] and not refusal_sample:
-            refusal_sample = result["refusal_text"]
+    def finish(label: str, chapter: _Chapter) -> None:
+        """Write one chapter whose every batch is back."""
+        result = chapter.result()
+        tally["finished"] += 1
+        step = tally["finished"]
+        if progress_callback and chapter.changes:
+            progress_callback({"message": f"  {label}: {len(chapter.changes)} of {len(chapter.lines)} line(s) rewritten"})
+        tally["refused"] += result["refused_batches"]
+        tally["batches"] += result["batches"]
+        if result["refusal_text"] and not tally["refusal_sample"]:
+            tally["refusal_sample"] = result["refusal_text"]
         for rejection in result["rejected"]:
-            rejected_total += 1
+            tally["rejected"] += 1
             if progress_callback:
                 progress_callback({"message": f"  {label} line {rejection['index']}: rewrite refused -- "
                                               f"{rejection['problem']}. The line keeps its text."})
@@ -924,13 +947,14 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             # Part of the chapter never got an answer. Its pending patch would
             # replace the accepted one wholesale and lose the edits in those
             # lines, so the chapter is left out of this run entirely.
-            incomplete.append(label)
+            tally["incomplete"].append(label)
             if progress_callback:
                 progress_callback({"message": f"[{step}/{len(covered)}] {label}: "
                                               f"{result['failed_batches'] + result['refused_batches']} batch(es) "
                                               f"failed or were refused -- chapter left as it was.",
                                    "current": step, "total": len(covered)})
-            continue
+            return
+        changes = chapter.changes
         if changes:
             target_dir.mkdir(parents=True, exist_ok=True)
             fileio.atomic_write_text(
@@ -940,8 +964,8 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                             "created_at": datetime.now(timezone.utc).isoformat(),
                             "changes": changes}, indent=2, ensure_ascii=False),
             )
-        chapters.append({"label": label, "changes": len(changes)})
-        total += len(changes)
+        tally["chapters"].append({"label": label, "changes": len(changes)})
+        tally["total"] += len(changes)
         completed.append(label)
         _record_completed()
         if progress_callback:
@@ -954,6 +978,86 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                 "current": step, "total": len(covered),
             })
 
+    def batches():
+        """(label, chapter, batch) in book order; a chapter is read when its
+        first batch is due, so a cancelled run never reads the rest."""
+        for label in covered:
+            source = script_dir / f"Chapter {label}.json"
+            if not source.is_file():
+                continue
+            try:
+                lines = json.loads(source.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                if progress_callback:
+                    progress_callback({"message": f"{label}: script unreadable, skipped."})
+                continue
+            if scope != "both":
+                lines, _ = flatten(lines, read_patch(vault_path, book_name, "accepted", label, "both"))
+            # Built PER CHAPTER, not once per run: with spans, which prompts
+            # apply differs chapter to chapter, and numbering them 1..N against
+            # the wrong subset would hand the model instructions it must not
+            # apply here.
+            chapter = _Chapter(lines, build_instruction(prompts_for_chapter(all_prompts, label, labels)))
+            if not chapter.batches:
+                finish(label, chapter)          # an empty script: done, nothing to change
+                continue
+            for batch in chapter.batches:
+                yield label, chapter, batch
+
+    source, in_flight = batches(), {}
+    seen = refused = 0
+    first_refusal = stop_note = None
+    refused_run = False
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+        def fill() -> None:
+            nonlocal stop_note
+            while len(in_flight) < max(1, workers):
+                if cancelled():
+                    stop_note = "Cancelled -- not processing further chapters."
+                    return
+                item = next(source, None)
+                if item is None:
+                    return
+                label, chapter, batch = item
+                future = executor.submit(_run_batch, chapter.lines, batch, chapter.instruction,
+                                         reasoning_effort, model, scope)
+                in_flight[future] = (label, chapter)
+
+        fill()
+        while in_flight:
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                label, chapter = in_flight.pop(future)
+                refused_before = chapter.refused
+                chapter.add(future)
+                seen += 1
+                if chapter.refused > refused_before:
+                    refused += 1
+                    first_refusal = first_refusal or chapter.refusal_text
+                if chapter.left == 0:
+                    finish(label, chapter)
+            if _refusal_settled(refused, seen):
+                refused_run = True
+                for pending_future in in_flight:
+                    pending_future.cancel()
+                break
+            fill()
+    if progress_callback and stop_note:
+        progress_callback({"message": stop_note})
+
+    chapters, total = tally["chapters"], tally["total"]
+    if refused_run:
+        # Surfaced as a RESULT, not an exception: the user needs the model's
+        # own words to know which prompt to reword, and a failed job that only
+        # says "error" tells them nothing actionable.
+        if progress_callback:
+            progress_callback({"message": f"REFUSED: the model declined this instruction and no text was changed. "
+                                          f"It said: {first_refusal!r}. Reword the prompt, or try a different model "
+                                          f"preset -- how strictly this is refused varies between them."})
+        return {"chapters": chapters, "total_changes": total, "refused": True, "refusal_text": first_refusal}
+
+    refused_batches, total_batches = tally["refused"], tally["batches"]
+    refusal_sample, incomplete, rejected_total = tally["refusal_sample"], tally["incomplete"], tally["rejected"]
     if progress_callback:
         # A partial refusal is the quiet failure worth shouting about: the run
         # "succeeds", writes a patch, and the diff looks fine -- while some

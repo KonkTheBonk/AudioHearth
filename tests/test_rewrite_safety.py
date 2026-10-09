@@ -156,6 +156,76 @@ def test_an_empty_answer_is_still_no_changes():
     assert result["failed_batches"] == 0 and result["changes"] == {}, result
 
 
+def test_the_next_chapter_starts_while_a_slow_batch_is_still_out():
+    """One queue for the whole run: with chapter 1's second batch still
+    running, chapter 2 gets the free slot. The old per-chapter pool waited for
+    that batch first -- here it would time out instead of passing."""
+    vault = _project({"1": [f"Feck {i}." for i in range(se.BATCH_LINES + 1)], "2": ["Feck, two."]})
+    chapter_two_started = threading.Event()
+
+    def batch(lines, b, instruction, effort, model, scope="both"):
+        if lines[0]["text"] == "Feck, two.":
+            chapter_two_started.set()
+        elif b[0] == se.BATCH_LINES:          # chapter 1's second batch: the slow one
+            assert chapter_two_started.wait(5), "chapter 2 waited for chapter 1's slowest batch"
+        return {}, None, []
+    restore = _stub_batches(batch)
+    try:
+        result = se.run_all(vault, BOOK, ["1", "2"], workers=2)
+    finally:
+        restore()
+    assert result["incomplete"] == [] and sorted(c["label"] for c in result["chapters"]) == ["1", "2"], result
+    assert sorted(se.read_covered(vault, BOOK)) == ["1", "2"]
+
+
+def test_a_refused_instruction_stops_the_whole_run():
+    vault = _project({str(n): [f"Feck {n}."] for n in range(1, 7)})
+    calls = []
+
+    def batch(lines, b, *a, **k):
+        calls.append(lines[0]["text"])
+        return {}, "I can't help with that.", []
+    restore = _stub_batches(batch)
+    try:
+        result = se.run_all(vault, BOOK, [str(n) for n in range(1, 7)], workers=1)
+    finally:
+        restore()
+    assert result["refused"] is True and result["refusal_text"] == "I can't help with that.", result
+    assert len(calls) == se.REFUSAL_ABORT_AFTER, calls
+    assert se.read_covered(vault, BOOK) == []
+
+
+def _answer(answer):
+    saved = llm.chat_with_retry
+
+    def chat(prompt, max_tokens, retries, label, parse, **kw):
+        return parse(answer)
+    llm.chat_with_retry = chat
+    return lambda: setattr(llm, "chat_with_retry", saved)
+
+
+def test_instructions_that_reach_the_scaffold_are_undone():
+    """Think-off run, 2026-10-10, prompt "remove square brackets, parenthesis,
+    quotation marks": the model dropped the opening quote of its own JSON
+    strings and echoed "[RONALD]" without its brackets."""
+    lines = [{"speaker": "RONALD", "text": "Correct?"},
+             {"speaker": "RONALD", "text": "Yes, that is [Yula]."},
+             {"speaker": "RONALD", "text": "Ronald here, HP 3/10."},
+             {"speaker": "NARRATOR", "text": "He waved."}]
+    restore = _answer('```json [ {"i": 0, "text": Correct?"}, {"i": 1, "text": "RONALD Yes, that is Yula."}, '
+                      '{"i": 2, "text": "Ronald here, HP three out of ten."}, {"i": 3, "text": "NARRATOR: He waved!"} ]```')
+    try:
+        changes, refusal, rejected = se._run_batch(lines, [0, 1, 2, 3], "remove brackets", "none", None)
+    finally:
+        restore()
+    assert refusal is None and not rejected, (refusal, rejected)
+    assert {i: c["after"] for i, c in changes.items()} == {
+        "1": "Yes, that is Yula.",
+        "2": "Ronald here, HP three out of ten.",      # the line itself starts with the name: kept
+        "3": "He waved!",
+    }, changes
+
+
 def test_an_already_accepted_lossy_rewrite_is_not_applied():
     lines = [dict(line) for line in LINES]
     patch = {"changes": {
