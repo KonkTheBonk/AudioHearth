@@ -361,7 +361,7 @@ def name_variants(names) -> list:
             for variants in groups.values() if len(set(variants)) > 1]
 
 
-def cast_notes(cast_names, note_stems, to_stem, exempt=()) -> list:
+def cast_notes(cast_names, note_stems, to_stem, exempt=(), return_orphans: bool = False) -> list:
     """Reconcile the cast against the consolidated notes. [] means fine.
 
     Phase B2 writes one Characters/<name>.md per consolidated cluster and puts
@@ -388,7 +388,8 @@ def cast_notes(cast_names, note_stems, to_stem, exempt=()) -> list:
     _safe_filename) -- passed in rather than imported so this module stays
     free of pipeline dependencies. `exempt` skips names legitimately without
     a note; ensure_narrator pins a default Narrator that Phase A/B never
-    extract, so it has no note by design.
+    extract, so it has no note by design. `return_orphans` returns just the
+    orphan notes' stems instead (what the repair acts on, by the same rule).
     """
     problems = []
     skip = {normalized_name(n) for n in exempt}
@@ -419,6 +420,8 @@ def cast_notes(cast_names, note_stems, to_stem, exempt=()) -> list:
             problems.append(f"cast entry {name!r} has no Characters/{stem}.md -- "
                             f"carried forward from an earlier run, not derived by this one")
     orphans = sorted(stems - set(wanted) - paired)
+    if return_orphans:
+        return orphans
     if orphans:
         shown = ", ".join(orphans[:10]) + (" ..." if len(orphans) > 10 else "")
         problems.append(f"{len(orphans)} note(s) with no cast entry, which B2's "

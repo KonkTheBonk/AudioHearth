@@ -2591,6 +2591,7 @@ def book_status(name: str = None):
         result["phase_a"] = character_modeling.phase_a_status(text, detected, vault, name)
         result["phase_b"] = character_modeling.phase_b_status(vault, name)
         result["cast_issues"] = character_modeling.cast_note_issues(vault, name)
+        result["cast_orphans"] = character_modeling.orphan_pages(vault, name)
         result["phase_4"] = scene_chunking.phase_4_status(text, detected, vault, name)
 
     characters_path = _characters_path(name)
@@ -4249,7 +4250,12 @@ def narration_status():
     path = _characters_path(name)
     characters = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
     vault = config.vault_path()
-    return {"chapters": narration.book_narration_status(text, detected, characters, vault, name)}
+    # Pronoun / bare-title labels ("SHE", "SIR"): no fallback voice may be
+    # minted for them, only the Speakers tab's per-line second pass can place
+    # them -- the booth says so instead of offering an auto-assign that finds
+    # nothing to do.
+    return {"chapters": narration.book_narration_status(text, detected, characters, vault, name),
+            "generic_labels": sorted(speaker_matching.GENERIC_ALIASES)}
 
 
 class NarrationGenerateRequest(BaseModel):
@@ -4729,10 +4735,49 @@ def merge_characters(req: MergeRequest):
             raise HTTPException(404, f"Character index/indices out of range: {bad}")
 
         indices = set(req.indices)
-        result = [req.merged] + [c for i, c in enumerate(all_characters) if i not in indices]
+        merged = dict(req.merged)
+        # Every merged-away name becomes an alias, in both merge modes: a
+        # field-by-field merge used to keep only the members' aliases, so a
+        # script's "RONALD" lines lost their speaker when "Ronald" was merged
+        # into a newly named character.
+        absorbed = [all_characters[i].get("name") for i in sorted(indices)
+                    if all_characters[i].get("name") and all_characters[i].get("name") != merged["name"]]
+        aliases = list(merged.get("aliases") or [])
+        merged["aliases"] = aliases + [n for n in absorbed if n not in aliases]
+        result = [merged] + [c for i, c in enumerate(all_characters) if i not in indices]
         _backup_characters(path)
         fileio.atomic_write_text(path, json.dumps(result, indent=2, ensure_ascii=False))
-    return {"characters": result}
+    # ...and where Phase B looks: their clusters join the kept one and their
+    # pages are set aside, so the next extraction cannot bring them back.
+    folded = character_modeling.fold_into(config.vault_path(), config.book_name(), merged["name"], absorbed)
+    return {"characters": result, "folded": folded}
+
+
+class FoldPage(BaseModel):
+    page: str
+    into: str
+
+
+@app.post("/api/characters/fold-page")
+def fold_page(req: FoldPage):
+    """Repair for a merge done before merges folded Phase B: a Characters/
+    page no cast entry owns (character_modeling.orphan_pages) is folded into
+    the character it was merged into -- its name becomes an alias, its cluster
+    joins that character's, its page is set aside."""
+    vault_path, name = config.vault_path(), config.book_name()
+    if req.page not in character_modeling.orphan_pages(vault_path, name):
+        raise HTTPException(400, f"{req.page!r} is not a leftover page.")
+    path = _characters_path(name)
+    with fileio.path_lock(path):
+        cast = json.loads(path.read_text(encoding="utf-8"))
+        target = next((c for c in cast if c.get("name") == req.into), None)
+        if target is None:
+            raise HTTPException(404, f"No character named {req.into!r}.")
+        if req.page not in (target.get("aliases") or []):
+            target["aliases"] = list(target.get("aliases") or []) + [req.page]
+        _backup_characters(path)
+        fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
+    return character_modeling.fold_into(vault_path, name, req.into, [req.page])
 
 
 @app.patch("/api/characters/{index}")

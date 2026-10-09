@@ -667,7 +667,7 @@ def phase_a_status(text: str, chapters: list, vault_path: Path, book_name: str) 
     return result
 
 
-def cast_note_issues(vault_path: Path, book_name: str) -> list:
+def cast_note_issues(vault_path: Path, book_name: str, orphans_only: bool = False) -> list:
     """Reconcile characters.json against Characters/*.md. [] means consistent.
 
     Phase B2 writes both from the same consolidated profile, so they are 1:1
@@ -710,7 +710,73 @@ def cast_note_issues(vault_path: Path, book_name: str) -> list:
             exempt.append(name)
     return validation.cast_notes(
         [c.get("name") for c in characters if isinstance(c, dict)],
-        stems, _safe_filename, exempt=tuple(exempt))
+        stems, _safe_filename, exempt=tuple(exempt), return_orphans=orphans_only)
+
+
+def orphan_pages(vault_path: Path, book_name: str) -> list:
+    """The Characters/ pages no cast entry owns -- the ones cast_note_issues
+    reports as resurrectable -- by their file stem."""
+    found = cast_note_issues(vault_path, book_name, orphans_only=True)
+    return found if all(isinstance(x, str) and not x.startswith("characters.json") for x in found) else []
+
+
+MERGED_PAGES = ".merged"
+
+
+def fold_into(vault_path: Path, book_name: str, kept: str, absorbed: list) -> dict:
+    """Finish a merge where Phase B can see it: `absorbed` (cast names or page
+    stems) are now `kept`.
+
+    A merge used to rewrite characters.json only. The absorbed characters'
+    Characters/ pages stayed, and so did their B1 clusters -- so the next
+    extraction found the page by the cluster's name and put the character back
+    beside the one it was merged into (seen 2026-10-09: "Ronald" beside
+    "Ronald Donald Mac"). Here every absorbed cluster's notes join the kept
+    character's cluster (one cluster, named `kept`, which B2 consolidates again
+    under the established name), and the absorbed pages move to
+    Characters/.merged/ -- set aside, never deleted.
+
+    Returns {"clusters_folded": N, "pages_set_aside": [stems]}.
+    """
+    book = vault.book_dir(vault_path, book_name)
+    absorbed = [a for a in absorbed if a and a != kept]
+    stems = {_safe_filename(a) for a in absorbed} | set(absorbed)
+    folded = 0
+    path = _clusters_checkpoint_path(vault_path, book_name)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            data = None
+        clusters = (data or {}).get("clusters")
+        if isinstance(clusters, list):
+            label = lambda c: c.get("profile_name") or c.get("canonical_name")
+            target = next((c for c in clusters if label(c) == kept), None)
+            moving = [c for c in clusters if c is not target
+                      and (label(c) in stems or c.get("canonical_name") in stems
+                           or _safe_filename(label(c) or "") in stems)]
+            if moving:
+                if target is None:
+                    target = moving.pop(0)
+                    folded += 1
+                for c in moving:
+                    target["members"] = sorted(set(target.get("members") or []) | set(c.get("members") or []))
+                    clusters.remove(c)
+                    folded += 1
+                target["canonical_name"] = target["profile_name"] = kept
+                fileio.atomic_write_text(path, json.dumps(data, indent=2))
+    aside = []
+    pages = book / "Characters"
+    for stem in sorted(stems):
+        page = pages / f"{stem}.md"
+        if stem != _safe_filename(kept) and page.is_file():
+            dest = pages / MERGED_PAGES / f"{stem}.md"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                dest = dest.with_name(f"{stem}.{int(time.time())}.md")
+            page.rename(dest)
+            aside.append(stem)
+    return {"clusters_folded": folded, "pages_set_aside": aside}
 
 
 def _notes_by_member_hash(characters_dir: Path) -> dict:

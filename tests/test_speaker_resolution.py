@@ -66,6 +66,16 @@ def test_context_is_collected_on_both_sides():
     assert "b0" in got and "a2" in got, got
 
 
+def test_a_pronoun_label_is_asked_about_line_by_line_but_a_first_person_one_is_not():
+    """"SHE" lines were skipped by narration while every tool, this pass
+    included, ignored pronoun labels (2026-10-09). This pass decides each LINE
+    from its passage, so it takes them; "I" goes to the Narrator anyway."""
+    lines = [line("Oracle", "hello"), line("SHE", "Who are you?"), line("Jonno", "Me."),
+             line("I", "I thought."), line("SIR", "Yes?")]
+    asked = sorted(e["speaker"] for e in sr.collect_unresolved(book(lines), "book", CAST))
+    assert asked == ["SHE", "SIR"], asked
+
+
 def test_overlapping_occurrences_become_one_passage():
     """Six occurrences inside fourteen lines rendered the same passage 3.7
     times under separate headers, which reads as separate evidence."""

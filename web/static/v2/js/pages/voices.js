@@ -172,6 +172,18 @@ function gainSection(v) {
     <div class="note">${saved ? `Saved at ${fmtDb(saved)}. ` : ""}Chapters take a change the next time they are assembled: the next Recording booth run rebuilds the ones with this voice, nothing is re-rendered.</div></div>`;
 }
 
+// Which card made a voice, short enough for a card footer: "nvidia0", or
+// "worker amd0" for a worker's ("http://192.168.50.128:8700/s/breeze-tts-amd0"
+// used to be printed whole and pushed the status tag out of the card).
+function serverLabel(url) {
+  const s = String(url || "");
+  const viaWorker = /\/s\/([^/?#]+)/.exec(s);
+  const service = viaWorker ? viaWorker[1] : (/^https?:\/\/([^:/]+)/.exec(s) || [])[1] || "";
+  const card = (/-((?:nvidia|amd)\d+)$/.exec(service) || [])[1];
+  if (card) return (viaWorker ? "worker " : "") + card;
+  return s.replace(/^https?:\/\/[^:]+/, "");
+}
+
 // -- main cast ----------------------------------------------------------------
 function mainTab() {
   const main = st.characters.map((c, i) => i).filter(i => st.characters[i].voice_mode !== "archetype")
@@ -204,7 +216,7 @@ function mainTab() {
         <div class="vtop">${avatar(c.name)}<div style="flex:1;min-width:0"><div class="nm">${esc(c.name)}</div><div class="ds">${esc(c.sex || "?")} · ${esc(c.age || "?")}</div></div></div>
         <div class="row" style="flex-wrap:nowrap"><button class="play" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>
           <span class="small muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.instruct || "")}</span></div>
-        <div class="vfoot"><span class="mono">seed ${esc(m.seed ?? "?")}</span>${m.server ? `<span class="tag mono">${esc(m.server.replace(/^https?:\/\/[^:]+/, ""))}</span>` : ""}${st.gains[c.name] ? `<span class="tag mono" title="Volume">${fmtDb(st.gains[c.name])}</span>` : ""}<span class="spacer"></span>
+        <div class="vfoot"><span class="mono">seed ${esc(m.seed ?? "?")}</span>${m.server ? `<span class="tag mono srv" title="${esc(m.server)}">${esc(serverLabel(m.server))}</span>` : ""}${st.gains[c.name] ? `<span class="tag mono" title="Volume">${fmtDb(st.gains[c.name])}</span>` : ""}<span class="spacer"></span>
           ${s.outdated ? '<span class="tag warn" title="Made from an older Breeze design -- Generate redoes it">older design</span>' : flaggedNames.has(c.name) ? '<span class="tag warn">similar</span>' : '<span class="tag ok">ready</span>'}</div></div>`
       : `<div class="vcard missing ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
         <div class="vtop">${avatar(c.name)}<div style="flex:1"><div class="nm">${esc(c.name)}</div><div class="ds">no voice yet${s.is_enriched === false ? " · not enriched" : ""}</div></div></div>

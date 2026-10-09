@@ -36,7 +36,7 @@ import fileio
 import llm
 import speaker_matching
 import vault
-from speaker_matching import GENERIC_ALIASES
+from speaker_matching import FIRST_PERSON_ALIASES
 
 # How much script is shown either side of the unresolved line, budgeted in
 # CHARACTERS rather than in lines.
@@ -142,11 +142,17 @@ def collect_unresolved(vault_path: Path, book_name: str, characters: list, label
             # Same exclusions the other script readers apply. NARRATOR is
             # normally in the cast (ensure_narrator pins it), so this rarely
             # bites -- but a book whose cast lost it would otherwise have every
-            # narration line queued as a question. A pronoun or bare title is
-            # excluded for the reason collect_unmatched_speaker_samples gives:
-            # a floating "I" stands in for whoever is speaking, and binding it
-            # to one character misattributes every line it covers.
-            if speaker.upper() == "NARRATOR" or speaker.lower() in GENERIC_ALIASES:
+            # narration line queued as a question. A first-person label ("I")
+            # is routed to the Narrator by narration and never skipped.
+            #
+            # Third-person pronouns and bare titles ("SHE", "SIR") are NOT
+            # excluded here, although they are from the label-level tools
+            # (auto-assign, attaching a label): those bind a label to ONE
+            # character for good, which misattributes every line it covers.
+            # This pass decides each LINE from its passage, which is exactly
+            # what a "she" line needs. Excluding them left narration skipping
+            # 6 "SHE" lines that no tool would touch (2026-10-09).
+            if speaker.upper() == "NARRATOR" or speaker.lower().strip() in FIRST_PERSON_ALIASES:
                 continue
             hits.setdefault(speaker, []).append(i)
         for speaker, idx in hits.items():

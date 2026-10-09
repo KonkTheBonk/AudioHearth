@@ -275,6 +275,58 @@ def test_consolidation_runs_in_parallel_and_keeps_the_clusters_order():
     assert [c.get("profile_name") for c in saved["clusters"]] == [f"{n} the Elder" for n in names], saved["clusters"]
 
 
+def _two_ronalds():
+    """Phase B's result for a book whose lead was clustered as two people."""
+    v = Path(tempfile.mkdtemp())
+    for label, name in (("Book 1 1", "Ronald"), ("Book 1 2", "Ronald Mac Donald")):
+        d = v / "book" / f"Chapter {label}"
+        d.mkdir(parents=True)
+        (d / f"{name}.md").write_text(NOTE.format(name=name), encoding="utf-8")
+    notes = cm.read_character_notes(v, "book")
+    index = {n["character"]: i for i, n in enumerate(notes)}
+    clusters = [{"canonical_name": n, "members": [index[n]], "profile_name": n} for n in ("Ronald", "Ronald Mac Donald")]
+    cm._save_clusters_checkpoint(v, "book", notes, clusters, cm.CLUSTERS_FROM_LLM)
+    for n in ("Ronald", "Ronald Mac Donald"):
+        cm.write_final_character_note(v, "book", {"name": n, "aliases": [], "age": "unknown", "sex": "male",
+                                                  "voice_description": "x", "character_arc": "arc"},
+                                      [notes[index[n]]])
+    return v
+
+
+def _rerun_b(v):
+    original, guard = cm.consolidate_character, no_tts_guard()
+    cm.consolidate_character = lambda notes, *a, **k: {"name": notes[0]["character"], "aliases": [], "age": "unknown",
+                                                         "sex": "male", "voice_description": "x", "character_arc": "arc"}
+    try:
+        cm.run_phase_b(v, "book", progress_callback=lambda e: None, skip_existing=True)
+    finally:
+        cm.consolidate_character = original
+        cm.resource_monitor.ensure_tts_not_loaded = guard
+    return [c["name"] for c in json.loads((v / "book" / "characters.json").read_text(encoding="utf-8"))]
+
+
+def test_a_merge_that_only_rewrites_the_cast_comes_back_on_the_next_extraction():
+    """Why fold_into exists (seen 2026-10-09: "Ronald" left beside "Ronald Donald Mac")."""
+    v = _two_ronalds()
+    (v / "book" / "characters.json").write_text(json.dumps([{"name": "Ronald Donald Mac"}]))
+    assert cm.orphan_pages(v, "book") == ["Ronald", "Ronald Mac Donald"]
+    assert sorted(_rerun_b(v)) == ["Ronald", "Ronald Donald Mac", "Ronald Mac Donald"], \
+        "the merge is undone: both merged-away people come back beside the merged one"
+
+
+def test_a_folded_merge_stays_merged():
+    v = _two_ronalds()
+    (v / "book" / "characters.json").write_text(json.dumps([{"name": "Ronald Donald Mac", "aliases": ["Ronald", "Ronald Mac Donald"]}]))
+    result = cm.fold_into(v, "book", "Ronald Donald Mac", ["Ronald", "Ronald Mac Donald"])
+    assert result == {"clusters_folded": 2, "pages_set_aside": ["Ronald", "Ronald Mac Donald"]}, result
+    assert cm.orphan_pages(v, "book") == [], "nothing left for the warning"
+    assert sorted(p.name for p in (v / "book" / "Characters" / cm.MERGED_PAGES).glob("*.md")) == \
+        ["Ronald Mac Donald.md", "Ronald.md"], "set aside, never deleted"
+    saved = json.loads((v / "book" / ".clusters.json").read_text())["clusters"]
+    assert len(saved) == 1 and saved[0]["profile_name"] == "Ronald Donald Mac" and len(saved[0]["members"]) == 2
+    assert _rerun_b(v) == ["Ronald Donald Mac"], "one person, under the name the merge chose"
+
+
 def test_a_checkpoint_survives_the_book_moving():
     """The Phase B1 checkpoint used to hash each note's ABSOLUTE path, so any
     move invalidated it -- relocating a project, restoring an archive to a

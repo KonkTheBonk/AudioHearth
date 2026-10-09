@@ -120,6 +120,8 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 
 **Phase B2: one profile per character.** Each cluster's notes are reconciled into one profile: sex, age, accent only where the text gives evidence, a voice description, and the chapters the character appears in.
 
+**Merging characters by hand.** The merged-away names become aliases of the result, and their clusters and pages are folded into it (pages set aside, not deleted), so the next extraction keeps them one person.
+
 **Scene chunking: prose into a script.**
 - Each unit becomes a JSON list of lines. Each line carries the speaker, the text exactly as written, an overall emotion, per-sentence emotion tags, and a short **direction** describing delivery ("clipped and tense, softening at the end").
 - Chunks run in order with a three-line tail of the previous chunk, so a conversation keeps its speakers across a boundary.
@@ -132,6 +134,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
   - one call per line, with the full cast and ~2,400 characters of script on each side;
   - it is a dry run by default, and applying it is a separate step;
   - a line it can't place narrates in a fallback voice, which is easy to spot, instead of in the wrong character's voice, which isn't.
+- A label that is a pronoun or a bare title ("SHE", "SIR") never gets a fallback voice of its own -- it stands for a different person line by line -- so only this per-line pass can place its lines. A first-person "I" is read by the Narrator.
 
 **Changing the script without changing the book.**
 - **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review.

@@ -52,6 +52,7 @@ async function refresh() {
       api(`/api/audio/setup/${app.backend === "breeze" ? "breeze" : "tts"}`).catch(() => null),
     ]);
     chapters = status.chapters || [];
+    genericLabels = new Set(status.generic_labels || []);
     tts = setup;
   } catch (e) {
     root.innerHTML = `<div class="callout warn">${I.warn}<div class="body">${esc(e.message)}</div></div>`;
@@ -106,17 +107,24 @@ function cardTags() {
 
 const chip = (key, label, n) => `<button class="chip ${filter === key ? "on" : ""}" data-ro-ok data-filter="${key}">${label} <span class="n">${n}</span></button>`;
 
+let genericLabels = new Set();
+
 function skippedCallout() {
   const affected = chapters.filter(c => skippedLines(c) > 0);
   if (!affected.length) return "";
   const lines = affected.reduce((a, c) => a + skippedLines(c), 0);
   const speakers = [...new Set(affected.flatMap(c => Object.keys(c.unmatched || {})))];
+  // A pronoun or bare title ("SHE") gets no fallback voice -- it stands for a
+  // different person line by line -- so only named labels can be auto-assigned.
+  const generic = speakers.filter(s => genericLabels.has(s.toLowerCase().trim()));
+  const named = speakers.length - generic.length;
   return `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">
       <b>${lines} line${lines === 1 ? "" : "s"} will be skipped, not narrated</b> -- ${speakers.length} speaker label${speakers.length === 1 ? "" : "s"}
       (${esc(speakers.slice(0, 6).join(", "))}${speakers.length > 6 ? ", …" : ""}) resolve to no character, across ${affected.length} chapter${affected.length === 1 ? "" : "s"}.
-      Those chapters can still read “done”: the skipped lines are missing from both sides of the count.</div>
-    <button class="btn sm" data-ro-ok data-goto="text">Review speakers</button>
-    <button class="btn sm" id="orphans">Auto-assign fallback voices</button></div>`;
+      Those chapters can still read “done”: the skipped lines are missing from both sides of the count.
+      ${generic.length ? `<div style="margin-top:6px">${esc(generic.join(", "))} ${generic.length === 1 ? "is a pronoun or title" : "are pronouns or titles"}: no single voice can stand in for ${generic.length === 1 ? "it" : "them"}. <b>Propose identities</b> on the Speakers tab decides each of those lines from its passage.</div>` : ""}</div>
+    <button class="btn sm" data-ro-ok data-goto="text" data-tab="speakers">Review speakers</button>
+    ${named ? `<button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>`;
 }
 
 function qcCard() {
@@ -247,7 +255,12 @@ document.addEventListener("click", async e => {
   const hit = sel => t.closest(sel);
   let b;
   if ((b = hit("[data-filter]"))) { filter = b.dataset.filter; draw(); return; }
-  if ((b = hit("[data-goto]"))) { location.hash = `#/${b.dataset.goto}`; return; }
+  if ((b = hit("[data-goto]"))) {
+    // Open Step 2 on a given tab (it remembers its tab in localStorage).
+    if (b.dataset.tab) { try { localStorage.setItem(`v2.${b.dataset.goto}.tab`, b.dataset.tab); } catch { /* private window */ } }
+    location.hash = `#/${b.dataset.goto}`;
+    return;
+  }
   if (hit("#qc-toggle")) { qc.expanded = !qc.expanded; draw(); return; }
   if ((b = hit("[data-play]"))) {
     e.stopPropagation();

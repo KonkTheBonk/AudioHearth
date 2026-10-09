@@ -94,7 +94,12 @@ function castDraw() {
   const pb = b?.phase_b?.characters || [], bDone = pb.filter(x => x.status === "done").length;
   const extracted = a.length && aDone === a.length && b?.phase_b?.b1 === "done";
   const notEnriched = chars.filter(c => !(app.backend === "breeze" ? hasBreeze(c) : enriched(c))).length;
-  const stale = (st.stale_enrichment || []).length;
+  // What THIS project's Enrich would redo: a Breeze project casts Breeze voices
+  // and never touches the Qwen fields, so their staleness is no work for it
+  // (seen: "2 to redo" that no Enrich run could clear).
+  const stale = app.backend === "breeze"
+    ? (st.breeze_to_cast || []).filter(i => chars[i] && hasBreeze(chars[i])).length
+    : (st.stale_enrichment || []).length;
   const thinSet = new Set(st.thin_indices || []);
   return `
   <div class="stages">
@@ -105,13 +110,17 @@ function castDraw() {
     ${stageCard("enrich", "Enrich voice profiles",
       app.backend === "breeze" ? "Cast each character's Breeze voice: a design from who they are and how the text says they sound, set apart from the voices they could be confused with." : "Turn each description into Qwen's voice fields: age, pitch, traits.",
       "Enrich voice profiles", chars.length ? (notEnriched || stale ? `${notEnriched ? `<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
-        ? `<span class="tag warn" title="Enriched from an age or sex the identity no longer has, or an age the model ignored. Enrich redoes them.">${stale} to redo</span>` : ""}`
+        ? `<span class="tag warn" title="${app.backend === "breeze" ? "Cast from an age or sex the identity no longer has" : "Enriched from an age or sex the identity no longer has, or an age the model ignored"}. Enrich redoes them.">${stale} to redo</span>` : ""}`
         : `<span class="tag ok">all enriched</span>`) : "")}
   </div>
   ${cast.lastRun ? `<div class="callout ${cast.lastRun.failed ? "warn" : "info"}" style="margin-bottom:16px">${cast.lastRun.failed ? I.warn : I.info}<div class="body">${esc(cast.lastRun.text)}</div>
     <button class="btn sm ghost" data-ro-ok id="lastrun-dismiss">Dismiss</button></div>` : ""}
   ${(b?.cast_issues || []).length ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast and its notes disagree in ${b.cast_issues.length} way${b.cast_issues.length === 1 ? "" : "s"}.</b>
-    This is leftover state from an earlier run, not something the model got wrong.<ul style="margin:6px 0 0 18px;padding:0">${b.cast_issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul></div></div>` : ""}
+    This is leftover state from an earlier run, not something the model got wrong.<ul style="margin:6px 0 0 18px;padding:0">${b.cast_issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>
+    ${(b.cast_orphans || []).map(page => `<div class="row" style="gap:8px;margin-top:8px">
+      <span class="small">Page <b>${esc(page)}</b> belongs to</span>
+      <select class="input" data-fold-into="${esc(page)}" style="width:220px"><option value="">pick the character…</option>${chars.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("")}</select>
+      <button class="btn sm" data-fold="${esc(page)}" title="Its name becomes an alias of that character, its notes join that character's cluster, and the page is set aside (Characters/.merged), so the next extraction cannot bring it back.">Fold in</button></div>`).join("")}</div></div>` : ""}
   ${st.low_words_per_character || st.thin >= 5 ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast looks suspicious.</b>
     ${st.low_words_per_character ? `Only ~${st.words_per_character} words per character (${(st.word_count || 0).toLocaleString()} words / ${st.total} characters) -- unusually many for this length. ` : ""}
     ${st.thin >= 5 ? `${st.thin} characters have almost no identifying information (no description, ≤1 alias, seen in ≤1 chapter).` : ""}</div>
@@ -187,14 +196,16 @@ function inspector(i) {
   const br = c.breeze || {}, inv = br.invented;
   const qwen = enriched(c) ? `<dl class="kv"><dt>age</dt><dd>${esc(c.age_number ?? "")} (${esc(c.age_bucket ?? "")})${c.age_override
         ? `<div class="small muted" title="Enrichment chose another age than the identity's">≠ identity: ${esc(c.age_override)}</div>` : ""}${(cast.stats?.stale_enrichment || []).includes(i)
-        ? `<div class="small" style="color:var(--warn)">Doesn't match the identity's age or sex -- Enrich voice profiles redoes it.</div>` : ""}</dd>
+        ? `<div class="small" style="color:var(--warn)">Doesn't match the identity's age or sex -- ${app.backend === "breeze" ? "Enrich redoes it in a Qwen project" : "Enrich voice profiles redoes it"}.</div>` : ""}</dd>
       <dt>pitch</dt><dd>${esc(c.pitch ?? "")}${c.pitch_source ? ` <span class="muted small">(${esc(c.pitch_source)})</span>` : ""}</dd>
       <dt>traits</dt><dd>${esc((c.characteristics || []).join(", "))}</dd><dt>vocal trait</dt><dd>${esc(c.vocal_trait ?? "(none)")}</dd>
       <dt>seed</dt><dd class="mono">${esc(c.voice_seed ?? "chosen when the voice is designed")}</dd></dl>`
     : `<div class="small muted">Not resolved yet -- run Enrich.</div>`;
   const prof = br.profile || {};
   const breeze = br.design || c.accent ? `<dl class="kv">${br.design && !hasBreeze(c)
-        ? `<dt></dt><dd class="small" style="color:var(--warn)">An older design -- Enrich voice profiles casts it again, and the Voices step redoes the voice.</dd>` : ""}
+        ? `<dt></dt><dd class="small" style="color:var(--warn)">An older design -- Enrich voice profiles casts it again, and the Voices step redoes the voice.</dd>`
+        : (cast.stats?.breeze_to_cast || []).includes(i) && br.design
+        ? `<dt></dt><dd class="small" style="color:var(--warn)">Cast from an age or sex the identity no longer has -- Enrich voice profiles casts it again.</dd>` : ""}
       <dt>accent</dt><dd>${prof.accent ? `${esc(prof.accent)}${prof.accent_invented ? ' <span class="muted small">(invented to set them apart)</span>' : ""}` : c.accent ? esc(c.accent) : '<span class="muted">(none in the text)</span>'}</dd>
       ${prof.age ? `<dt>age</dt><dd>${esc(prof.age)} (${esc(prof.age_bucket ?? "")})${prof.age_override ? `<div class="small muted">≠ identity: ${esc(prof.age_override)}</div>` : ""}</dd>` : ""}
       ${prof.role ? `<dt>role</dt><dd>${esc(prof.role)}</dd>` : ""}
@@ -1086,6 +1097,17 @@ document.addEventListener("click", async e => {
       tab = "cast";
       await castRefresh(); draw(); loadSummary();
     } catch (err) { toast(err.message); }
+    return;
+  }
+  if ((b = hit("[data-fold]"))) {
+    const page = b.dataset.fold, into = root.querySelector(`[data-fold-into="${CSS.escape(page)}"]`)?.value;
+    if (!into) { toast("Pick the character this page belongs to."); return; }
+    b.disabled = true;
+    try {
+      const r = await api("/api/characters/fold-page", { json: { page, into } });
+      log(`${page} folded into ${into}: ${r.clusters_folded} cluster(s) joined, page${r.pages_set_aside.length === 1 ? "" : "s"} set aside.`, "ok");
+      await castRefresh(); draw(); loadSummary();
+    } catch (err) { toast(err.message); b.disabled = false; }
     return;
   }
   if ((b = hit("#extend-cast"))) {
