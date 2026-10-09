@@ -110,82 +110,92 @@ def age_fields(character: dict) -> tuple:
 
 
 def _name_tokens(character: dict) -> set:
-    return {t for t in re.findall(r"[A-Z][\w'’-]{2,}", character.get("name") or "")
-            if t.lower() not in _NAME_STOP}
+    """The words of a character's personal name, which a design must not
+    contain. None for a name built like a title ("The Intern of The System",
+    "Guardian of the Gate"): its words say what they are, not who."""
+    name = character.get("name") or ""
+    if re.search(r"\s(of|of the)\s", name, re.I):
+        return set()
+    return {t for t in re.findall(r"[A-Z][\w'’-]{2,}", name) if t.lower() not in _NAME_STOP}
 
 
 def _validate(response: str, character: dict, others: list, stated_bucket: str = None):
-    """Parse and check one answer; None makes chat_with_retry try again."""
+    """Parse and check one answer. None (unparseable) or llm.Rejected (a
+    reason the log shows) makes chat_with_retry try again."""
+    def reject(reason):
+        raise llm.Rejected(f"{reason} -- design: {design!r}" if isinstance(design, str) else reason)
+
     r = llm.parse_json_object(response)
     if not isinstance(r, dict):
         return None
     design = r.get("design")
     if not isinstance(design, str) or validation.breeze_design(design):
-        return None
+        reject("no usable design text")
     design = " ".join(design.split())
     if not DESIGN_MIN_WORDS <= len(design.split()) <= DESIGN_MAX_WORDS:
-        return None
+        reject(f"{len(design.split())} words (expected {DESIGN_MIN_WORDS}-{DESIGN_MAX_WORDS})")
     if _FIELD_WORDS.search(design):
-        return None                                   # "Female, young_adult." -- a field name, not an age
+        reject("a field name in the text (\"young_adult\")")
     if _MUSIC.search(design):
-        return None                                   # Breeze would sing it
+        reject(f"a music word ({_MUSIC.search(design).group(0)!r}): Breeze would sing the line")
     if not isinstance(r.get("is_human"), bool) or r.get("sex") not in ("male", "female", "unknown"):
-        return None
+        reject("is_human/sex missing or malformed")
     if r.get("age_bucket") not in voice_instruct.AGE_BUCKETS or not isinstance(r.get("age_number"), int):
-        return None
+        reject("age_bucket/age_number missing or malformed")
     if r.get("pitch") not in PITCHES:
-        return None
+        reject(f"pitch {r.get('pitch')!r} is not one of {PITCHES}")
     override = r.get("age_override")
     if override is not None and not (isinstance(override, str) and override.strip()):
-        return None
+        reject("age_override is not a sentence")
     override = override.strip() if override else None
     if stated_bucket and r["age_bucket"] != stated_bucket and not override:
-        return None                                   # ignored a plainly stated age
+        reject(f"age {r['age_bucket']} although the identity states {stated_bucket}, with no reason")
     said = voice_instruct.age_bucket_of(design)
     if said and said != r["age_bucket"]:
-        return None                                   # the text says another age than the profile
+        reject(f"the text says {said}, the profile {r['age_bucket']}")
     # The text must say the profile's sex, and the identity's when it has one.
     sex = (character.get("sex") or "").strip().lower()
     if sex in ("male", "female") and r["sex"] != sex:
-        return None
+        reject(f"sex {r['sex']} although the identity is {sex}")
     if (r["sex"] == "male" and _FEMALE.search(design)) or (r["sex"] == "female" and _MALE.search(design)):
-        return None
+        reject("the text says the other sex")
     if (r["sex"] == "male" and not _MALE.search(design)) or (r["sex"] == "female" and not _FEMALE.search(design)):
-        return None                                   # the sex unsaid: Breeze guesses, often wrong (seen: "Non-human." for a man)
+        reject("the text does not say the sex")      # Breeze guesses, often wrong (seen: "Non-human." for a man)
     timbre, manner = r.get("timbre"), r.get("manner")
     for words, most in ((timbre, 4), (manner, 3)):
         if not isinstance(words, list) or not 1 <= len(words) <= most \
                 or not all(isinstance(w, str) and w.strip() and len(w.split()) <= 4 for w in words):
-            return None
-    if _STATES.search(design) or any(_STATES.search(w) for w in manner):
-        return None
+            reject("timbre/manner missing or malformed")
+    state = _STATES.search(design) or next((m for m in (_STATES.search(w) for w in manner) if m), None)
+    if state:
+        reject(f"an emotional state or moment ({state.group(0)!r}), not a resting voice")
     if validation.situational(" ".join(manner)):
-        return None
+        reject("a conditional manner")
     role = r.get("role")
     if not isinstance(role, str) or not role.strip() or len(role.split()) > 10:
-        return None
+        reject("role missing or longer than 10 words")
     for name in _name_tokens(character):
-        # A name that is an ordinary noun ("Scout", "The Intern of The System")
-        # is fine where the role phrase uses it as one, in lower case.
+        # A name that is an ordinary noun ("Scout") is fine where the role
+        # phrase uses it as one, in lower case.
         if re.search(rf"\b{re.escape(name.lower())}\b", role):
             continue
         if re.search(rf"\b{re.escape(name)}\b", design) or re.search(rf"\b{re.escape(name)}\b", role):
-            return None
+            reject(f"names the character ({name!r})")
     for key in ("pace", "energy"):                    # null when it does not define the voice
         if r.get(key) is not None and not (isinstance(r[key], str) and r[key].strip()):
-            return None
+            reject(f"{key} malformed")
     try:
         accent = validation.normalize_accent(r.get("accent"))
     except ValueError:
-        return None
+        reject("accent malformed")
     invented = r.get("accent_invented") is True
     from_text = validation.normalize_accent(character.get("accent"))
     if from_text and not accent:
-        return None                                   # dropped the text's accent
+        reject(f"dropped the accent the text gives ({from_text!r})")
     if invented and not accent:
-        return None
+        reject("accent_invented with no accent")
     if not accent and (re.search(r"\baccent", design, re.I) or _NO_ACCENT_SAID.search(design)):
-        return None                                   # an accent in the text, none in the profile
+        reject("an accent in the text, none in the profile")
     kin = r.get("same_origin_as")
     by_name = {o.get("name"): o for o in others}
     kin = kin.strip() if isinstance(kin, str) and kin.strip() in by_name else None
@@ -193,7 +203,7 @@ def _validate(response: str, character: dict, others: list, stated_bucket: str =
         mine = accent_core(accent)
         for other in others:
             if other.get("name") != kin and mine and accent_core(_accent_of(other)) == mine:
-                return None                           # a listed voice already has it
+                reject(f"invented accent {accent!r} already belongs to {other.get('name')}")
     return {
         "is_human": r["is_human"], "sex": r["sex"], "age": str(r.get("age") or "").strip(),
         "age_bucket": r["age_bucket"], "age_number": r["age_number"], "age_override": override,

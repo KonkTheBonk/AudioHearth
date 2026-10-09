@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "web"))
 # Hermetic: never the user's loaded project. Its audio backend decides which
 # bad-seed file a bare seed_registry call writes -- with a Breeze project
 # loaded, a test's seed 4242 landed in the real web/bad_seeds.breeze.local.json.
+os.environ["AUDIOBOOK_STATE_DIR"] = tempfile.mkdtemp()   # never an inherited one: it reached a real worker (2026-10-09)
 os.environ["AUDIOBOOK_PROJECT"] = str(Path(tempfile.mkdtemp()) / "no-project")
 
 import projects        # noqa: E402

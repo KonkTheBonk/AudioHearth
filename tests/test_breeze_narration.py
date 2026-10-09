@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "web"))
 
 _SCRATCH = Path(tempfile.mkdtemp())
+os.environ["AUDIOBOOK_STATE_DIR"] = tempfile.mkdtemp()   # never an inherited one: it reached a real worker (2026-10-09)
 os.environ["AUDIOBOOK_PROJECT"] = str(_SCRATCH / "no-project")
 os.environ["AUDIOBOOK_ENDPOINTS"] = str(_SCRATCH / "endpoints.json")
 os.environ["AUDIOBOOK_TTS_VOICES"] = str(_SCRATCH / "qwen-voices")

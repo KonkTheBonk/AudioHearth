@@ -42,6 +42,7 @@ def _tmp() -> Path:
 
 # No project loaded outside _active(): audio paths follow the loaded project, so
 # an unpinned test would resolve into the user's own (web/config.json).
+os.environ["AUDIOBOOK_STATE_DIR"] = tempfile.mkdtemp()   # never an inherited one: it reached a real worker (2026-10-09)
 os.environ["AUDIOBOOK_PROJECT"] = str(_tmp() / "no-project")
 
 

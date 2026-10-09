@@ -32,7 +32,11 @@ GOOD = {"is_human": True, "sex": "female", "age": "mid 20s", "age_bucket": "youn
 
 
 def check(answer, character=YULA, others=(), stated="young_adult"):
-    return bc._validate(json.dumps(answer), character, list(others), stated)
+    """The validated answer, or None when it is rejected (for a reason)."""
+    try:
+        return bc._validate(json.dumps(answer), character, list(others), stated)
+    except llm.Rejected:
+        return None
 
 
 def test_a_design_in_breezes_form_is_accepted_whole():
@@ -60,6 +64,26 @@ def test_the_text_must_say_what_the_profile_says():
         ({"design": GOOD["design"].replace("mid 20s.", "mid 20s, plain English.")}, "no accent, said in words"),
     ]:
         assert check({**GOOD, **bad}) is None, why
+
+
+def test_a_rejection_says_why():
+    try:
+        bc._validate(json.dumps({**GOOD, "design": GOOD["design"].replace("Fishing-village", "Yula, fishing-village")}),
+                     YULA, [], "young_adult")
+    except llm.Rejected as e:
+        assert "names the character ('Yula')" in str(e), e
+    else:
+        raise AssertionError("not rejected")
+
+
+def test_a_name_built_like_a_title_is_not_a_personal_name():
+    """Seen on a real book (0.3.6): all three answers for "The Intern of The
+    System" were rejected -- the role said "Intern of The System"."""
+    intern = {"name": "The Intern of The System", "sex": "female", "age": "unknown"}
+    answer = {**GOOD, "design": "Female, early 20s. A bright, crisp voice, quick and chatty. Eager manner. Intern of The System.",
+              "role": "Intern of The System"}
+    assert check(answer, character=intern, stated=None)
+    assert bc._name_tokens({"name": "Yula Frostweaver"}) == {"Yula", "Frostweaver"}
 
 
 def test_a_name_that_is_an_ordinary_noun_may_be_the_role():

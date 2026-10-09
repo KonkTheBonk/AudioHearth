@@ -1102,6 +1102,13 @@ def abort_inflight() -> None:
         _abort_generation += 1
 
 
+class Rejected(Exception):
+    """Raised by a chat_with_retry parse_fn to reject a well-formed answer FOR
+    A REASON (it named the character, it says another age...). The reason is
+    what the log shows -- a raw snippet cut at 200 characters showed only the
+    answer's first fields, never the one that failed (2026-10-09)."""
+
+
 def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, parse_fn, **chat_kwargs):
     """chat() + parse_fn(response), retried on a parse failure or transient
     API error -- except a context-exceeded error, which means the prompt
@@ -1156,7 +1163,15 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
             if isinstance(e, APIConnectionError) and attempt + 1 < max_retries:
                 time.sleep(CONNECTION_BACKOFF_SECONDS * (attempt + 1))
             continue
-        parsed = parse_fn(response)
+        try:
+            parsed = parse_fn(response)
+        except Rejected as e:
+            note = f"  {label}: answer rejected on attempt {attempt + 1}/{max_retries} -- {e}"
+            if chat_kwargs.get("progress_callback"):
+                chat_kwargs["progress_callback"]({"message": note, "parse_failure": True})
+            else:
+                print(note)
+            continue
         if parsed is not None:
             return parsed
         # A parse failure used to be completely silent: the response was
