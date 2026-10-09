@@ -138,7 +138,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - Accepted edits are stored as patches beside the untouched script, and only the lines they change are re-narrated.
 - A pass can be scoped to Breeze only.
 - **Vocal events** are a Breeze-only pass. It writes short performable sounds, "(laughing)" or "(sighs)", onto the line they belong to.
-- **Extend to Breeze** fills in the Breeze-only fields (directions, voice designs) for work done before they existed. It never touches the text, the speakers or the Qwen fields.
+- **Extend to Breeze** fills in the Breeze-only directions for scripts chunked before they existed, and casts the Breeze voices. It never touches the text, the speakers or the Qwen fields.
 
 ## 3. Voice
 
@@ -148,17 +148,18 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - A walk-on with one line doesn't need its own voice, and giving it one wastes a slot that a real character needs.
 
 **What the voice is designed from.**
-- Each main character's profile is **enriched** into design fields:
-  - for Qwen, an age bucket, pitch, timbre and an optional speech quirk;
-  - for Breeze, a free-text description with accent, age and texture.
-- A description has to name one fixed sound: "when angry, he…" is rejected, because no TTS model can act on a condition.
-- **Breeze only:** a crowded group (say, five adult men with no accent in the text) is **differentiated**. The most prominent one stays as he is, and the others are given an invented accent or texture so the ear can tell them apart. Invented traits are stored separately from evidence.
+- **Enrich** runs the prompt of the project's audio engine; each engine has its own.
+  - **Qwen:** an age bucket, pitch, timbre and an optional speech quirk, assembled into Qwen's fixed-format description.
+  - **Breeze casting:** a short description in the form Breeze's own voice-design benchmark uses -- sex and age first, the sound in the text's own defining words, a resting manner, a role last -- written by the model and checked against the fields it returns.
+- A description names one fixed sound: "when angry, he…" is rejected, because no TTS model can act on a condition. On Breeze, emotional states (sobbing, whispering) and music words (song-like, melodic -- Breeze sings the line) are rejected too.
+- **Breeze:** each casting sees the voices already cast in the character's sex and age group, and sets this one apart; an accent the text does not give is invented only then, and marked as invented.
+- A Breeze design records its version. When the casting changes, older designs and the voices made from them are redone, and narration waits until no old voice is left, so a book is never voiced by two generations of designs.
 
 **Making the clip.**
 - Each character gets a **seed**, recorded in the project so no two characters draw the same one. The seed and the description together give a **neutral anchor** clip.
 - On Breeze, one seed gives a different voice on each GPU, so the clip records which server made it, and regenerating goes back to that server.
 - Two gates check every anchor:
-  - **Pitch:** a female voice must sit above ~150 Hz, and a male adult below ~200 Hz (teenagers have their own limit). A voice that lands on the wrong side is redrawn with a new seed.
+  - **Sex:** on Qwen, a female voice must sit above ~150 Hz and a male adult below ~200 Hz (teenagers have their own limit). On Breeze, the voice is compared with eight shipped reference voices by speaker embedding, because fast or shouted men easily average above 200 Hz; only when that comparison is unclear does the pitch range decide. A voice that lands on the wrong side is redrawn with a new seed.
   - **Similarity:** a speaker-embedding comparison flags main characters who came out sounding alike. Demographics alone don't separate a cast full of middle-aged men.
 - A finished voice can be **imported** from another project or book. Voices are stored by character name, so a renamed character would otherwise lose theirs.
 

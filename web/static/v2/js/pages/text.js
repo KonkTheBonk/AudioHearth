@@ -49,11 +49,10 @@ function breezeCallout() {
   if (app.backend !== "breeze" || !readiness) return "";
   const cast = readiness.cast?.missing_design || 0, lines = readiness.scripts?.lines_missing || 0;
   if (!cast && !lines) return "";
-  return `<div class="callout accent" style="margin-bottom:16px">${I.info}<div class="body"><b>Extend to Breeze.</b>
-    ${cast ? `${cast} of ${readiness.cast.enriched} enriched characters have no Breeze voice design. ` : ""}
-    ${lines ? `${lines} of ${readiness.scripts.lines_total} script lines, in ${readiness.scripts.chapters_missing} chapters, have no direction. ` : ""}
-    This book was processed before Breeze; extending fills only those fields -- drafted from what Qwen already has, then checked by the LLM -- and changes no text, speaker or Qwen field.</div>
-    ${cast ? `<button class="btn sm" id="extend-cast">Extend cast</button>` : ""}${lines ? `<button class="btn sm" id="extend-scripts">Extend scripts</button>` : ""}</div>`;
+  return `<div class="callout accent" style="margin-bottom:16px">${I.info}<div class="body"><b>Breeze needs more.</b>
+    ${cast ? `${cast} of ${readiness.cast.total} characters need a Breeze casting: no design yet, a design from before the current casting, or an age or sex that changed since. Their voices are redone on the Voices step. ` : ""}
+    ${lines ? `${lines} of ${readiness.scripts.lines_total} script lines, in ${readiness.scripts.chapters_missing} chapters, have no direction; extending fills only that field and changes no text or speaker. ` : ""}</div>
+    ${cast ? `<button class="btn sm" id="extend-cast">Cast for Breeze</button>` : ""}${lines ? `<button class="btn sm" id="extend-scripts">Extend scripts</button>` : ""}</div>`;
 }
 async function loadReadiness() {
   readiness = app.backend === "breeze" ? await api("/api/breeze/readiness").catch(() => null) : null;
@@ -85,7 +84,8 @@ async function castRefresh() {
 
 const isMain = c => c.voice_mode !== "archetype";
 const enriched = c => c.pitch !== undefined && c.characteristics !== undefined;
-const hasBreeze = c => !!c.breeze?.design;
+// A Breeze design of the current casting version (older ones are cast again).
+const hasBreeze = c => !!c.breeze?.design && (c.breeze.design_version || 1) >= (cast.stats?.breeze_design_version || 2);
 const disagree = c => c.age_disagreement || c.sex_disagreement;
 
 function castDraw() {
@@ -94,6 +94,7 @@ function castDraw() {
   const pb = b?.phase_b?.characters || [], bDone = pb.filter(x => x.status === "done").length;
   const extracted = a.length && aDone === a.length && b?.phase_b?.b1 === "done";
   const notEnriched = chars.filter(c => !(app.backend === "breeze" ? hasBreeze(c) : enriched(c))).length;
+  const stale = (st.stale_enrichment || []).length;
   const thinSet = new Set(st.thin_indices || []);
   return `
   <div class="stages">
@@ -102,8 +103,10 @@ function castDraw() {
       "Extract characters", extracted ? `<span class="tag ok">done · ${chars.length} characters</span>`
         : aDone ? `<span class="tag accent">${aDone}/${a.length} chapters read${pb.length ? ` · ${bDone}/${pb.length} pages` : ""}</span>` : "")}
     ${stageCard("enrich", "Enrich voice profiles",
-      "Turn each description into voice fields for both backends: Qwen's pitch, traits and seed; Breeze's design and accent.",
-      "Enrich voice profiles", chars.length ? (notEnriched ? `<span class="tag accent">${notEnriched} not enriched</span>` : `<span class="tag ok">all enriched</span>`) : "")}
+      app.backend === "breeze" ? "Cast each character's Breeze voice: a design from who they are and how the text says they sound, set apart from the voices they could be confused with." : "Turn each description into Qwen's voice fields: age, pitch, traits.",
+      "Enrich voice profiles", chars.length ? (notEnriched || stale ? `${notEnriched ? `<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
+        ? `<span class="tag warn" title="Enriched from an age or sex the identity no longer has, or an age the model ignored. Enrich redoes them.">${stale} to redo</span>` : ""}`
+        : `<span class="tag ok">all enriched</span>`) : "")}
   </div>
   ${cast.lastRun ? `<div class="callout ${cast.lastRun.failed ? "warn" : "info"}" style="margin-bottom:16px">${cast.lastRun.failed ? I.warn : I.info}<div class="body">${esc(cast.lastRun.text)}</div>
     <button class="btn sm ghost" data-ro-ok id="lastrun-dismiss">Dismiss</button></div>` : ""}
@@ -183,17 +186,24 @@ function inspector(i) {
   const ro = app.readOnly ? "readonly" : "";
   const br = c.breeze || {}, inv = br.invented;
   const qwen = enriched(c) ? `<dl class="kv"><dt>age</dt><dd>${esc(c.age_number ?? "")} (${esc(c.age_bucket ?? "")})${c.age_override
-        ? `<div class="small muted" title="Enrichment chose another age than the identity's">≠ identity: ${esc(c.age_override)}</div>` : ""}</dd>
+        ? `<div class="small muted" title="Enrichment chose another age than the identity's">≠ identity: ${esc(c.age_override)}</div>` : ""}${(cast.stats?.stale_enrichment || []).includes(i)
+        ? `<div class="small" style="color:var(--warn)">Doesn't match the identity's age or sex -- Enrich voice profiles redoes it.</div>` : ""}</dd>
       <dt>pitch</dt><dd>${esc(c.pitch ?? "")}${c.pitch_source ? ` <span class="muted small">(${esc(c.pitch_source)})</span>` : ""}</dd>
       <dt>traits</dt><dd>${esc((c.characteristics || []).join(", "))}</dd><dt>vocal trait</dt><dd>${esc(c.vocal_trait ?? "(none)")}</dd>
       <dt>seed</dt><dd class="mono">${esc(c.voice_seed ?? "chosen when the voice is designed")}</dd></dl>`
     : `<div class="small muted">Not resolved yet -- run Enrich.</div>`;
-  const breeze = hasBreeze(c) || c.accent ? `<dl class="kv"><dt>accent</dt><dd>${c.accent ? esc(c.accent) : '<span class="muted">(none in the text)</span>'}</dd>
+  const prof = br.profile || {};
+  const breeze = br.design || c.accent ? `<dl class="kv">${br.design && !hasBreeze(c)
+        ? `<dt></dt><dd class="small" style="color:var(--warn)">An older design -- Enrich voice profiles casts it again, and the Voices step redoes the voice.</dd>` : ""}
+      <dt>accent</dt><dd>${prof.accent ? `${esc(prof.accent)}${prof.accent_invented ? ' <span class="muted small">(invented to set them apart)</span>' : ""}` : c.accent ? esc(c.accent) : '<span class="muted">(none in the text)</span>'}</dd>
+      ${prof.age ? `<dt>age</dt><dd>${esc(prof.age)} (${esc(prof.age_bucket ?? "")})${prof.age_override ? `<div class="small muted">≠ identity: ${esc(prof.age_override)}</div>` : ""}</dd>` : ""}
+      ${prof.role ? `<dt>role</dt><dd>${esc(prof.role)}</dd>` : ""}
+      ${(prof.manner || []).length ? `<dt>manner</dt><dd>${esc(prof.manner.join(", "))}</dd>` : ""}
       <dt>design</dt><dd>${esc(br.design ?? "")}</dd>
       ${inv ? `<dt>invented</dt><dd>${esc([inv.accent, inv.texture].filter(Boolean).join("; ") || "(nothing)")}${(inv.among || []).length ? ` <span class="muted small">-- to tell apart from ${esc(inv.among.slice(0, 5).join(", "))}${inv.among.length > 5 ? ` and ${inv.among.length - 5} more` : ""}</span>` : ""}</dd>
         ${inv.same_origin_as ? `<dt>same origin as</dt><dd>${esc(inv.same_origin_as)}</dd>` : ""}<dt>design used</dt><dd>${esc(inv.design ?? "")}</dd>` : ""}
       <dt>seed</dt><dd class="mono">${esc(br.seed ?? "chosen when the voice is designed")}</dd></dl>`
-    : `<div class="small muted">No Breeze design yet -- run Enrich${app.backend === "breeze" ? " or Extend to Breeze" : ""}.</div>`;
+    : `<div class="small muted">No Breeze design yet -- run Enrich in a Breeze project.</div>`;
   const block = (backend, title, html) => `<div class="insp-sec"><h4>${title}${app.backend === backend ? ' <span class="tag accent">active</span>' : ""}</h4>${html}</div>`;
   return `<aside class="card inspector" data-insp="${i}">
     <div class="insp-head">${avatar(c.name, true)}<div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="aliases">${esc((c.aliases || []).join(", ") || "no aliases")}</div></div>
@@ -603,8 +613,9 @@ function speakersDraw() {
   ${proposalCard()}
   <div class="card">
     <div class="card-head"><h2>Unmatched speaker labels</h2>
-      ${tip("Labels the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice. Attach a label to a real character or pick a better archetype; auto-assign in the Recording booth handles whatever is left.")}
-      <span class="sub">${rows.length ? `${(id.unresolved || []).length} unmatched · ${(id.auto_assigned || []).length} auto-assigned` : ""}</span></div>
+      ${tip("Labels the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice. Attach a label to a real character or pick a better archetype; Auto-assign fallback voices gives whatever is left the nearest generic voice by sex and age (one LLM call each), so its lines are narrated instead of skipped. The Recording booth offers the same.")}
+      <span class="sub">${rows.length ? `${(id.unresolved || []).length} unmatched · ${(id.auto_assigned || []).length} auto-assigned` : ""}</span>
+      ${(id.unresolved || []).length ? `<span class="spacer"></span><button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>
     ${rows.length ? rows.map((r, n) => `<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default" data-row="${n}">
         <div class="row" style="gap:8px"><b>${esc(r.label)}</b><span class="tag ${r.kind === "unresolved" ? "warn" : ""}">${esc(r.sub)}</span></div>
         ${(r.samples || []).slice(0, 3).map(t => `<div class="small muted">“${esc(t)}”</div>`).join("")}
@@ -648,6 +659,12 @@ async function speakersClick(e) {
     const payload = await start(`/api/speakers/resolve?reasoning_effort=${speakers.think ? "low" : "none"}&dry_run=true`, undefined, "resolve_speakers", "Proposing speaker identities").catch(err => { toast(err.message); return null; });
     if (payload?.status === "done") speakers.proposal = payload.result || {};
     draw();
+    return;
+  }
+  if ((b = hit("#orphans"))) {
+    b.disabled = true;
+    await start("/api/narration/resolve-orphan-speakers", {}, "orphan_speakers", "Assigning fallback voices").catch(err => toast(err.message));
+    await speakersRefresh(); draw(); loadSummary();
     return;
   }
   if (hit("#resolve-none")) { root.querySelectorAll("[data-pick-unit][type=checkbox]").forEach(x => { x.checked = false; }); return; }

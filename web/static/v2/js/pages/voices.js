@@ -176,8 +176,9 @@ function gainSection(v) {
 function mainTab() {
   const main = st.characters.map((c, i) => i).filter(i => st.characters[i].voice_mode !== "archetype")
     .sort((x, y) => (st.characters[y].name === "Narrator") - (st.characters[x].name === "Narrator") || x - y);
-  const ready = main.filter(i => st.statuses[i]?.exists).length;
+  const ready = main.filter(i => st.statuses[i]?.exists && !st.statuses[i]?.outdated).length;
   const missing = main.length - ready;
+  const outdated = main.filter(i => st.statuses[i]?.outdated).length;
   const q = st.query.toLowerCase();
   const shown = main.filter(i => { const c = st.characters[i]; return !q || c.name.toLowerCase().includes(q) || (c.aliases || []).some(a => a.toLowerCase().includes(q)); });
   const flaggedNames = new Set((st.similarity?.flagged || []).flatMap(x => [x.a, x.b]));
@@ -190,8 +191,10 @@ function mainTab() {
     <div class="search" style="width:220px">${I.search}<input class="input" id="v-search" value="${esc(st.query)}" placeholder="Search voices"></div>
     <label class="think" title="Pairs at or above this CAMPPlus similarity are flagged as sounding alike">Threshold <input class="input mono" id="v-threshold" value="${st.threshold}"></label>
     <button class="btn" data-ro-ok id="v-similarity" ${ready < 2 ? 'disabled title="Generate at least two voices first"' : ""}>Check similarity</button>
-    <button class="btn primary" id="v-gen-all" ${missing ? "" : 'disabled title="Every main-cast character already has a voice"'}>Generate ${missing || "all"} missing</button>
+    <button class="btn primary" id="v-gen-all" ${missing ? "" : 'disabled title="Every main-cast character already has a voice"'}>Generate ${missing || "all"} missing${outdated ? ` (${outdated} outdated)` : ""}</button>
   </div></div>
+  ${outdated ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${outdated} voice${outdated === 1 ? " was" : "s were"} made from an older Breeze design.</b>
+    Generate redoes ${outdated === 1 ? "it" : "them"} from the current casting (run Enrich voice profiles on Step 2 first if a card says it is not enriched). Narration waits until none is left, so a book is never voiced by two generations of designs; the chapters with their lines are rendered again.</div></div>` : ""}
   ${sim ? (sim.flagged.length
     ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${sim.flagged.length} pair${sim.flagged.length === 1 ? "" : "s"} sound alike</b> at or above ${sim.threshold.toFixed(2)}: ${sim.flagged.slice(0, 6).map(x => `${esc(voiceName(x.a))} ↔ ${esc(voiceName(x.b))} (${x.score.toFixed(2)})`).join(", ")}${sim.flagged.length > 6 ? ", …" : ""}. Regenerate one of each pair with a new seed.</div></div>`
     : `<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">No similar voices at ${sim.threshold.toFixed(2)} (${sim.checked.length} clips compared).</div></div>`) : ""}
@@ -202,7 +205,7 @@ function mainTab() {
         <div class="row" style="flex-wrap:nowrap"><button class="play" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>
           <span class="small muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.instruct || "")}</span></div>
         <div class="vfoot"><span class="mono">seed ${esc(m.seed ?? "?")}</span>${m.server ? `<span class="tag mono">${esc(m.server.replace(/^https?:\/\/[^:]+/, ""))}</span>` : ""}${st.gains[c.name] ? `<span class="tag mono" title="Volume">${fmtDb(st.gains[c.name])}</span>` : ""}<span class="spacer"></span>
-          ${flaggedNames.has(c.name) ? '<span class="tag warn">similar</span>' : '<span class="tag ok">ready</span>'}</div></div>`
+          ${s.outdated ? '<span class="tag warn" title="Made from an older Breeze design -- Generate redoes it">older design</span>' : flaggedNames.has(c.name) ? '<span class="tag warn">similar</span>' : '<span class="tag ok">ready</span>'}</div></div>`
       : `<div class="vcard missing ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
         <div class="vtop">${avatar(c.name)}<div style="flex:1"><div class="nm">${esc(c.name)}</div><div class="ds">no voice yet${s.is_enriched === false ? " · not enriched" : ""}</div></div></div>
         <div class="small muted">Click to tune before generating</div></div>`;
@@ -213,7 +216,7 @@ function mainTab() {
 // -- archetypes -----------------------------------------------------------------
 function archTab() {
   const list = st.archetypes;
-  const neutralMissing = list.filter(a => !a.neutral?.exists).length;
+  const neutralMissing = list.filter(a => !a.neutral?.exists || a.neutral?.outdated).length;
   const packMissing = list.filter(a => a.emotion_pack && a.emotion_pack.count < a.emotion_pack.total).length;
   const sel = st.selected?.[0] === "a" ? st.selected : null;
   return `
@@ -228,7 +231,7 @@ function archTab() {
     const key = `a${a.name}`, ok = a.neutral?.exists;
     return `<div class="vcard ${ok ? "" : "missing"} ${sel === key ? "sel" : ""}" data-voice="${esc(key)}" tabindex="0" role="button">
       <div class="vtop"><div style="flex:1;min-width:0"><div class="nm">${esc(prettyArch(a.name))}</div><div class="ds">${esc(a.sex)} · ${esc(a.age_bucket)}</div></div></div>
-      <div class="row" style="flex-wrap:nowrap">${ok ? `<button class="play ghost" data-ro-ok data-play="${esc(key)}">${playing === key ? I.pause : I.play}</button>` : '<span class="small muted">no voice yet</span>'}<span class="spacer"></span>
+      <div class="row" style="flex-wrap:nowrap">${ok ? `<button class="play ghost" data-ro-ok data-play="${esc(key)}">${playing === key ? I.pause : I.play}</button>` : '<span class="small muted">no voice yet</span>'}${a.neutral?.outdated ? '<span class="tag warn" title="Made from an older Breeze design -- Generate redoes it">older design</span>' : ""}<span class="spacer"></span>
         ${a.emotion_pack ? `<div class="pips" title="emotion pack ${a.emotion_pack.count}/${a.emotion_pack.total}">${Array.from({ length: a.emotion_pack.total }, (_, k) => `<i class="${k < a.emotion_pack.count ? "on" : ""}"></i>`).join("")}</div>` : ""}</div>
     </div>`;
   }).join("") || `<div class="empty">No archetypes yet.</div>`}</div>

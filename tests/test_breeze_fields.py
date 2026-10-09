@@ -107,135 +107,52 @@ def _cast(path: Path, characters: list) -> Path:
     return path
 
 
-def test_enrichment_routes_each_character_and_keeps_qwen_fields_on_extend():
-    """A character with no fields gets the full call (both halves); one
-    enriched before Breeze gets the extend call, which must not move its Qwen
-    fields -- they made a voice that already exists."""
-    vault = _tmp()
-    old = {"name": "Old Tom", "sex": "male", "voice_description": "creaky", **_qwen_fields(),
-           "breeze": {"seed": 77}}
+def test_enrichment_runs_the_prompt_of_the_projects_engine():
+    """Each engine has its own prompt (2026-10-09): a Qwen project resolves the
+    Qwen fields and never touches a Breeze design; a Breeze project casts the
+    characters whose Breeze design is missing or older than the current
+    version, and never touches a Qwen field."""
+    import breeze_casting
+    current = {"design": "Female, mid-20s. A bright, quick voice. Earnest manner. Apprentice.",
+               "design_version": breeze_casting.CAST_VERSION, "seed": 5}
+    old = {"name": "Old Tom", "sex": "male", "age": "elderly", "voice_description": "creaky", **_qwen_fields(),
+           "breeze": {"design": "An old man with a creaky voice.", "seed": 77}}
     new = {"name": "Ana", "sex": "female"}
-    done = {"name": "Done", **_qwen_fields(), "breeze": {"design": "A calm voice.", "seed": 5}}
-    path = _cast(vault / BOOK / "characters.json", [old, new, done])
-    calls = []
-    saved = (voice_enrichment.enrich_character, voice_enrichment.extend_character,
+    done = {"name": "Done", "sex": "female", **_qwen_fields(), "breeze": current}
+    saved = (voice_enrichment.enrich_character, breeze_casting.cast_character, audio_backend.active,
              voice_enrichment.resource_monitor.ensure_tts_not_loaded)
     voice_enrichment.resource_monitor.ensure_tts_not_loaded = lambda: None
-    voice_enrichment.enrich_character = lambda c, **kw: calls.append(("full", c["name"])) or {
-        **_qwen_fields(age_bucket="young_adult", age_number=25, pitch="slightly_high",
-                       characteristics=["sweet"]),
-        "breeze_design": "A young woman with a bright, clear voice."}
-    voice_enrichment.extend_character = lambda c, **kw: calls.append(("extend", c["name"])) or {
-        "accent": "broad Yorkshire", "breeze_design": "An old man with a creaky, husky voice and a broad Yorkshire accent."}
+    calls = []
+    voice_enrichment.enrich_character = lambda c, **kw: calls.append(("qwen", c["name"])) or {
+        **_qwen_fields(age_bucket="young_adult", age_number=25, pitch="slightly_high", characteristics=["sweet"]),
+        "age_override": None}
+    def cast(c, others, *a, **kw):
+        calls.append(("breeze", c["name"]))
+        return {"is_human": True, "sex": c.get("sex") or "unknown", "age": "late 60s", "age_bucket": "senior",
+                "age_number": 68, "age_override": None, "accent": None, "accent_invented": False,
+                "same_origin_as": None, "timbre": ["creaky"], "pitch": "low", "pace": None, "energy": None,
+                "manner": ["gruff"], "role": "village elder", "design": "Male, late 60s. A low, creaky voice. Gruff manner. Village elder."}
+    breeze_casting.cast_character = cast
     try:
-        result = voice_enrichment.enrich_cast(vault, BOOK, progress_callback=lambda e: None, workers=1)
+        vault = _tmp()
+        path = _cast(vault / BOOK / "characters.json", [old, new, done])
+        audio_backend.active = lambda *a, **k: "qwen"
+        voice_enrichment.enrich_cast(vault, BOOK, progress_callback=lambda e: None, workers=1)
+        assert calls == [("qwen", "Ana")], calls
+        tom, ana, untouched = json.loads(path.read_text())
+        assert tom["breeze"] == old["breeze"] and "breeze" not in ana and untouched == done
+
+        calls.clear()
+        audio_backend.active = lambda *a, **k: "breeze"
+        voice_enrichment.enrich_cast(vault, BOOK, progress_callback=lambda e: None, workers=1)
+        assert sorted(calls) == [("breeze", "Ana"), ("breeze", "Old Tom")], calls
+        tom, ana, untouched = json.loads(path.read_text())
+        assert {k: tom[k] for k in _qwen_fields()} == _qwen_fields(), "casting moved a Qwen field"
+        assert tom["breeze"]["seed"] == 77 and tom["breeze"]["design_version"] == breeze_casting.CAST_VERSION
+        assert tom["breeze"]["profile"]["role"] == "village elder" and untouched == done
     finally:
-        (voice_enrichment.enrich_character, voice_enrichment.extend_character,
+        (voice_enrichment.enrich_character, breeze_casting.cast_character, audio_backend.active,
          voice_enrichment.resource_monitor.ensure_tts_not_loaded) = saved
-    assert sorted(calls) == [("extend", "Old Tom"), ("full", "Ana")], calls
-    assert result["enriched"] == 2 and result["already"] == 1, result
-    tom, ana, untouched = json.loads(path.read_text())
-    assert {k: tom[k] for k in _qwen_fields()} == _qwen_fields(), "extend moved a Qwen field"
-    assert tom["accent"] == "broad Yorkshire"
-    assert tom["breeze"] == {"seed": 77, "design": "An old man with a creaky, husky voice and a broad Yorkshire accent."}, \
-        "a Breeze seed already on the character must survive"
-    assert ana["age_bucket"] == "young_adult" and ana["breeze"]["design"].startswith("A young woman")
-    assert "breeze_design" not in ana, "the raw response field is stored under `breeze`, not beside it"
-    assert untouched == done
-
-
-def test_extend_only_leaves_unenriched_characters_alone():
-    vault = _tmp()
-    path = _cast(vault / BOOK / "characters.json", [{"name": "Ana", "sex": "female"}])
-    saved = voice_enrichment.resource_monitor.ensure_tts_not_loaded
-    voice_enrichment.resource_monitor.ensure_tts_not_loaded = lambda: None
-    try:
-        result = voice_enrichment.enrich_cast(vault, BOOK, progress_callback=lambda e: None,
-                                              workers=1, extend_only=True)
-    finally:
-        voice_enrichment.resource_monitor.ensure_tts_not_loaded = saved
-    assert result["enriched"] == 0
-    assert json.loads(path.read_text()) == [{"name": "Ana", "sex": "female"}]
-
-
-# -- differentiation (Breeze only) --------------------------------------------
-
-def _member(name, chapters, **over):
-    return {"name": name, "sex": "male", "chapters_present": [str(i) for i in range(chapters)],
-            **_qwen_fields(age_bucket="middle_aged", age_number=45, pitch="low"),
-            "breeze": {"design": f"A man in his forties with a low voice ({name})."}, **over}
-
-
-def test_only_crowded_groups_are_differentiated_and_their_lead_is_left_alone():
-    cast = [
-        {**_member("Narrator", 99)},                                   # never touched
-        _member("Lead", 30),                                           # most prominent -> keeps its design
-        _member("Second", 10, pitch="slightly_low"),                   # same pitch BAND as "low"
-        _member("Scot", 20, accent="soft Scottish burr"),              # the text gives an accent
-        _member("Extra", 5, voice_mode="archetype"),                   # voiced by an archetype
-        _member("Done", 4, breeze={"design": "x.", "invented": {"design": "y."}}),
-        _member("Alone", 8, sex="female"),                             # nobody sounds like her
-        _member("Young", 8, age_bucket="young_adult"),
-    ]
-    plan = voice_enrichment.differentiation_plan(cast)
-    assert len(plan) == 1, plan
-    members, todo = plan[0]
-    names = lambda idx: [cast[i]["name"] for i in idx]
-    assert names(members) == ["Lead", "Scot", "Second", "Done"], names(members)
-    assert names(todo) == ["Second"], "the lead, an accented member and a done one are not redone"
-    # One plain member next to an accented one is not a crowd.
-    assert voice_enrichment.differentiation_plan([_member("A", 3), _member("B", 2, accent="faint Irish lilt")]) == []
-
-
-def test_a_differentiated_voice_is_stored_apart_from_the_evidence():
-    vault = _tmp()
-    cast = [_member("Lead", 30), _member("Bram", 10), _member("Cole", 5)]
-    path = _cast(vault / BOOK / "characters.json", cast)
-    seen = []
-    def answer(prompt):
-        seen.append(prompt)
-        return voice_enrichment._validate_differentiate(json.dumps(
-            {"accent": "faint Irish lilt" if "Bram" in prompt.split("VOICES ALREADY")[0] else None,
-             "texture": "quick and clipped", "design": "A man in his forties, low, quick and clipped."}))
-    saved = llm.chat_with_retry
-    llm.chat_with_retry = lambda prompt, *a, **kw: answer(prompt)
-    try:
-        result = voice_enrichment.differentiate_cast(path, BOOK, cast, progress_callback=lambda e: None, workers=1)
-    finally:
-        llm.chat_with_retry = saved
-    assert result == {"differentiated": 2, "failed": []}, result
-    lead, bram, cole = json.loads(path.read_text())
-    assert "invented" not in lead["breeze"]
-    assert bram["breeze"]["invented"]["accent"] == "faint Irish lilt"
-    assert "accent" not in bram, "the top-level accent stays what the text says"
-    assert bram["breeze"]["design"] == "A man in his forties with a low voice (Bram).", "evidence design kept"
-    assert voice_enrichment.breeze_design_for(bram) == "A man in his forties, low, quick and clipped."
-    # In order within the group: Cole's call sees Bram's NEW voice.
-    assert "(accent: faint Irish lilt)" in seen[1] and "- Bram:" in seen[1], seen[1]
-    assert cole["breeze"]["invented"]["among"] == ["Lead", "Bram"]
-
-
-def test_a_differentiation_answer_must_add_something():
-    v = voice_enrichment._validate_differentiate
-    assert v(json.dumps({"accent": None, "texture": None, "design": "A voice."})) is None
-    assert v(json.dumps({"accent": "none", "texture": "", "design": "A voice."})) is None
-    assert v(json.dumps({"accent": None, "texture": "breathy", "design": ""})) is None
-    assert v(json.dumps({"accent": None, "texture": " ".join(["x"] * 16), "design": "A voice."})) is None
-    assert v(json.dumps({"accent": None, "texture": "breathy", "design": "A voice."}))["texture"] == "breathy"
-
-
-def test_a_repeated_accent_in_the_group_is_refused_unless_shared_with_kin():
-    v = voice_enrichment._validate_differentiate
-    gaius = _member("Gaius", 9, breeze={"design": "x.", "invented": {"accent": "soft Received Pronunciation"}})
-    volesus = _member("Volesus King", 9)
-    answer = lambda **f: json.dumps({"texture": "gravelly", "design": "A deep voice.", **f})
-    assert v(answer(accent="clear, formal RP"), [gaius]) is None, "a reworded repeat"
-    assert v(answer(accent="crisp Received Pronunciation", same_origin_as="Gaius"), [gaius])["same_origin_as"] == "Gaius"
-    assert v(answer(accent="soft Scottish burr"), [gaius])["accent"] == "soft Scottish burr"
-    assert v(answer(accent="soft Scottish burr", same_origin_as="Volesus King"), [volesus]) is None, \
-        "a brother of an unaccented voice gets none"
-    assert v(answer(accent=None, same_origin_as="Volesus King"), [volesus])["accent"] is None
-    assert v(answer(accent="RP", same_origin_as="Nobody"), [gaius]) is None, "an unknown name is no excuse"
 
 
 def test_a_situational_voice_is_refused():
@@ -259,16 +176,76 @@ def test_an_age_override_is_a_reason_or_nothing():
     assert voice_enrichment._validate(json.dumps({**base, "age_override": 45})) is None
 
 
+def test_an_age_text_states_a_bucket_only_when_it_plainly_does():
+    """Yula (2026-10-09): identity "twenty-something-year-old", enriched as
+    middle_aged / 42 with no reason. Vague or address-like ages state none."""
+    states = __import__("voice_instruct").age_bucket_of
+    for text, bucket in [("twenty-something-year-old", "young_adult"), ("in her early twenties", "young_adult"),
+                         ("around 40", "middle_aged"), ("late thirties", "middle_aged"), ("early thirties", "young_adult"),
+                         ("in her 60s", "senior"), ("elderly", "senior"), ("middle-aged", "middle_aged"),
+                         ("sixteen", "teenager"), ("a teenager", "teenager"), ("an eight-year-old girl", "child"),
+                         ("child", "child")]:
+        assert states(text) == bucket, (text, states(text))
+    for text in ("unknown", "adult", "young", "kid", "middle-aged or elderly", "early teens (12-16)",
+                 "5000 years old", "over 1,000 years", None, ""):
+        assert states(text) is None, (text, states(text))
+
+
+def test_enrichment_must_follow_a_stated_age_or_say_why_not():
+    base = {**_qwen_fields(age_bucket="middle_aged", age_number=42), "breeze_design": "A woman in her early forties."}
+    assert voice_enrichment._validate(json.dumps(base), "young_adult") is None, "ignored the age, no reason: retry"
+    assert voice_enrichment._validate(json.dumps({**base, "age_override": "Runs the guild's logistics for years."}), "young_adult")
+    assert voice_enrichment._validate(json.dumps({**base, "age_bucket": "young_adult", "age_number": 24}), "young_adult")
+    assert voice_enrichment._validate(json.dumps(base)), "no stated bucket: as before"
+    prompts = []
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda prompt, *a, **kw: prompts.append(prompt) or {}
+    try:
+        voice_enrichment.enrich_character({"name": "Yula", "sex": "female", "age": "twenty-something-year-old"})
+    finally:
+        llm.chat_with_retry = saved
+    assert "age: twenty-something-year-old (age_bucket young_adult)" in prompts[0]
+
+
+def test_enriched_fields_are_redone_when_the_identity_they_came_from_changed():
+    yula = {"name": "Yula", "sex": "female", "age": "twenty-something-year-old",
+            **_qwen_fields(age_bucket="middle_aged", age_number=42)}
+    assert voice_enrichment.enriched_age_is_stale(yula), "enriched before the basis was recorded, contradicts its age"
+    assert not voice_enrichment.enriched_age_is_stale({**yula, "age_override": "Runs the guild for decades."})
+    assert not voice_enrichment.enriched_age_is_stale({**yula, "age": "adult"}), "a vague age is the model's call"
+    basis = {"enriched_from": {"age": "twenty-something-year-old", "sex": "female"}}
+    assert not voice_enrichment.enriched_age_is_stale({**yula, **basis}), "the recorded basis is what counts"
+    assert voice_enrichment.enriched_age_is_stale({**yula, **basis, "age": "around 50"}), "re-extraction changed the age"
+    assert voice_enrichment.enriched_age_is_stale({**yula, **basis, "sex": "male"})
+
+    vault = _tmp()
+    ok = {"name": "Ok", "sex": "female", "age": "elderly", **_qwen_fields(), "breeze": {"design": "An old voice.", "seed": 9}}
+    path = _cast(vault / BOOK / "characters.json", [{**yula, "breeze": {"design": "A woman in her early forties.", "seed": 4}}, ok])
+    calls = []
+    saved = (voice_enrichment.enrich_character, voice_enrichment.resource_monitor.ensure_tts_not_loaded)
+    voice_enrichment.resource_monitor.ensure_tts_not_loaded = lambda: None
+    voice_enrichment.enrich_character = lambda c, **kw: calls.append(c["name"]) or {
+        **_qwen_fields(age_bucket="young_adult", age_number=26, pitch="slightly_high", characteristics=["crisp"]),
+        "breeze_design": "A woman in her mid-twenties with a sharp, crisp voice.", "age_override": None}
+    active, audio_backend.active = audio_backend.active, lambda *a, **k: "qwen"   # never the loaded project's
+    try:
+        voice_enrichment.enrich_cast(vault, BOOK, progress_callback=lambda e: None, workers=1)
+    finally:
+        voice_enrichment.enrich_character, voice_enrichment.resource_monitor.ensure_tts_not_loaded = saved
+        audio_backend.active = active
+    assert calls == ["Yula"], calls
+    redone, untouched = json.loads(path.read_text())
+    assert (redone["age_bucket"], redone["age_number"]) == ("young_adult", 26)
+    assert redone["enriched_from"] == {"age": "twenty-something-year-old", "sex": "female"}
+    assert redone["breeze"] == {"design": "A woman in her early forties.", "seed": 4}, \
+        "a Qwen project's enrichment never touches the Breeze casting"
+    assert untouched == ok
+
+
 def test_the_enrichment_prompt_keeps_past_lives_out_of_the_age():
     text = (ROOT / "AI Prompts" / "prompt_to_enrich_voice_profile").read_text()
     assert "Only the story's PRESENT counts" in text and "reincarnat" in text
     assert '"age_override"' in text
-
-
-def test_a_new_evidence_design_drops_the_invented_one_built_on_the_old():
-    c = {"breeze": {"design": "Old.", "seed": 3, "invented": {"design": "Old, Irish."}}}
-    assert voice_enrichment._with_breeze_design(c, "Old.") == c["breeze"], "same design: keep it"
-    assert voice_enrichment._with_breeze_design(c, "New.") == {"design": "New.", "seed": 3}
 
 
 def test_a_design_must_be_a_short_description():
@@ -276,11 +253,6 @@ def test_a_design_must_be_a_short_description():
     assert validation.breeze_design(None)
     assert validation.breeze_design("word " * 200)
     assert not validation.breeze_design("A man in his forties with a warm baritone.")
-    draft = voice_enrichment.draft_breeze_design({"sex": "male", **_qwen_fields(), "accent": "broad Yorkshire"})
-    assert "81" in draft and "broad Yorkshire" in draft, draft
-    # Fields the Qwen builder refuses fall back to the description, not a crash.
-    odd = voice_enrichment.draft_breeze_design({**_qwen_fields(age_bucket="ancient"), "voice_description": "creaky"})
-    assert odd == "creaky", odd
 
 
 # -- direction ---------------------------------------------------------------

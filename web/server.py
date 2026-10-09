@@ -36,6 +36,7 @@ import access
 import archive
 import audio_backend
 import audio_mastering
+import breeze_casting
 import breeze_extend
 import audio_setup
 import cards
@@ -523,6 +524,15 @@ def _start_job(fn, book_name: str, kind: str) -> str:
         audio_backend.require_job(kind)
     except audio_backend.BackendError as e:
         raise HTTPException(409, str(e))
+    if kind in ("narration", "narration_batch"):
+        path = _characters_path(book_name)
+        cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+        stale = voice_generation.outdated_cast_voices(book_name, cast)
+        if stale:
+            raise HTTPException(409, f"{len(stale)} voice(s) were made from an older Breeze design: "
+                                     f"{', '.join(stale[:6])}{' ...' if len(stale) > 6 else ''}. Run Enrich voice "
+                                     f"profiles (Step 2), then Generate all on the Voices step, before narrating -- "
+                                     f"a book is never voiced by two generations of designs.")
     try:
         job_id = jobs.start(fn, book_name=book_name, kind=kind)
     except jobs.BookBusyError as e:
@@ -553,7 +563,13 @@ def active_jobs(book_name: str = None):
     time someone clicks the button. Found live: a page reload mid-job left
     the backend running fine but the UI with no idea it was still going.
     """
-    book_name = book_name or config.book_name()
+    if not book_name:
+        try:
+            book_name = config.book_name()
+        except RuntimeError:
+            # A new project's first import runs before there is a book: it is
+            # keyed by the crawl lock name (was a 500 for the whole import).
+            book_name = _crawl_lock_name()
     return {"jobs": [{"job_id": j.id, "kind": j.kind} for j in jobs.active_for_book(book_name)]}
 
 
@@ -1228,9 +1244,8 @@ PROMPT_STAGES = [
     ("prompt_to_consolidate_character", "Step 2 -- Phase B2, per-character consolidation", "lib/character_modeling.py", True, False),
     ("prompt_to_infer_orphan_speaker_demographics", "Step 2 -- casting speakers with no profile", "lib/character_modeling.py", True, False),
     ("prompt_to_run_on_chunk", "Step 2 -- scene chunking / script generation", "lib/scene_chunking.py", True, True),
-    ("prompt_to_enrich_voice_profile", "Step 3 -- voice profile enrichment", "lib/voice_enrichment.py", True, False),
-    ("prompt_to_extend_voice_design", "Step 3 -- Extend to Breeze: voice design for an already-enriched cast", "lib/voice_enrichment.py", True, False),
-    ("prompt_to_differentiate_voice_design", "Step 3 -- Breeze only: set apart similar-sounding voices (invented accent/texture)", "lib/voice_enrichment.py", True, False),
+    ("prompt_to_enrich_voice_profile", "Step 2 -- Qwen voice profile enrichment", "lib/voice_enrichment.py", True, False),
+    ("prompt_to_cast_breeze_voice", "Step 2 -- Breeze voice casting (design, set apart from similar voices)", "lib/breeze_casting.py", True, False),
     ("prompt_to_add_vocal_events", "Step 2 -- Breeze only: vocal events (laugh, sigh, ...) in the script", "lib/vocal_events.py", True, False),
     ("prompt_to_extend_script_direction", "Step 2 -- Extend to Breeze: directions for an already-chunked script", "lib/breeze_extend.py", True, False),
     # Kept and shown because they are still real prompts this project sends --
@@ -3491,7 +3506,14 @@ def get_characters():
         characters, inserted = character_modeling.ensure_narrator(characters)
         if inserted:
             fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
-    return {"characters": characters, "stats": _character_stats(characters, name)}
+    stats = _character_stats(characters, name)
+    # Enriched from an age/sex the identity no longer has: Enrich redoes them.
+    stats["stale_enrichment"] = [i for i, c in enumerate(characters) if voice_enrichment.enriched_age_is_stale(c)]
+    # Breeze: no design, one older than the current version, or cast from an
+    # identity that has changed since -- Enrich (in a Breeze project) casts them.
+    stats["breeze_to_cast"] = [i for i, c in enumerate(characters) if breeze_casting.needs_cast(c)]
+    stats["breeze_design_version"] = breeze_casting.CURRENT_VERSION
+    return {"characters": characters, "stats": stats}
 
 
 @app.get("/api/voice-samples/audio")
@@ -4810,14 +4832,14 @@ def breeze_readiness():
     name = config.book_name()
     path = _characters_path(name)
     characters = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
-    enriched = [c for c in characters if voice_enrichment.has_qwen_fields(c)]
+    to_cast = [c for c in characters if breeze_casting.needs_cast(c)]
     try:
         labels = _live_labels(name)
     except (HTTPException, OSError):
         labels = []
     return {
-        "cast": {"total": len(characters), "enriched": len(enriched),
-                 "missing_design": sum(1 for c in enriched if not voice_enrichment.has_breeze_design(c))},
+        "cast": {"total": len(characters), "enriched": len(characters) - len(to_cast),
+                 "missing_design": len(to_cast)},
         "scripts": breeze_extend.status(config.vault_path(), name, labels),
         "vocal_events": vocal_events.status(config.vault_path(), name, labels),
     }

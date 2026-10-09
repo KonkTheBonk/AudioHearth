@@ -28,6 +28,7 @@ os.environ["AUDIOBOOK_TTS_VOICES"] = str(_SCRATCH / "qwen-voices")
 
 import audio_backend      # noqa: E402
 import audio_setup        # noqa: E402
+import breeze_casting  # noqa: E402
 import breeze_tts         # noqa: E402
 import generic_cast       # noqa: E402
 import projects           # noqa: E402
@@ -53,7 +54,7 @@ resource_monitor.wait_until_llm_unloaded = lambda **kw: None
 def _character(name, design="A woman in her thirties with a clear, warm voice.", sex="female", **extra):
     return {"name": name, "sex": sex, "age_bucket": "young_adult", "age_number": 30, "pitch": "medium",
             "pitch_source": "default", "characteristics": ["warm"], "is_human": True, "vocal_trait": None,
-            "voice_seed": 1000, "breeze": {"design": design}, **extra}
+            "voice_seed": 1000, "breeze": {"design": design, "design_version": breeze_casting.CAST_VERSION}, **extra}
 
 
 @contextmanager
@@ -82,8 +83,12 @@ def _breeze_project(characters=()):
         return {"path": f"/output/{output_path}.wav", "seconds": 12.0}
 
     saved = (breeze_tts.design, breeze_tts.available_servers, voice_acoustics.is_plausible_for_sex,
-             tts.register_voice, tts.list_voices)
+             tts.register_voice, tts.list_voices, breeze_tts.similarity)
     breeze_tts.design = design
+
+    def no_similarity(*a, **k):        # the sex check then falls back to the (stubbed) F0 range
+        raise breeze_tts.BreezeTTSError("no Breeze server in this test")
+    breeze_tts.similarity = no_similarity
     breeze_tts.available_servers = lambda: list(SERVERS)
     voice_acoustics.is_plausible_for_sex = lambda path, sex, age=None: True
 
@@ -98,18 +103,17 @@ def _breeze_project(characters=()):
         yield project, path, calls
     finally:
         (breeze_tts.design, breeze_tts.available_servers, voice_acoustics.is_plausible_for_sex,
-         tts.register_voice, tts.list_voices) = saved
+         tts.register_voice, tts.list_voices, breeze_tts.similarity) = saved
         for k, v in saved_env.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
 def test_a_breeze_voice_is_designed_from_its_design_into_the_breeze_tree():
-    invented = "A woman in her thirties with a clear, warm voice and a soft Welsh lilt."
-    anna = _character("Anna", breeze={"design": "A woman in her thirties with a clear, warm voice.",
-                                      "invented": {"design": invented}})
+    anna = _character("Anna")
     with _breeze_project([anna]) as (project, path, calls):
         meta = voice_generation.generate_neutral_voice(anna, [anna], book_name=BOOK)
-        assert calls[0]["description"] == invented, "the invented design wins when there is one"
+        assert calls[0]["description"] == anna["breeze"]["design"]
+        assert meta["design_version"] == breeze_casting.CAST_VERSION, "a voice records the design version it came from"
         assert calls[0]["cfg"] == voice_generation.CFG_DEFAULT
         folder = project / "breeze" / "voices" / BOOK / "main_characters" / "Anna"
         assert (folder / "neutral.wav").is_file(), "the clip moves into the Breeze voices tree"
@@ -185,11 +189,72 @@ def test_status_reports_what_breeze_designs_from():
         try:
             voice_generation.generate_neutral_voice(bare, [bare], book_name=BOOK)
         except ValueError as e:
-            assert "Extend to Breeze" in str(e)
+            assert "Enrich voice profiles" in str(e)
         else:
             raise AssertionError("designed a voice from no description")
         voice_generation.generate_neutral_voice(bare, [bare], book_name=BOOK, instruct="An old man, gravelly.")
         assert calls[-1]["description"] == "An old man, gravelly.", "a hand-written design is enough"
+        old = _character("Cy", breeze={"design": "A man in his forties with a medium-pitched, mellow voice."})
+        assert not voice_generation.neutral_voice_status(BOOK, voice_paths.MAIN_CHARACTERS, old)["is_enriched"], \
+            "a design from before the current casting counts as none"
+
+
+def test_a_voice_is_judged_male_or_female_by_its_lean_not_its_pitch():
+    """Measured 2026-10-09: believable fast or shouting men averaged 207-321 Hz
+    and failed the F0 range; the CAMPPlus lean against the shipped references
+    put every one of them with the men and the one take that sounded wrong
+    (Hank, +0.007, 253 Hz) in between."""
+    import breeze_sex_check
+    refs = sorted(p.name for p in breeze_sex_check.REFERENCE_DIR.glob("*.wav"))
+    assert sum(r.startswith("male_") for r in refs) == 4 and sum(r.startswith("female_") for r in refs) == 4, refs
+    with _breeze_project() as (project, path, calls):
+        def similar(male, female):
+            def answer(names, base_url=None):
+                clip = names[0]
+                return [{"a": clip, "b": r, "score": male if "/male_" in r else female} for r in names[1:]]
+            return answer
+        cases = [((0.40, 0.25), "male", True), ((0.40, 0.25), "female", False),     # clearly a man
+                 ((0.20, 0.45), "female", True), ((0.31, 0.30), "male", None),       # inside the margin
+                 ((0.40, 0.25), "unknown", None)]
+        for (m, f), sex, expected in cases:
+            breeze_tts.similarity = similar(m, f)
+            got, lean = breeze_sex_check.verdict("Book/main_characters/X/neutral", sex)
+            assert got is expected, ((m, f), sex, got, lean)
+        assert (project / "breeze" / "audio" / breeze_sex_check.FOLDER / refs[0]).is_file(), \
+            "the references are put where the server can read them"
+        # Breeze: a clear lean decides; inside the margin the F0 range does (stubbed True here).
+        breeze_tts.similarity = similar(0.25, 0.40)
+        anna = _character("Anna", sex="male")
+        meta = voice_generation.generate_neutral_voice(anna, [anna], book_name=BOOK)
+        assert meta["acoustic_check"] == "implausible" and meta["sex_lean"] == -0.15
+        breeze_tts.similarity = similar(0.31, 0.30)
+        meta = voice_generation.generate_neutral_voice(anna, [anna], book_name=BOOK)
+        assert meta["acoustic_check"] == "passed", "an unclear lean falls back to the F0 range"
+
+
+def test_a_voice_from_an_older_design_is_redone_and_holds_narration_back():
+    """User, 2026-10-09: existing Breeze voices are forced to redesign, and a
+    book is never voiced by two generations of designs."""
+    anna, bo = _character("Anna"), _character("Bo")
+    extra = _character("Extra", voice_mode="archetype", archetype="generic_elderly_male_1")
+    with _breeze_project([anna, bo, extra]) as (project, path, calls):
+        for c in (anna, bo):
+            voice_generation.generate_neutral_voice(c, [anna, bo], book_name=BOOK)
+        voice_generation.generate_neutral_voice(generic_cast.get_archetype("generic_elderly_male_1"),
+                                                generic_cast.all_archetype_profiles(), book_name=BOOK,
+                                                category=voice_paths.GENERIC_VOICES)
+        assert voice_generation.outdated_cast_voices(BOOK, [anna, bo, extra]) == []
+        meta = voice_paths.metadata_path(BOOK, voice_paths.MAIN_CHARACTERS, "Bo", "neutral")
+        old = json.loads(meta.read_text())
+        del old["design_version"]                                  # made before versions existed
+        meta.write_text(json.dumps(old))
+        assert voice_generation.neutral_voice_status(BOOK, voice_paths.MAIN_CHARACTERS, bo)["outdated"]
+        assert voice_generation.outdated_cast_voices(BOOK, [anna, bo, extra]) == ["Bo"]
+        before = len(calls)
+        result = voice_generation.generate_all_neutral_voices(path, book_name=BOOK)
+        assert result["generated"] == ["Bo"] and "Anna" in result["already"], result
+        assert len(calls) == before + 1
+        assert voice_generation.outdated_cast_voices(BOOK, [anna, bo, extra]) == []
 
 
 def test_archetypes_design_from_their_own_text_with_breeze_seed_overrides():

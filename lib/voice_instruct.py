@@ -29,9 +29,58 @@ produce the same output, which is required for the clone-reference
 consistency this whole approach depends on (see PROJECT_PLAN.md Open
 Decisions).
 """
+import re
 from typing import List
 
 AGE_BUCKETS = ["child", "teenager", "young_adult", "middle_aged", "senior"]
+
+
+def _bucket_of_years(n: int) -> str:
+    return ("child" if n <= 12 else "teenager" if n <= 18 else "young_adult" if n <= 35
+            else "middle_aged" if n <= 55 else "senior")
+
+
+# Decade words, as the years they stand for ("late" moves thirty to 38 below).
+_DECADES = {"twent": 20, "thirt": 30, "fort": 40, "fift": 50, "sixt": 60, "sevent": 70, "eight": 80, "ninet": 90}
+_KEYWORDS = (
+    (r"\bmiddle[- ]aged?\b", "middle_aged"),
+    (r"\belderly\b|\bold (?:man|woman|lady|men|women)\b|\bsenior citizen\b|\bgeriatric\b", "senior"),
+    (r"\bteen(?:ager|age|aged)?s?\b|\badolescen", "teenager"),
+    (r"\byoung adult\b", "young_adult"),
+    (r"\bchild\b|\btoddler\b|\blittle (?:girl|boy)\b", "child"),
+)
+
+
+def age_bucket_of(age) -> "str | None":
+    """The bucket an identity's age TEXT plainly states, or None when it
+    states none or several ("unknown", "adult", "middle-aged or elderly").
+
+    Measured (2026-10-09): given "twenty-something-year-old", enrichment chose
+    middle_aged / 42 with no override reason, and a voice designed "in her
+    early forties". Enrichment is told to map a clear age directly; this is
+    what lets code check that it did. Deliberately narrow -- "kid", "boy",
+    "young" are often how others address an adult (see the extraction
+    prompt), and an age above 120 is a non-human's to judge.
+    """
+    text = str(age or "").lower()
+    found = set()
+    for pattern, bucket in _KEYWORDS:
+        if re.search(pattern, text):
+            found.add(bucket)
+    text = re.sub(r"\bmiddle[- ]aged?\b", " ", text)
+    for m in re.finditer(r"(?<![\d,.])(\d{1,3})(?:'?s)?(?![\d,.])", text):
+        n = int(m.group(1))
+        if 1 <= n <= 120:
+            late = re.search(r"\blate\W*$", text[:m.start()])
+            found.add(_bucket_of_years(n + 8 if late and n % 10 == 0 else n))
+    for m in re.finditer(r"\b(twent|thirt|fort|fift|sixt|sevent|eight|ninet)(?:y|ies)\b", text):
+        late = re.search(r"\blate\W*$", text[:m.start()])
+        found.add(_bucket_of_years(_DECADES[m.group(1)] + (8 if late else 0)))
+    if re.search(r"\b(?:thir|four|fif|six|seven|eigh|nine)teen\b", text):
+        found.add("teenager")
+    if re.search(r"\b(?:five|six|seven|eight|nine|ten|eleven|twelve)[- ]years?[- ]old\b", text):
+        found.add("child")
+    return found.pop() if len(found) == 1 else None
 PITCH_VALUES = ["high", "medium", "low", "slightly_high", "slightly_low"]
 CHARACTERISTICS_VOCAB = ["resonant", "crisp", "husky", "mellow", "sweet", "deep", "powerful"]
 

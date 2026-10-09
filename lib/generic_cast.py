@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 
 import audio_backend
+import breeze_casting
 import emotion_conversion
 import fileio
 import seed_registry
@@ -197,26 +198,27 @@ ARCHETYPES = {
     },
 }
 
-# What each archetype's Breeze voice is designed from -- written by hand, like
-# the profile fields above, in the shape enrichment gives a real character's
-# `breeze.design`: identity only (age, sex, pitch, timbre, articulation), one
-# fixed sound (validation.situational), and no accent, because these stand in
-# for anyone. The two of a bucket differ in timbre and pace so they stay apart
-# by ear, as the _1/_2 Qwen profiles do.
+# What each archetype's Breeze voice is designed from -- written by hand in the
+# form breeze_casting gives a real character (2026-10-09): sex and age first,
+# the sound, a resting manner, a role last; no accent, because these stand in
+# for anyone, and a plain everyday role for the same reason. The two of a
+# bucket differ in register, texture and pace so they stay apart by ear, as the
+# _1/_2 Qwen profiles do. Version: breeze_casting.CAST_VERSION -- the voices
+# made from the older, Qwen-shaped designs are redone.
 BREEZE_DESIGNS = {
-    "generic_young_male_1": "A man in his mid-twenties with a warm, resonant voice of medium pitch. His delivery is relaxed and easygoing, with clear, natural articulation.",
-    "generic_young_male_2": "A man in his late twenties with a crisp, clear voice of medium pitch. He speaks briskly and efficiently, with clipped, precise articulation.",
-    "generic_middleage_male_1": "A man in his early forties with a low, resonant, mellow baritone. His delivery is steady and unhurried, with an even, assured tone.",
-    "generic_middleage_male_2": "A man in his late forties with a deep, gruff voice and a slightly rough texture. He speaks plainly and bluntly, at a firm, even pace.",
-    "generic_kid_1": "A child of about nine with a bright, sweet, high-pitched voice. The speech is lively and clear, with a light, quick pace.",
-    "generic_young_female_1": "A woman in her early twenties with a warm, sweet voice, slightly high in pitch. Her delivery is open and friendly, with soft, clear articulation.",
-    "generic_young_female_2": "A woman in her mid-twenties with a crisp, clear voice, slightly high in pitch. She speaks with confident, precise articulation and an economical pace.",
-    "generic_elderly_male_1": "A man in his late sixties with a low, husky, weathered voice. His delivery is measured and deliberate, with a slight rasp.",
-    "generic_elderly_male_2": "A man in his mid-seventies with a deep, mellow, aged voice. He speaks slowly and deliberately, in a kindly but firm tone.",
-    "generic_middleage_female_1": "A woman around forty with a resonant, composed voice, slightly high in pitch. Her delivery is calm and capable, with clear articulation.",
-    "generic_middleage_female_2": "A woman in her mid-forties with a husky, dry voice, slightly high in pitch. She speaks directly, at a brisk pace, in a matter-of-fact tone.",
-    "generic_elderly_female_1": "A woman in her mid-sixties with a soft, mellow, aged voice of medium pitch. Her delivery is gentle and unhurried, with a patient, even pace.",
-    "generic_elderly_female_2": "A woman in her early seventies with a crisp, powerful, aged voice of medium pitch. She speaks sharply and with authority, with precise articulation.",
+    "generic_young_male_1": "Male, mid-20s. A warm, resonant voice, mid-range and relaxed, with clear, easy articulation. Friendly, easygoing manner. Everyday townsman.",
+    "generic_young_male_2": "Male, late 20s. A crisp, slightly higher voice with clipped, precise articulation and a brisk pace. Efficient, matter-of-fact manner. Hired hand.",
+    "generic_middleage_male_1": "Male, early 40s. A low, mellow baritone, smooth and unhurried. Assured, even-tempered manner. Seasoned tradesman.",
+    "generic_middleage_male_2": "Male, late 40s. A deep, gruff voice with a rough edge, plain and blunt at a firm pace. Stern, no-nonsense manner. Old soldier.",
+    "generic_kid_1": "Child, about nine. A bright, high, sweet voice, quick and light. Curious, lively manner. Village child.",
+    "generic_young_female_1": "Female, early 20s. A warm, sweet voice, slightly high, soft and open. Friendly, gentle manner. Everyday townswoman.",
+    "generic_young_female_2": "Female, mid-20s. A crisp, clear, mid-range voice with precise articulation and an economical pace. Confident, direct manner. Clerk.",
+    "generic_elderly_male_1": "Male, late 60s. A low, husky, weathered voice with a slight rasp, measured and deliberate. Patient, worn manner. Retired labourer.",
+    "generic_elderly_male_2": "Male, mid-70s. A deep, mellow, aged voice, slow and soft-edged. Kindly but firm manner. Village elder.",
+    "generic_middleage_female_1": "Female, about 40. A resonant, composed, mid-range voice with clear articulation. Calm, capable manner. Household manager.",
+    "generic_middleage_female_2": "Female, mid-40s. A husky, dry, slightly higher voice, direct and brisk. Matter-of-fact manner. Market trader.",
+    "generic_elderly_female_1": "Female, mid-60s. A soft, mellow, aged voice, gentle and unhurried. Patient, warm manner. Grandmother.",
+    "generic_elderly_female_2": "Female, early 70s. A crisp, strong, aged voice with sharp, precise articulation. Authoritative manner. Retired headmistress.",
 }
 
 # No numeric age ranges exist anywhere in voice_instruct.AGE_BUCKETS -- these
@@ -256,7 +258,8 @@ def get_archetype(name: str) -> dict:
     breeze_seed = ARCHETYPES[name]["voice_seed"]
     if audio_backend.active() != audio_backend.DEFAULT:
         breeze_seed = _load_overrides("breeze").get(name, breeze_seed)
-    profile["breeze"] = {"design": BREEZE_DESIGNS[name], "seed": breeze_seed}
+    profile["breeze"] = {"design": BREEZE_DESIGNS[name], "seed": breeze_seed,
+                         "design_version": breeze_casting.CAST_VERSION}
     return profile
 
 
@@ -296,9 +299,12 @@ def resolve_archetype(character: dict, cursor: dict) -> str:
     in place, so consecutive same-bucket characters alternate _1/_2 instead
     of piling onto one voice).
     """
-    age_bucket = character.get("age_bucket") or "middle_aged"
+    age_bucket, age_number = character.get("age_bucket"), character.get("age_number")
+    if voice_generation.is_breeze():          # a Breeze cast may have no Qwen fields
+        age_bucket, age_number, _ = breeze_casting.age_fields(character)
+    age_bucket = age_bucket or "middle_aged"
     if age_bucket == "teenager":
-        age_bucket = _teen_nearest_bucket(character.get("age_number"))
+        age_bucket = _teen_nearest_bucket(age_number)
     if age_bucket not in ("child", "young_adult", "middle_aged", "senior"):
         age_bucket = "middle_aged"
     key = _resolved_bucket(age_bucket, character.get("sex"))
@@ -324,8 +330,11 @@ def generate_all_neutral_voices(book_name: str, *, progress_callback=None, cance
     from ARCHETYPES or a persisted override, see set_seed_override).
     """
     profiles = all_archetype_profiles()
-    todo = [p for p in profiles if voice_generation.resolve_neutral_clip_path(book_name, voice_paths.GENERIC_VOICES, p["name"]) is None]
-    already = [p["name"] for p in profiles if voice_generation.resolve_neutral_clip_path(book_name, voice_paths.GENERIC_VOICES, p["name"]) is not None]
+    # A voice made from an older Breeze design counts as missing (breeze_casting).
+    missing = lambda p: (voice_generation.resolve_neutral_clip_path(book_name, voice_paths.GENERIC_VOICES, p["name"]) is None
+                         or voice_generation.voice_is_outdated(book_name, voice_paths.GENERIC_VOICES, p["name"]))
+    todo = [p for p in profiles if missing(p)]
+    already = [p["name"] for p in profiles if not missing(p)]
 
     if progress_callback:
         progress_callback({

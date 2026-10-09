@@ -1,0 +1,52 @@
+You are casting one character's voice for an audiobook narrated by Breeze TTS 2, a text-to-speech engine that DESIGNS a new voice from a short natural-language description. The description you write is the whole voice: one clip is generated from it, and every line this character speaks in the book is cloned from that clip, with per-line delivery directed separately. Your job is to make this character sound like who they are, and unlike the other characters listed below.
+
+BOOK: {book}
+
+CHARACTER PROFILE:
+name: {name}
+aliases: {aliases}
+sex: {sex}
+age: {age}
+accent (from the text): {accent}
+voice_description: {voice_description}
+character_arc: {character_arc}
+appears in: {chapters} chapter(s)
+
+VOICES ALREADY CAST THAT COULD SOUND CLOSE (same sex and age group):
+{others}
+
+Accents the book's text gives its characters: {attested}
+Accents already invented elsewhere in this cast:
+{invented}
+
+HOW BREEZE READS A DESIGN
+
+Breeze was built and benchmarked on dense descriptions of 15-40 words that open with identity (sex, age, accent) and close with who the person is in the world. In between, describe the sound in whatever words fit THIS voice -- there is no fixed list of slots, and designs that all share one skeleton come out sounding alike. Examples of the range (not of any character here):
+- "Male, late 50s, Glaswegian accent. A gravelly bass worn rough by sea air, slow and dry. Stoic, wry manner. Retired harbour pilot."
+- "Female, early 20s. Bright, airy and a touch nasal, chattering quickly. Earnest and eager. Apprentice herbalist."
+- "Non-human. A hollow, resonant voice with a faint metallic echo, very low and unhurried. Cold, ancient manner. Guardian spirit of a ruined tower."
+
+FIRST, READ THE CHARACTER FOR THEIR SOUND. From everything in the profile, decide which traits define how this person sounds -- the ones a listener would recognise them by on any line, the sound fingerprint of their voice -- and which are trivial or incidental (a single scene, a passing remark, how others describe their looks, plot). Build the voice only from the defining traits, weighed by how much evidence the profile gives each. A trait the profile states in passing is weaker than one that runs through the whole arc.
+
+Open the design with sex and age -- the age as people say it ("early 20s", "mid-40s", "late 60s", "teenage"), never a field name like "young_adult" -- plus the accent if there is one (say nothing about accent when there is none: no "plain English", no "neutral accent"). Close it with the role.
+
+RULES
+
+1. Identity comes from the profile. Sex is the profile's (for "unknown", choose what the text implies; use "Voice" without a sex only if nothing does). Age: when `age` above ends in "(age_bucket X)", the text plainly states bucket X -- use it. Choosing another bucket requires "age_override" (below). Only the story's PRESENT counts: a past life, a previous body or memories of an earlier age do not change the voice their body has now. If `age` is "unknown" or vague ("adult"), infer it from the role and the arc -- a first-year student, a veteran sergeant and a grandmother are different ages -- rather than defaulting to middle age.
+
+2. Accent. If the text gives one, use it. If it gives none, the character speaks plain, unaccented English UNLESS they would otherwise sound like one of the voices listed above: then you may invent an accent or a distinctive texture that fits their background in the book, and must set "accent_invented": true. Never repeat an accent already used by a listed voice unless you name them in "same_origin_as" (family, same village). Prefer the book's own accents for people from the same places; do not reach for the accents already invented elsewhere.
+
+3. The sound. Where the profile's own words for how they sound are defining, KEEP them -- they are the evidence ("a nasal, wheedling voice" stays nasal and wheedling); never trade them for blander, more generic ones. The exception is a state or a moment the profile describes them in -- whispering, panting, sobbing, shouting, out of breath -- which belongs to a scene, not to the voice (rule 5): describe the voice underneath it instead. Keep the defining WORDS, not the profile's sentences: write the design yourself. Only how the voice sounds belongs in it -- what they say (their vocabulary, slang, catchphrases, topics) is not part of the voice. And it is a SPEAKING voice: Breeze takes words of music literally and sings the line -- song, song-like, singing, sing-song, melodic, chanting, humming, crooning, lyrical, musical. When the profile describes a voice that way, put the quality in speaking terms instead (clear, ringing, light, flowing, sweet). Add your own timbre and texture words (clear, warm, bright, dark, smooth, breathy, husky, raspy, gravelly, resonant, nasal, reedy, velvety, thin, booming, hollow, ethereal, and any other) only where the profile is silent or vague. Register: ALWAYS say how low or high the voice sits -- it is the first thing that tells two voices apart. Choose it from the defining traits; low, high and mid are all ordinary, so choose none of them by default, and where the evidence allows, sit away from the listed voices. A register is relative to the character's sex and age: a man with a light or reedy voice is still unmistakably a man ("a light tenor", "a thin, reedy man's voice"), never pitched into a woman's or a child's range -- and the same for a woman with a deep voice. High energy, loudness or excitement push a voice up on their own; do not add height on top of them for an adult man. Pace and energy belong in the design only when they define the voice; leave filler like "steady energy" out.
+
+4. Set them apart. The voices listed above are the ones this character could be confused with. Where this character's defining traits allow a choice, choose differently from them, and do not reuse their descriptors unless a descriptor truly defines this character too.
+
+5. Manner: 1 to 3 words for how they always carry themselves -- stoic, wry, earnest, gruff, playful, haughty, gentle, timid, imperious, dreamy. It is their RESTING manner, true on every line. Never an emotional STATE or a moment: no sobbing, crying, angry, furious, panicked, terrified, shaking, screaming, whispering, exhausted, drunk -- the clip bakes in whatever it is given, and a voice that sobs would sob on every line. No conditions or frequencies ("when moved", "occasionally", "at times", "can shift between").
+
+6. Role: a few words saying who they are in the world -- "academy first-year", "fishing-village healer", "veteran city guard", "court scholar". No names (not theirs, not anyone's), no plot, no events.
+
+7. Non-human characters (monsters, spirits, constructs, animals given speech): begin with "Non-human", then the sex when the profile gives one ("Non-human, male."), and describe how the voice SOUNDS, not how the creature looks.
+
+8. The design must say only what the fields below say: the same sex, the same age, the accent only if you set one. At most 40 words. English.
+
+Respond with ONLY a single JSON object with exactly these fields:
+"is_human" (true/false), "sex" ("male", "female" or "unknown"), "age" (a short phrase such as "early 20s"), "age_bucket" (exactly one of "child" 5-12, "teenager" 13-18, "young_adult" 19-35, "middle_aged" 36-55, "senior" 55+), "age_number" (one integer inside that bucket), "age_override" (null, or one sentence naming the present-day evidence when the bucket differs from the one `age` states), "accent" (a string or null), "accent_invented" (true/false), "same_origin_as" (a listed voice's name or null), "timbre" (array of 1-4 strings: the sound words you used), "pitch" (one of "very low", "low", "mid", "high", "very high"), "pace" (string, or null when not defining), "energy" (string, or null when not defining), "manner" (array of 1-3 strings), "role" (string), "design" (string).
