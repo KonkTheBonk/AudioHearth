@@ -8,7 +8,8 @@
 //              refs/main = the revision                   (seed-vc runs offline on a hub cache)
 // Resumable (a .part file continued with a Range request) and verified: sha256
 // for LFS files, git's blob sha1 for small ones. Verified files are recorded in
-// models/.verified.json, so a re-run skips them without hashing gigabytes again.
+// models/.verified.json, so a normal re-run skips unchanged files without hashing
+// gigabytes again. See download() for the explicit byte-verifying repair contract.
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -36,6 +37,7 @@ function files(lock, kinds, modelsDir) {
         if (m.layout === "local-dir") dest = path.join(modelsDir, m.target, f.path);
         else if (m.layout === "flat") dest = path.join(modelsDir, m.target, path.basename(f.path));
         else dest = path.join(modelsDir, m.target, `models--${r.repo.replace("/", "--")}`, "snapshots", r.revision, f.path);
+        ownedRelative(modelsDir, dest);
         out.push({ model: m.id, repo: r.repo, revision: r.revision, layout: m.layout, target: m.target, path: f.path, size: f.size,
           sha256: f.sha256, git_sha1: f.git_sha1, url: `${HF}/${r.repo}/resolve/${r.revision}/${encodePath(f.path)}`, dest });
       }
@@ -54,93 +56,187 @@ function licences(lock, kinds) {
 }
 
 function verifiedPath(modelsDir) { return path.join(modelsDir, ".verified.json"); }
-function loadVerified(modelsDir) { try { return JSON.parse(fs.readFileSync(verifiedPath(modelsDir), "utf8")); } catch { return {}; } }
+function loadVerified(modelsDir) {
+  ownedPath(modelsDir, verifiedPath(modelsDir));
+  try {
+    const value = JSON.parse(fs.readFileSync(verifiedPath(modelsDir), "utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
 function saveVerified(modelsDir, verified) {
   const file = verifiedPath(modelsDir);
+  ownedPath(modelsDir, file);
+  ownedPath(modelsDir, `${file}.tmp`);
+  fs.mkdirSync(modelsDir, { recursive: true });
   fs.writeFileSync(`${file}.tmp`, JSON.stringify(verified, null, 1));
   fs.renameSync(`${file}.tmp`, file);
 }
 const checksumOf = f => f.sha256 || f.git_sha1;
 
-async function hashFile(file, algo, prefix = null) {
+// Manifest destinations and installer sidecars only; refuse path escapes or links
+// rather than writing through a link into somebody else's model/cache tree.
+function ownedRelative(modelsDir, file) {
+  const root = path.resolve(modelsDir);
+  const relative = path.relative(root, path.resolve(file));
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`Model path is outside models/: ${file}`);
+  }
+  return relative;
+}
+function ownedPath(modelsDir, file) {
+  const root = path.resolve(modelsDir);
+  const relative = ownedRelative(modelsDir, file);
+  let current = root;
+  for (const component of ["", ...relative.split(path.sep)]) {
+    current = path.join(current, component);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error(`Model path is a symbolic link: ${current}`);
+    } catch (e) { if (e.code !== "ENOENT") throw e; }
+  }
+}
+
+function fileStat(file) {
+  let stat;
+  try { stat = fs.lstatSync(file, { bigint: true }); }
+  catch (e) { if (e.code === "ENOENT") return null; throw e; }
+  if (!stat.isFile()) throw new Error(`Model path is not a regular file: ${file}`);
+  return Object.fromEntries(["dev", "ino", "size", "mtimeNs", "ctimeNs"].map(k => [k, String(stat[k])]));
+}
+const sameStat = (a, b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
+const recordFor = (f, stat) => ({ checksum: checksumOf(f), algorithm: f.sha256 ? "sha256" : "git_sha1",
+  repo: f.repo, revision: f.revision, stat });
+function cacheMatches(record, f, stat) {
+  const expected = recordFor(f, stat);
+  return record && record.checksum === expected.checksum && record.algorithm === expected.algorithm &&
+    record.repo === f.repo && record.revision === f.revision && sameStat(stat, record.stat);
+}
+
+async function hashFile(file, algo, prefix = null, signal) {
   const h = crypto.createHash(algo);
   if (prefix) h.update(prefix);
-  await pipeline(fs.createReadStream(file), h);
+  await pipeline(fs.createReadStream(file), h, { signal });
   return h.digest("hex");
 }
 
-async function verify(f, file) {
-  if (f.sha256) return (await hashFile(file, "sha256")) === f.sha256;
-  const size = fs.statSync(file).size;
-  return (await hashFile(file, "sha1", Buffer.from(`blob ${size}\0`))) === f.git_sha1;
+async function verifiedStat(f, file, signal) {
+  signal?.throwIfAborted();
+  const before = fileStat(file);
+  if (!before || before.size !== String(f.size)) return null;
+  if (!checksumOf(f)) throw new Error(`${f.repo}/${f.path}: no pinned checksum`);
+  const actual = f.sha256 ? await hashFile(file, "sha256", null, signal) :
+    await hashFile(file, "sha1", Buffer.from(`blob ${f.size}\0`), signal);
+  signal?.throwIfAborted();
+  if (!sameStat(before, fileStat(file))) throw new Error(`${f.repo}/${f.path}: file changed during verification; try again`);
+  return actual === checksumOf(f) ? before : null;
+}
+
+// Always checks size and bytes; no cache and no mutation. Git SHA-1 hashes the
+// blob header as well as the contents. Optional signal cancels the hash stream.
+async function verify(f, file, { signal } = {}) {
+  return Boolean(await verifiedStat(f, file, signal));
 }
 
 // Download one file to f.dest via f.dest.part, continuing a partial one.
 async function fetchFile(f, { onBytes = () => {}, signal } = {}) {
+  signal?.throwIfAborted();
   fs.mkdirSync(path.dirname(f.dest), { recursive: true });
   const part = `${f.dest}.part`;
   let have = 0;
-  try { have = fs.statSync(part).size; } catch { /* fresh */ }
+  const stat = fileStat(part);
+  if (stat) have = Number(stat.size);
   if (have > f.size) { fs.rmSync(part); have = 0; }
   if (have < f.size) {
     const res = await fetch(f.url, { headers: have ? { range: `bytes=${have}-` } : {}, redirect: "follow", signal });
     if (have && res.status === 200) have = 0;                     // no range support: start over
     else if (!res.ok) throw new Error(`${f.repo}/${f.path}: HTTP ${res.status}`);
+    if (res.status === 206) {
+      const range = res.headers.get("content-range");
+      if (range !== `bytes ${have}-${f.size - 1}/${f.size}`) {
+        await res.body?.cancel();
+        throw new Error(`${f.repo}/${f.path}: invalid Content-Range: ${range}`);
+      }
+    }
     onBytes(have);
     const out = fs.createWriteStream(part, { flags: have ? "a" : "w" });
     const body = Readable.fromWeb(res.body);
     body.on("data", chunk => onBytes(chunk.length));
-    await pipeline(body, out);
+    await pipeline(body, out, { signal });
   }
   if (fs.statSync(part).size !== f.size) throw new Error(`${f.repo}/${f.path}: got ${fs.statSync(part).size} bytes, expected ${f.size}`);
-  if (!await verify(f, part)) {
+  if (!await verify(f, part, { signal })) {
     fs.rmSync(part);
     throw new Error(`${f.repo}/${f.path}: the checksum does not match -- the download was removed; try again`);
   }
+  signal?.throwIfAborted();
   fs.renameSync(part, f.dest);
+  return fileStat(f.dest);
 }
 
 // Everything for `kinds`. onProgress({done, total, file, state}) -- bytes.
 // Returns {ok, failed: [message]}; a failed file does not stop the others.
-async function download({ lock, kinds, modelsDir, onProgress = () => {}, signal }) {
+// Installer contract: download({...options, forceVerify: true}) explicitly checks
+// ALL selected installed bytes against the pinned manifest and repairs bad/missing
+// files. Metadata never substitutes for hashing in this mode. It invalidates the
+// selected cache records before work, so failure/cancellation cannot leave old
+// verification behind. Success means every selected file passed byte verification.
+// Default forceVerify=false: reuse only a checksum/revision/algorithm + matching
+// dev/ino/size/mtime/ctime record. Legacy checksum strings are rehashed once. This
+// is a performance cache, not an integrity audit (metadata can be stale/spoofed).
+// Existing arguments, progress states, and result shape remain compatible. Abort
+// rejects, preserves resumable .part bytes, and never promotes unchecked content.
+// Calls for the same modelsDir must be serialized, as with the original installer.
+async function download({ lock, kinds, modelsDir, onProgress = () => {}, signal, forceVerify = false }) {
   const list = files(lock, kinds, modelsDir);
   const total = list.reduce((a, f) => a + f.size, 0);
   const verified = loadVerified(modelsDir);
+  if (forceVerify) {
+    for (const f of list) delete verified[path.relative(modelsDir, f.dest)];
+    saveVerified(modelsDir, verified);
+  }
   let done = 0;
   const failed = [];
   for (const f of list) {
+    signal?.throwIfAborted();
     const key = path.relative(modelsDir, f.dest);
-    if (verified[key] === checksumOf(f) && fs.existsSync(f.dest) && fs.statSync(f.dest).size === f.size) {
-      done += f.size;
-      onProgress({ done, total, file: key, state: "present" });
-      continue;
-    }
-    // A file already in place (an earlier copy, a manual download): keep it if it checks out.
-    if (fs.existsSync(f.dest) && fs.statSync(f.dest).size === f.size && await verify(f, f.dest)) {
-      verified[key] = checksumOf(f);
-      saveVerified(modelsDir, verified);
-      done += f.size;
-      onProgress({ done, total, file: key, state: "present" });
-      continue;
-    }
     const start = done;
     try {
-      await fetchFile(f, { signal, onBytes: n => { done += n; onProgress({ done, total, file: key, state: "downloading" }); } });
+      ownedPath(modelsDir, f.dest);
+      ownedPath(modelsDir, `${f.dest}.part`);
+      const stat = fileStat(f.dest);
+      if (!forceVerify && stat?.size === String(f.size) && cacheMatches(verified[key], f, stat)) {
+        done += f.size;
+        onProgress({ done, total, file: key, state: "present" });
+        continue;
+      }
+      // Revoke BEFORE hashing/network work, including on a failed repair.
+      if (Object.hasOwn(verified, key)) { delete verified[key]; saveVerified(modelsDir, verified); }
+      const present = await verifiedStat(f, f.dest, signal);
+      if (present) {
+        verified[key] = recordFor(f, present);
+        saveVerified(modelsDir, verified);
+        done += f.size;
+        onProgress({ done, total, file: key, state: "present" });
+        continue;
+      }
+      const installed = await fetchFile(f, { signal, onBytes: n => { done += n; onProgress({ done, total, file: key, state: "downloading" }); } });
       done = start + f.size;
-      verified[key] = checksumOf(f);
+      verified[key] = recordFor(f, installed);
       saveVerified(modelsDir, verified);
       onProgress({ done, total, file: key, state: "verified" });
     } catch (e) {
+      if (Object.hasOwn(verified, key)) { delete verified[key]; saveVerified(modelsDir, verified); }
       if (signal && signal.aborted) throw e;
       done = start + f.size;
       failed.push(e.message);
       onProgress({ done, total, file: key, state: "failed", error: e.message });
     }
   }
+  signal?.throwIfAborted();
   // seed-vc's hub cache resolves "main" through refs/.
   for (const m of entriesFor(lock, kinds).filter(m => m.layout === "hf-cache")) {
     for (const r of m.repos) {
       const refs = path.join(modelsDir, m.target, `models--${r.repo.replace("/", "--")}`, "refs");
+      ownedPath(modelsDir, path.join(refs, "main"));
       fs.mkdirSync(refs, { recursive: true });
       fs.writeFileSync(path.join(refs, "main"), r.revision);
     }
