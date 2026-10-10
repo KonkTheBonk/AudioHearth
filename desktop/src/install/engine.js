@@ -8,6 +8,7 @@
 // for the tests.
 const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
 const { run } = require("../backend");
 
 const defaultEnv = {
@@ -202,4 +203,71 @@ async function check(engine, cards, env = defaultEnv, options = {}) {
   return { ok: !problems.length, family, version, problems, warnings };
 }
 
-module.exports = { check, osFamily, addedButNotActive };
+// Capacity is measured on this host only. A daemon can return plausible host
+// paths while running elsewhere (SSH/TCP, Podman remote, Docker Desktop VM).
+// Never stat those paths on the client and claim it measured the server disk.
+async function storageLocations(engine, { run: command = run, env = process.env,
+  readFile = file => fs.readFileSync(file, "utf8") } = {}) {
+  const unknown = reason => ({ local: false, images: null, temporary: null, runtime: null, reason });
+  if (!["docker", "podman"].includes(engine)) return unknown("No supported engine selected.");
+  const json = async (args) => {
+    try {
+      const r = await command(engine, args, { timeoutMs: 20000 });
+      return r.code === 0 ? JSON.parse(r.stdout.trim()) : null;
+    } catch { return null; }
+  };
+  if (engine === "docker") {
+    let endpoint = env.DOCKER_HOST;
+    if (env.DOCKER_CONTEXT || !endpoint) {
+      const args = ["context", "inspect", ...(env.DOCKER_CONTEXT ? [env.DOCKER_CONTEXT] : []), "--format", "{{json .Endpoints.docker.Host}}"];
+      endpoint = await json(args);
+    }
+    if (typeof endpoint !== "string" || !endpoint.startsWith("unix://")) return unknown("Docker's local socket could not be established; remote engine capacity is unknown.");
+    const info = await json(["info", "--format", "{{json .}}"]);
+    if (!info) return unknown("Docker storage metadata is unavailable.");
+    if (/docker desktop/i.test(info.OperatingSystem || "")) return unknown("Docker Desktop stores images inside its VM; host capacity is unknown.");
+    const root = typeof info.DockerRootDir === "string" && path.isAbsolute(info.DockerRootDir) ? info.DockerRootDir : null;
+    // data-root does not locate containerd's independent image store. Do not
+    // guess /var/lib/containerd or read privileged daemon configuration.
+    if (JSON.stringify(info.DriverStatus || []).includes("io.containerd.snapshotter")) {
+      return { local: true, runtime: root, images: null, temporary: null,
+        reason: "Docker uses a separate containerd image store; its location and capacity could not be resolved." };
+    }
+    if (info.Driver !== "overlay2" && info.Driver !== "vfs") return unknown("Docker's storage driver cannot be measured as a host directory.");
+    return { local: true, runtime: root, images: root, temporary: root,
+      reason: root ? null : "Docker did not report an absolute storage path." };
+  }
+  const info = await json(["info", "--format", "json"]);
+  if (!info) return unknown("Podman storage metadata is unavailable.");
+  if (info.host?.serviceIsRemote !== false || env.CONTAINER_HOST || env.CONTAINER_CONNECTION) return unknown("Podman's engine is remote or its locality is unknown.");
+  const store = info.store || {};
+  const absolute = value => typeof value === "string" && path.isAbsolute(value) ? value : null;
+  const root = absolute(store.graphRoot);
+  let images = absolute(store.imageStore); // Older versions report only {number}.
+  let reason = null;
+  if (!images && store.configFile) {
+    try {
+      const text = readFile(store.configFile);
+      let inStorage = false;
+      const lines = [];
+      for (const line of text.split("\n")) {
+        const header = line.match(/^\s*\[([^\]]+)\]/);
+        if (header) inStorage = header[1] === "storage";
+        else if (inStorage) lines.push(line);
+      }
+      const section = lines.join("\n");
+      const setting = section.match(/^\s*imagestore\s*=\s*(["'])(.*?)\1\s*(?:#.*)?$/m);
+      if (/^\s*imagestore\s*=/m.test(section) && !setting) reason = "Podman's image-store setting could not be resolved.";
+      if (setting?.[2]) {
+        images = absolute(setting[2]);
+        if (!images) reason = "Podman's image-store path is not absolute.";
+      }
+    } catch (e) {
+      if (e.code !== "ENOENT") reason = "Podman's storage configuration is inaccessible; image-store capacity is unknown.";
+    }
+  }
+  return { local: true, runtime: root, images: reason ? null : images || root,
+    temporary: absolute(store.imageCopyTmpDir), reason: reason || (!root ? "Podman did not report an absolute storage path." : null) };
+}
+
+module.exports = { check, osFamily, addedButNotActive, storageLocations };

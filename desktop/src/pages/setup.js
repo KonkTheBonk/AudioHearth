@@ -9,7 +9,7 @@ const STEP_LABELS = { role: "Role", hardware: "Cards", engine: "Engine", folders
 let view = null;
 let busy = false;
 
-const gb = bytes => (bytes < 1e9 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(1)} GB`);
+const gb = bytes => (bytes < 1e9 ? `${Math.max(0, Math.round(bytes / 1e6))} MB` : `${(bytes / 1e9).toFixed(1)} GB`);
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -37,7 +37,9 @@ function render(v) {
   renderProblems(v);
   $("install-dir").value ||= v.installDir || v.defaults.installDir;
   $("books-dir").value ||= v.booksDir || v.defaults.booksDir;
-  $("space").textContent = `Needs about ${gb(v.sizes.images + v.sizes.models)}: ${gb(v.sizes.images)} of server images, ${gb(v.sizes.models)} of models.`;
+  $("space").textContent = `Selected assets before reuse/headroom: about ${gb(v.sizes.images)} of unpacked server images and ${gb(v.sizes.models)} of models. Check space for the actual storage disks, caches and output reserves.`;
+  renderStorage(v.storage);
+  showError("folders-error", v.foldersError);
   const login = v.needsLogin;
   $("login").hidden = !login;
   if (login) {
@@ -64,6 +66,24 @@ function render(v) {
   $("done-studio").hidden = worker;
   $("done-worker").hidden = !worker;
   if (v.engine) for (const r of document.querySelectorAll('input[name="engine"]')) r.checked = r.value === v.engine;
+}
+
+function renderStorage(report) {
+  for (const id of ["storage-folders", "storage-install", "storage-models"]) {
+    const box = $(id);
+    if (!report) { box.replaceChildren(); continue; }
+    const title = report.status === "insufficient" ? "Insufficient space on a measured disk"
+      : report.status === "unknown" ? "Some storage capacity is unknown" : "Measured disks meet the current estimate";
+    box.replaceChildren(el("b", {}, title), el("p", { class: "note" }, report.assumptions),
+      ...report.disks.map(d => el("div", { class: d.sufficient ? "box" : "problem" },
+        el("b", {}, `${gb(d.free)} free · ${gb(d.required)} estimated additional space`),
+        ...d.lanes.map(l => el("p", {}, `${l.label}: ${l.path} · ${gb(l.required)}. ${l.detail}`)),
+        ...(d.sufficient ? [] : [el("p", {}, [...new Set(d.lanes.map(l => l.action))].join(" "))]))),
+      ...report.unknown.map(l => el("div", { class: "warning" },
+        el("b", {}, `${l.label}: capacity unknown${l.path ? ` (${l.path})` : ""}`),
+        el("p", {}, `${l.capacity.reason || "Size estimate unavailable."} ${l.detail} ${l.action}`))),
+      ...(report.unknown.length ? [el("p", { class: "note" }, "Setup can continue, but sufficient space on unknown storage has not been confirmed. Check that storage before downloading.")] : []));
+  }
 }
 
 function renderCards(v) {
@@ -143,18 +163,21 @@ for (const b of document.querySelectorAll("[data-pick]")) {
   });
 }
 $("folders-next").addEventListener("click", () => act(() => api.folders({ installDir: $("install-dir").value.trim(), booksDir: $("books-dir").value.trim() }), "folders-error"));
+$("folders-check").addEventListener("click", () => act(() => api.folders({ installDir: $("install-dir").value.trim(), booksDir: $("books-dir").value.trim(), advance: false }), "folders-error"));
 $("install-go").addEventListener("click", () => {
   $("install-log").textContent = "";
   $("install-log").hidden = false;
   act(api.install, "install-error");
 });
-$("models-go").addEventListener("click", () => {
+function startModels(forceVerify) {
   if (!$("accept").checked) { showError("models-error", "Tick the box to accept the licences first."); return; }
   $("models-progress").hidden = false;
-  act(api.models, "models-error");
+  act(() => api.models({ forceVerify }), "models-error");
   $("models-cancel").hidden = false;
   $("models-cancel").disabled = false;
-});
+}
+$("models-go").addEventListener("click", () => startModels(false));
+$("models-repair").addEventListener("click", () => startModels(true));
 $("models-cancel").addEventListener("click", () => api.cancel());
 $("check-go").addEventListener("click", () => { $("results").replaceChildren(); act(api.check); });
 $("finish").addEventListener("click", () => act(api.finish));

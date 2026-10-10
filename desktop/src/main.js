@@ -1141,7 +1141,7 @@ function registerSetupIpc() {
   step("engine", (w, name) => w.checkEngine(name));
   step("folders", (w, dirs) => w.folders(dirs || {}));
   step("install", w => w.install());
-  step("models", w => w.downloadModels());
+  step("models", (w, opts) => w.downloadModels({ forceVerify: opts?.forceVerify === true }));
   step("cancel", w => { w.cancel(); return w.view(); });
   step("check", w => w.check());
   step("back", (w, to) => w.back(to));

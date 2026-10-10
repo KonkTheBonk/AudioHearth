@@ -50,14 +50,16 @@
     <label class="field" id="books-field">Books folder <span class="muted">-- every book you make: text, voices, audio, exports</span>
       <span class="row"><input id="books-dir" spellcheck="false"><button data-pick="books">Browse…</button></span></label>
     <p class="note" id="space"></p>
+    <div id="storage-folders" aria-live="polite"></div>
     <p class="error" id="folders-error" hidden></p>
-    <div class="actions"><button data-back="engine">Back</button><button id="folders-next" class="primary">Continue</button></div>
+    <div class="actions"><button data-back="engine">Back</button><button id="folders-check">Check space</button><button id="folders-next" class="primary">Continue</button></div>
   </section>
 
   <section data-step="install">
     <h2>Install the servers</h2>
     <p>Downloads the server images, starts them and checks that each one answers and sees its card. The images are large; this can take a while.</p>
     <p class="note">Running it again later (File → Set up this machine…) updates the servers to this app's version; the models you downloaded are kept.</p>
+    <div id="storage-install" aria-live="polite"></div>
     <div id="login" class="box" hidden>
       <b id="login-title">The image registry needs a login.</b>
       <p id="login-status"></p>
@@ -74,12 +76,14 @@
 
   <section data-step="models">
     <h2>Download the models</h2>
+    <div id="storage-models" aria-live="polite"></div>
     <p>The models come from Hugging Face, each at the exact version this release was tested with, and every file is checked. Read their licences first:</p>
     <table class="licences" id="licences"></table>
     <label class="accept"><input type="checkbox" id="accept"> I accept these licences, including Breeze TTS 2's: <b>everything it renders is for non-commercial use only</b>.</label>
     <div class="progress" id="models-progress" hidden><div><i id="models-bar"></i></div><span id="models-text"></span></div>
     <p class="error" id="models-error" hidden></p>
-    <div class="actions"><button id="models-cancel" hidden>Pause</button><button id="models-go" class="primary">Download</button></div>
+    <p class="note">Verify and repair checks all selected model bytes and downloads replacements for missing or corrupt files. It can take a while, even when no download is needed.</p>
+    <div class="actions"><button id="models-cancel" hidden>Pause</button><button id="models-repair">Verify and repair</button><button id="models-go" class="primary">Download</button></div>
   </section>
 
   <section data-step="check">
@@ -93,7 +97,7 @@
     <h2>Ready</h2>
     <p id="done-studio">Everything is installed and working. Your books will be in <b id="done-books"></b>.</p>
     <p id="done-worker" hidden>Everything is installed and working. Next, this computer shows its address and token: add them on the other computer, in Model servers → Workers.</p>
-    <div class="actions"><button id="finish" class="primary">Open Audiobook Studio</button></div>
+    <div class="actions"><button data-back="models">Verify and repair models…</button><button id="finish" class="primary">Open Audiobook Studio</button></div>
   </section>
 </main>
 <script src="setup.js"></script>
