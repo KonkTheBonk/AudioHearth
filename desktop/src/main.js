@@ -257,8 +257,9 @@ function lanAddresses() {
     .filter(a => a && a.family === "IPv4" && !a.internal).map(a => a.address);
 }
 
-async function startWorker(install) {
+async function startWorker(install, { forUpdate = false } = {}) {
   workerInstall = install;
+  workerStatus = null; // Readiness must come from this start, never the previous agent.
   showShell({ state: "starting", title: "Starting the worker…", detail: "Starting this computer's model servers and the worker agent." });
   try {
     // The agent changes this worker's containers for the main machine's setup
@@ -281,8 +282,14 @@ async function startWorker(install) {
     while (Date.now() < until && !(await workerFetchStatus())) await backend.sleep(2000);
     if (!workerStatus) throw new Error(`The worker agent did not answer on port ${install.agentPort}.`);
   } catch (err) {
+    if (forUpdate) throw err;
     return failed("The worker could not start", err.message, { canRetry: true });
   }
+  if (forUpdate) return;
+  openWorker();
+}
+
+function openWorker() {
   status = { state: "worker" };
   attached = false;
   buildMenu();
@@ -323,6 +330,7 @@ function getWizard() {
 // the earlier choices: installing again updates the images and keeps the
 // downloaded models -- how an install gets a new release.
 async function setupFromMenu() {
+  if (pendingUpdate()) return runUpdate(); // Finish the frozen update before changing setup choices.
   if (workerInstall) await stopWorker();         // setup recreates its containers anyway
   const s = server;
   if (!s && attached) {
@@ -358,6 +366,12 @@ async function setupFromMenu() {
 // and checked.
 const RELEASE_FILE = () => userPath("release.json");
 let updateChecking = null;
+let updateRunning = null;
+function pendingUpdate() {
+  try { return JSON.parse(fs.readFileSync(userPath("setup.json"), "utf8")).updatePending || null; }
+  catch { return null; }
+}
+
 const releaseName = images => (images && (images.release || images.app_version)) || "?";
 
 function checkForUpdates(opts = {}) {
@@ -371,6 +385,13 @@ async function doCheck({ quiet = false } = {}) {
     if (!quiet) await ask({ type: "info", title: "Check for updates", message: "This computer has no install to update yet.",
       detail: "Run setup first (File → Set up this machine…).", buttons: ["OK"], defaultId: 0 });
     return { state: "no-install" };
+  }
+  if (pendingUpdate()) {
+    const choice = await ask({ type: "question", title: "Finish the update", message: "This computer has an incomplete update.",
+      detail: "Retry finishes the saved release and repeats its required startup and checks. Books, voices, setups and models are kept.",
+      buttons: ["Retry update", "Later"], defaultId: 0, cancelId: 1 });
+    if (choice === 0) await runUpdate();
+    return { state: "incomplete" };
   }
   let fetched;
   try {
@@ -435,7 +456,32 @@ async function updateApp(release, install) {
 // Containers to the release this app installs (imagesFile): the web app is
 // stopped (a running job is asked about first), what changed is pulled and
 // recreated, then the app starts its server again.
-async function runUpdate() {
+function runUpdate() {
+  if (!updateRunning) updateRunning = doRunUpdate().finally(() => { updateRunning = null; });
+  return updateRunning;
+}
+
+// Use the same ownership/identity checks as ordinary startup, but propagate
+// failures to the update transaction instead of rendering an error and returning.
+async function startUpdatedStudio(install) {
+  const spec = { kind: "stack", file: install.studioCompose, models: install.compose,
+    project: install.project, studioProject: install.studioProject, engine: install.engine };
+  const s = newServer(spec);
+  server = s;
+  await ensureController(spec);
+  await s.start();
+  await s.waitReady();
+  const identity = await updates.waitEndpoint(async () => {
+    const r = await backend.probe(backend.PORT, 2500);
+    if (r.state !== "studio") throw new Error("Studio stopped answering during the update check.");
+    return r.identity;
+  }, id => id && id.busy !== "start the model servers", "Studio did not finish starting its model servers.",
+  { timeoutMs: 300000, sleep: backend.sleep });
+  if (identity.stack_error || identity.stack_warning) throw new Error(identity.stack_error || identity.stack_warning);
+  s.onExit = code => { if (server === s) serverLost(`The server stopped (exit code ${code}).`); };
+}
+
+async function doRunUpdate() {
   const install = readInstall();
   if (!install) return;
   const s = server;
@@ -464,17 +510,19 @@ async function runUpdate() {
   showShell({ state: "starting", title, detail: "Working out what changed." });
   let result;
   try {
-    result = await w.update({ onProgress: p => showShell({ state: "starting", title, detail: updateLine(p) }) });
+    if (install.role === "worker") await ensureController({ kind: "stack", models: install.compose, project: install.project, engine: install.engine });
+    result = await w.update({ onProgress: p => showShell({ state: "starting", title, detail: updateLine(p) }),
+      startStudio: () => startUpdatedStudio(install), startWorker: () => startWorker(install, { forUpdate: true }) });
     w.stamp();
   } catch (e) {
-    return failed("The update did not finish", `${e.message}\n\nNothing was lost. Retry starts the servers as they are; Check for updates tries again.`,
-      { canOpenLog: false });
+    return failed("The update did not finish", `${e.message}\n\nThe update is incomplete. Books, voices, setups and models are kept. Retry resumes the saved update and repeats the required checks; Check for updates also offers that retry.`,
+      { canOpenLog: false, retryUpdate: true });
   }
   // release.json stays: it is the release this computer runs now, and setup run
   // again must install it, not the older list bundled in this app (imagesFile
   // drops it once an app with a newer bundled release runs).
   const install2 = readInstall();
-  if (install2 && install2.role === "worker") await startWorker(install2);
+  if (install2 && install2.role === "worker") openWorker();
   else await connect();
   const what = [result.studio ? "the web app" : null, ...result.services].filter(Boolean);
   await ask({ type: "info", title: "Update", message: `This computer runs Audiobook Studio ${releaseName(w.images)} now.`,
@@ -507,10 +555,12 @@ async function afterOpen() {
 async function offerUpdate() {
   if (updateOffered || process.env.AUDIOBOOK_STUDIO_STACK || process.env.AUDIOBOOK_STUDIO_REPO) return;
   const install = readInstall();
-  if (!install || !updates.olderThan(install.app_version, app.getVersion())) return;
+  const pending = pendingUpdate();
+  if (!install || (!pending && !updates.olderThan(install.app_version, app.getVersion()))) return;
   updateOffered = true;
   const choice = await ask({ type: "question", title: "Update this computer",
-    message: `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
+    message: pending ? `The update to Audiobook Studio ${releaseName(pending.images)} did not finish.`
+      : `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
     detail: "Updating downloads the server images that changed and restarts those servers. Books, voices, setups and models are kept."
       + "\n\nLater: Check for updates (in the sidebar's Setup section, the File menu, or the right-click menu) does it.",
     buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 });
@@ -1208,6 +1258,7 @@ function registerIpc() {
   ipcMain.handle("shell:action", async (event, action) => {
     if (!fromShell(event)) return;
     if ((quitting || quitInProgress) && action !== "openLog") return;   // a quit decides the server's fate
+    if (action === "retry" && (status.retryUpdate || pendingUpdate())) return runUpdate();
     if (action === "retry" || action === "start" || action === "wait") return connect();
     if (action === "restart") return restartServer();
     if (action === "quit") return win && win.close();
