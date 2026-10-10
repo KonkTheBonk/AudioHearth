@@ -25,13 +25,20 @@ export async function showScript(label) {
     el.querySelector(".modal-h p").textContent = `Couldn't load it: ${e.message}`;
     return;
   }
-  el.querySelector(".modal-h p").textContent = `${data.line_count} lines · speakers: ${data.speakers.map(([n, c]) => `${n} (${c})`).join(", ") || "none"}`;
+  // Shown as NARRATED: the chunker's line with the accepted rewrites applied,
+  // the original beneath a changed one. The file alone looked unedited.
+  const spoken = i => data.narrated?.[i] ?? data.lines[i].text;
+  const changed = data.lines.filter((l, i) => spoken(i) !== l.text).length;
+  const stale = new Set(data.stale || []);
+  el.querySelector(".modal-h p").textContent = `${data.line_count} lines · speakers: ${data.speakers.map(([n, c]) => `${n} (${c})`).join(", ") || "none"}`
+    + (data.narrated ? ` · showing the narrated text: ${changed} line(s) rewritten` : "")
+    + (stale.size ? ` · ${stale.size} accepted edit(s) no longer apply` : "");
   el.insertAdjacentHTML("beforeend", `<div class="modal-b">
     <div class="search" style="margin-bottom:10px">${I.search}<input class="input" id="script-filter" placeholder="Filter by speaker, emotion or text"></div>
     <div id="script-lines" style="max-height:60vh;overflow-y:auto;border:1px solid var(--border);border-radius:10px">
       ${data.lines.map((l, i) => `<div class="sline" style="grid-template-columns:44px 150px 90px minmax(0,1fr)">
         <span class="ix">${i}</span><span class="sp"><span>${esc(l.speaker)}</span></span><span><span class="tag">${esc(l.emotion || "-")}</span></span>
-        <span>${esc(l.text)}${l.direction ? `<span class="dir">${esc(l.direction)}</span>` : ""}</span></div>`).join("")}
+        <span>${esc(spoken(i))}${spoken(i) !== l.text ? ` <span class="tag accent">rewritten</span><span class="dir" style="text-decoration:line-through">${esc(l.text)}</span>` : ""}${stale.has(i) ? ` <span class="tag warn" title="The accepted rewrite for this line no longer matches it, so the original is narrated.">edit not applied</span>` : ""}${l.direction ? `<span class="dir">${esc(l.direction)}</span>` : ""}</span></div>`).join("")}
     </div></div>`);
   const input = el.querySelector("#script-filter");
   input.addEventListener("input", () => {

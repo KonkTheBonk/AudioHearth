@@ -103,6 +103,48 @@ def _line_sentence_emotions(line: dict) -> list:
     return list(zip(sentences, tags))
 
 
+# A script line with nothing to speak: no letter or digit in it. The chunker
+# turns a scene-break marker into a NARRATOR line ("***"), and a beat of
+# silence into a character's "..." -- and narration used to send them to the
+# TTS like any line. Breeze cannot end a clip with no words in it: "***" ran
+# into its runaway cap on every seed and as a plain clone, on every render of
+# the chapter (2026-10-09/10), and the chapter was assembled without it.
+SCENE_BREAK = "scene"
+_SEPARATOR = re.compile(r"^\s*(?:[*_~=#\-]\s*){3,}$")
+
+
+def is_silent(text: str) -> bool:
+    return not any(c.isalnum() for c in (text or ""))
+
+
+def fold_silent_lines(lines: list) -> list:
+    """`lines` without the ones there is nothing to speak in, each folded into
+    the pause before the next spoken line: a separator ("***", "* * *",
+    "---") makes it a scene break (`paragraph_break` = SCENE_BREAK), anything
+    else ("...", a lone dash) a paragraph break. A chapter mark on a dropped
+    line moves to the next one, so no chapter loses its start. Never mutates
+    `lines`; a trailing silent line just ends the chapter."""
+    out, pause, chapter = [], None, None
+    for line in lines:
+        text = line.get("text") or ""
+        if is_silent(text):
+            if _SEPARATOR.match(text) or pause == SCENE_BREAK:
+                pause = SCENE_BREAK
+            else:
+                pause = True
+            chapter = chapter or line.get("chapter_start")
+            continue
+        if pause is not None or chapter:
+            line = dict(line)
+            if pause == SCENE_BREAK or (pause and not line.get("paragraph_break")):
+                line["paragraph_break"] = pause
+            if chapter and not line.get("chapter_start"):
+                line["chapter_start"] = chapter
+            pause, chapter = None, None
+        out.append(line)
+    return out
+
+
 def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars: int = MAX_CHARS,
                        min_chars: int = 0) -> list:
     """Expand a chapter's script lines into (sentence, speaker, emotion)
@@ -132,7 +174,8 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
 
     Returns [(text_chunk, speaker, emotion, paragraph_break), ...] in
     original document order. `paragraph_break` is the flag from the script
-    line the chunk STARTS at -- assembly needs to know whether a chunk opens
+    line the chunk STARTS at (SCENE_BREAK for a scene break, which also
+    always opens a chunk -- see fold_silent_lines) -- assembly needs to know whether a chunk opens
     a new paragraph in the source, and that is only knowable here, where
     lines are still identifiable before being merged into chunks. Absent from
     older scripts, in which case it is False throughout and pacing falls back
@@ -148,9 +191,11 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
         # Only the FIRST sentence of a line can open a paragraph; the rest
         # continue it.
         first = True
+        opens = line.get("paragraph_break")
+        opens = SCENE_BREAK if opens == SCENE_BREAK else bool(opens)
         for sentence, emotion in _line_sentence_emotions(line):
             units.append((sentence, speaker, emotion,
-                          bool(line.get("paragraph_break")) and first,
+                          opens if first else False,
                           pending_chapter if first else None))
             first = False
         pending_chapter = None
@@ -188,8 +233,9 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
             # began up to ~300 characters early: in the m4b, and in the
             # per-chapter export, which cut the previous chapter's last words
             # into the next file (issue #59).
+            # A scene break likewise: merged, its pause would vanish.
             boundary_changed = (speaker != current_speaker or emotion != current_emotion
-                                or pending_chapter is not None)
+                                or pending_chapter is not None or pending_break == SCENE_BREAK)
             if boundary_changed:
                 flush()
                 current_text = piece
@@ -259,6 +305,7 @@ def _absorb_stubs(chunks: list, min_chars: int, max_chars: int) -> list:
                 and chunks[j][1] == speaker
                 and len(text) + 1 + len(chunks[j][0]) <= max_chars
                 and not chunks[max(i, j)][4]
+                and chunks[max(i, j)][3] != SCENE_BREAK
             ]
             if not candidates:
                 continue

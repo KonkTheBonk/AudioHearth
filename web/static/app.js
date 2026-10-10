@@ -716,6 +716,7 @@ document.getElementById("advanced-prompts-btn").addEventListener("click", showPr
 
 const PACING_FIELDS = [
   ["gap_paragraph_ms", "Paragraph break", "A new paragraph in the source text"],
+  ["gap_scene_break_ms", "Scene break", "A scene-break line in the source (***), which is never spoken"],
   ["gap_narrator_switch_ms", "Narrator handoff", "Character to narrator, or back"],
   ["gap_speaker_change_ms", "Speaker change", "A different character takes over"],
   ["gap_same_speaker_ms", "Same speaker", "Same voice continuing"],

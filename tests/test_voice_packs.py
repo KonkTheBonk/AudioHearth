@@ -460,7 +460,7 @@ def test_narration_asks_for_a_seed_when_nothing_can_be_recovered():
     import narration
     root, _ = sandbox(pack_name="Oracle")
     characters = [{"name": "Ghost", "aliases": [], "chapters_present": ["Book 1 1"]}]
-    lines = [{"speaker": "GHOST", "text": "...", "emotion": "neutral"}]
+    lines = [{"speaker": "GHOST", "text": "Boo.", "emotion": "neutral"}]
     out = narration.resolve_chapter_units(BOOK, "Book 1 1", lines, characters, set(),
                                           presence={"Ghost": {"Book 1 1"}})
     assert "Ghost" in out["blocked"], out

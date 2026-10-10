@@ -30,6 +30,36 @@ def _lines():
     ]
 
 
+def test_a_line_with_nothing_to_speak_becomes_a_pause():
+    """"***" went to Breeze as a narrator line and ran away on every seed and
+    as a plain clone (chapter Book 1 28, 2026-10-10); the chapter was
+    assembled without it, on every render."""
+    lines = [{"speaker": "NARRATOR", "text": "I groaned. Load.", "emotion": "neutral"},
+             {"speaker": "NARRATOR", "text": "***", "emotion": "neutral"},
+             {"speaker": "YULA", "text": "Ronald, wait!", "emotion": "tense", "paragraph_break": True},
+             {"speaker": "YULA", "text": "\u2026", "emotion": "neutral"},
+             {"speaker": "NARRATOR", "text": "She stared.", "emotion": "neutral"},
+             {"speaker": "NARRATOR", "text": "* * *", "emotion": "neutral", "chapter_start": "29"},
+             {"speaker": "NARRATOR", "text": "Morning came.", "emotion": "neutral"}]
+    folded = text_chunking.fold_silent_lines(lines)
+    assert [l["text"] for l in folded] == ["I groaned. Load.", "Ronald, wait!", "She stared.", "Morning came."]
+    assert [l.get("paragraph_break") for l in folded] == [None, "scene", True, "scene"]
+    assert folded[3]["chapter_start"] == "29", "a chapter mark on a dropped line moves to the next one"
+    assert lines[1]["text"] == "***" and "paragraph_break" not in lines[4], "the input is not mutated"
+    chunks = text_chunking.chunk_script_lines(folded, min_chars=60)
+    assert [c[0] for c in chunks] == ["I groaned. Load.", "Ronald, wait!", "She stared.", "Morning came."], \
+        "a stub is never merged across a scene break"
+    assert chunks[3][3] == "scene" and chunks[3][4] == "29"
+
+
+def test_a_scene_break_opens_a_chunk_even_in_one_voice():
+    lines = [{"speaker": "NARRATOR", "text": "The day ended.", "emotion": "neutral"},
+             {"speaker": "NARRATOR", "text": "---", "emotion": "neutral"},
+             {"speaker": "NARRATOR", "text": "Morning came.", "emotion": "neutral"}]
+    chunks = text_chunking.chunk_script_lines(text_chunking.fold_silent_lines(lines))
+    assert [(c[0], c[3]) for c in chunks] == [("The day ended.", False), ("Morning came.", "scene")], chunks
+
+
 def test_the_heading_starts_its_own_chunk_and_takes_the_mark():
     for min_chars in (0, 50):
         chunks = text_chunking.chunk_script_lines(_lines(), min_chars=min_chars)

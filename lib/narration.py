@@ -1556,7 +1556,7 @@ def resolve_chapter_units(book_name: str, label: str, lines: list, characters: l
     char_by_name = {c["name"]: c for c in characters}
     speaker_map, unmatched = speaker_map_for(book_name, label, lines, characters, presence)
 
-    merged = text_chunking.chunk_script_lines(lines, min_chars=min_chunk_chars())
+    merged = text_chunking.chunk_script_lines(text_chunking.fold_silent_lines(lines), min_chars=min_chunk_chars())
 
     blocked = {}
     units = []

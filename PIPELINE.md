@@ -208,9 +208,12 @@ Breeze doesn't need this step. It takes the delivery as a text direction when it
 | same speaker, mid-paragraph | shortest |
 | speaker change | a beat, so a reply reads as a reply |
 | character ↔ narrator | longer; listeners lose this boundary most easily |
-| paragraph or scene break | longest; it makes prose structure audible |
+| paragraph break | long; it makes prose structure audible |
+| scene break | longest |
 | an interruption | tiny, because it cuts in |
 | a line trailing off | long, to let it hang |
+
+A script line with nothing to speak in it (`***`, `* * *`, a lone `…`) is never sent to the TTS: a separator becomes a scene-break pause before the next line, anything else a paragraph pause.
 
 Every value is a per-book setting (`pacing.json`), tuned by ear on one series. Clips get short fades at their edges. Crossfades between clips were rejected, because overlapping two voices smears the boundary pacing exists to make clear.
 

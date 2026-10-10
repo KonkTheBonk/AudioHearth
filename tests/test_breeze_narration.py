@@ -302,6 +302,52 @@ def test_the_direction_cfg_is_checked():
         raise AssertionError(f"direction cfg {bad!r} accepted")
 
 
+def test_a_scene_break_is_a_pause_never_a_clip():
+    import pacing
+    lines = [_line("NARRATOR", "I groaned and pulled up the system again. Load."),
+             _line("NARRATOR", "***", direction="A short, deliberate pause."),
+             _line("ANNA", "Wait!", "tense", "Urgent and strained.")]
+    with _project(lines) as (project, requests):
+        result = narration.generate_chapter_narration(project, BOOK, "1", CAST)
+        assert result["status"] == "done", result
+        sent = [i["text"] for r in requests for i in r["items"]]
+        assert "***" not in sent and len(sent) == 2, sent
+        units = _units(lines)["units"]
+        assert units[1]["paragraph_break"] == "scene"
+    gap = pacing.gap_for({"speaker": "NARRATOR", "text": "Load."}, {"speaker": "ANNA", "paragraph_break": "scene"},
+                         pacing.DEFAULTS)
+    assert gap == (pacing.DEFAULTS["gap_scene_break_ms"], "scene break"), gap
+
+
+def test_the_script_dialog_shows_what_is_narrated():
+    """It showed the chunker's file only, so a chapter narrated with its
+    accepted rewrites looked untouched (Book 1 9-10, 2026-10-10)."""
+    import config
+    import script_enhancement as se
+    import server
+    lines = [_line("NARRATOR", "[ System Notification ] Damage Received: -1 HP"),
+             _line("ANNA", "Wait!", "tense", "Urgent."),
+             _line("NARRATOR", "She left.")]
+    with _project(lines) as (project, requests):
+        vault = config.vault_path()
+        accepted = se.patch_dir(vault, BOOK, "accepted") / "Chapter 1.json"
+        accepted.parent.mkdir(parents=True, exist_ok=True)
+        accepted.write_text(json.dumps({"changes": {
+            "0": {"base_sha": se._text_sha(lines[0]["text"]), "before": lines[0]["text"],
+                  "after": "System Notification Damage Received: minus one hit point"},
+            "2": {"base_sha": se._text_sha("She walked away."), "before": "She walked away.", "after": "She went."},
+        }}), encoding="utf-8")
+        saved = config.book_name
+        config.book_name = lambda: BOOK
+        try:
+            data = server.chunking_script("1")
+        finally:
+            config.book_name = saved
+        assert [l["text"] for l in data["lines"]] == [l["text"] for l in lines], "the file is still returned as it is"
+        assert data["narrated"] == ["System Notification Damage Received: minus one hit point", "Wait!", "She left."]
+        assert data["stale"] == [2], data["stale"]
+
+
 def test_no_cfg_goes_below_two():
     try:
         audio_setup.validate("breeze", {"cards": {"breeze-tts": {"enabled": True}}, "direction_cfg": 1.5})

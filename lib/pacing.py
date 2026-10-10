@@ -50,6 +50,7 @@ DEFAULTS = {
     "gap_speaker_change_ms": 380,   # a different voice takes over
     "gap_narrator_switch_ms": 420,  # character <-> narrator: enforce the handoff
     "gap_paragraph_ms": 650,        # a paragraph break in the source
+    "gap_scene_break_ms": 1400,     # a scene break ("***") in the source
     "gap_trailing_off_ms": 700,     # previous line ended in an ellipsis
     "gap_interrupted_ms": 60,       # previous line was cut off mid-word
     "silence_floor": 0.02,     # fraction of peak counted as "not speech"
@@ -132,6 +133,8 @@ def gap_for(previous: dict, current: dict, settings: dict) -> tuple:
     """
     if previous is None:
         return 0, "chapter start"
+    if current.get("paragraph_break") == "scene":      # text_chunking.SCENE_BREAK
+        return settings["gap_scene_break_ms"], "scene break"
 
     prev_text = (previous.get("text") or "").rstrip()
     if prev_text.endswith(("—", "--", "–")):

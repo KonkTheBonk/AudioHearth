@@ -189,7 +189,7 @@ def resolve_units(book_name: str, label: str, lines: list, characters: list, reg
     # fallback direction (merged by the chunker), or one line with its own
     # direction (split only if too long).
     segments, run, run_instruction = [], [], None
-    for line in lines:
+    for line in text_chunking.fold_silent_lines(lines):
         character_name = speaker_map.get(line["speaker"])
         instruction, own = instruction_for(line, narrator=character_name == narrator)
         if run and (own or instruction != run_instruction):

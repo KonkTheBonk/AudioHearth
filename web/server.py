@@ -4265,7 +4265,13 @@ class NarrationGenerateRequest(BaseModel):
 @app.get("/api/chunking/script")
 def chunking_script(label: str):
     """One unit's chunked script, for spot-checking in the UI rather than
-    opening the JSON on disk. Read-only."""
+    opening the JSON on disk. Read-only.
+
+    `lines` is the chunker's file as it is; rewrites never touch it. What is
+    NARRATED is that file with the accepted rewrites (and, on Breeze, the
+    vocal events) applied -- `narrated`, one text per line, and `stale`, the
+    lines whose accepted edit no longer applies. The dialog showed only the
+    file, so a rewritten chapter looked untouched (2026-10-10)."""
     name = config.book_name()
     path = scene_chunking.resolve_script_path(config.vault_path(), name, label)
     if path is None:
@@ -4277,7 +4283,15 @@ def chunking_script(label: str):
     speakers = {}
     for line in lines:
         speakers[line.get("speaker")] = speakers.get(line.get("speaker"), 0) + 1
-    return {"label": label, "line_count": len(lines), "lines": lines,
+    narrated, stale = None, []
+    try:
+        flat = narration._read_script(config.vault_path(), name, label)
+        if len(flat) == len(lines):          # a rewrite never adds or drops a line
+            narrated = [str(l.get("text") or "") for l in flat]
+        stale = narration.stale_patch_entries(config.vault_path(), name, label)
+    except Exception:
+        pass                                 # not narratable yet: the file is all there is
+    return {"label": label, "line_count": len(lines), "lines": lines, "narrated": narrated, "stale": stale,
             "speakers": sorted(speakers.items(), key=lambda kv: -kv[1])}
 
 
