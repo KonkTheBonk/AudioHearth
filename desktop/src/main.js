@@ -515,6 +515,11 @@ async function doRunUpdate() {
       startStudio: () => startUpdatedStudio(install), startWorker: () => startWorker(install, { forUpdate: true }) });
     w.stamp();
   } catch (e) {
+    if (e.storage) {
+      // Refused before anything changed (Wizard.update's space check).
+      return failed("Not enough disk space for the update", `${e.message}\n\nNothing was changed. Free space on that disk, then use Check for updates again.`,
+        { canOpenLog: false });
+    }
     return failed("The update did not finish", `${e.message}\n\nThe update is incomplete. Books, voices, setups and models are kept. Retry resumes the saved update and repeats the required checks; Check for updates also offers that retry.`,
       { canOpenLog: false, retryUpdate: true });
   }

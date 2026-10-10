@@ -85,13 +85,15 @@ authorized disposable environment and is not implied by the fixture results.
 
 ## Integration touchpoints and limitations
 
-- H1 retains ownership of `Wizard.update()` and all update state/orchestration. This PR deliberately leaves that
-  method untouched. `await wizard.storagePreflight()` is available for H1/coordinator integration **before the
-  first update mutation**; save the returned report and reject `insufficient` while retaining H1's persisted retry
-  state. Estimates already reserve space for new images alongside old update images. The direct Check-for-updates
-  path does not call this new helper yet; that integration must be reviewed after the batch handoffs.
+- Update integration (after H1 merged): `Wizard.update()` runs `storagePreflight()` FIRST on every attempt, a
+  fresh one or a resume of H1's `updatePending` journal, before the journal, any pull or any file write. The report
+  is saved as `setup.json.storage`. `insufficient` throws an error carrying `storage`, and `main.js` reports it as
+  "Not enough disk space for the update. Nothing was changed." with no log button. `unknown` continues with a
+  progress note. A journal already written stays in place, so a retry after freeing space resumes it. Tests:
+  `desktop/test/update-recovery.test.js` ("an update that cannot fit fails before the journal, pulls or file
+  writes", "the space check runs first on every attempt, and unknown capacity continues with a note").
 - Shared wizard edits are limited to the storage import, folders/preflight, install capacity entry, and model
-  download/repair entry. `main.js` changes only the setup `models` IPC handler; preload changes only that bridge.
+  download/repair entry. `main.js` changes the setup `models` IPC handler and the update-failure message; preload changes only that bridge.
   H1 update recovery and H6 launcher/sandbox edits should remain independently applicable.
 - H7 can include the two new desktop test files through the existing `node --test test/` command. H8 owns broader
   user-facing installation/recovery docs and can describe the report and repair control from this evidence.

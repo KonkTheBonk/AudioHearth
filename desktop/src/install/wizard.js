@@ -287,6 +287,18 @@ class Wizard {
     const { engine, installDir } = this.state;
     let pending = this.state.updatePending;
     if (pending && pending.version !== 1) throw new Error("This update's recovery record is not supported by this app.");
+    // Space first, before the journal or any pull: an update that cannot fit
+    // fails with nothing changed. The same check as setup (storage.js), on the
+    // release being installed; capacity it cannot measure lets it continue, as
+    // setup does, and says so.
+    const capacity = await this.storagePreflight();
+    this.save({ storage: capacity });
+    if (capacity.status === "insufficient") {
+      throw Object.assign(new Error(`Not enough disk space for this update.\n${capacity.messages.join("\n")}`), { storage: capacity });
+    }
+    if (capacity.status === "unknown") {
+      onProgress({ phase: "storage", message: "Some storage capacity could not be measured; continuing without that check." });
+    }
     if (!pending) {
       const rendered = compose.render(this.plan());
       const diff = updates.changes(rendered, installDir);
