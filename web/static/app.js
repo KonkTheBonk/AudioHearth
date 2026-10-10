@@ -3641,6 +3641,7 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actio
   }
   const summaries = [];
   const startedAt = Date.now();
+  let baseline = null;   // {skipped, total} from a resumable stage's start event
   // Per-unit sub-progress, one entry per in-flight worker.
   const subProgress = new Map();
   let subEl = null;
@@ -3705,20 +3706,25 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actio
     if (progressEl && event.total) {
       exitIndeterminate();
       progressEl.classList.remove("ab-progress--indeterminate");
-      progressEl.max = event.total;
-      progressEl.value = event.current || 0;
+      // Measured from the baseline a resumable stage declares (`skipped`),
+      // as the v2 dock does: already-done units are not this run's work.
+      if (typeof event.skipped === "number") baseline = { skipped: event.skipped, total: event.total };
+      else if (baseline && baseline.total !== event.total) baseline = null;
+      const skipped = baseline ? baseline.skipped : 0;
+      progressEl.max = Math.max(1, event.total - skipped);
+      progressEl.value = Math.max(0, (event.current || 0) - skipped);
       if (etaEl) {
-        const current = event.current || 0;
+        const current = Math.max(0, (event.current || 0) - skipped);
         const elapsedS = (Date.now() - startedAt) / 1000;
         // Rate is a running average over the whole job so far, not just the
         // latest event -- noisy per-unit timing (some chunks/characters take
         // far longer than others) would otherwise make the ETA jump around.
         if (current > 0 && elapsedS >= 3) {
           const rate = current / elapsedS;
-          const remainingS = Math.max(0, (event.total - current) / rate);
-          etaEl.textContent = `${current}/${event.total} · ${formatDuration(elapsedS)} elapsed · ~${formatDuration(remainingS)} left`;
+          const remainingS = Math.max(0, (progressEl.max - current) / rate);
+          etaEl.textContent = `${current}/${progressEl.max}${skipped ? ` · ${skipped} already done` : ""} · ${formatDuration(elapsedS)} elapsed · ~${formatDuration(remainingS)} left`;
         } else {
-          etaEl.textContent = `${current}/${event.total}`;
+          etaEl.textContent = `${current}/${progressEl.max}${skipped ? ` · ${skipped} already done` : ""}`;
         }
       }
     } else if (event.phase && event.phase.endsWith("_running")) {

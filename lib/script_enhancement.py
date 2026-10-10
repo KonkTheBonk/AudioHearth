@@ -985,8 +985,11 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
     if progress_callback:
         scope_note = f", {len(scoped)} of them scoped to a chapter range" if scoped else ""
         done_note = f" ({len(skipped)} already applied)" if skipped else ""
+        # current/total count every covered chapter, the ones already applied
+        # included; `skipped` is the baseline the job bar measures from.
         progress_callback({"message": f"Applying {len(prompts)} prompt(s){scope_note} over "
-                                      f"{len(todo)} of {len(labels)} chapter(s){done_note}."})
+                                      f"{len(todo)} of {len(labels)} chapter(s){done_note}.",
+                           "current": len(skipped), "total": len(covered), "skipped": len(skipped)})
 
     target_dir = patch_dir(vault_path, book_name, "pending", scope)
     if target_dir.is_dir():
@@ -1038,7 +1041,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                 progress_callback({"message": f"[{step}/{len(todo)}] {label}: "
                                               f"{result['failed_batches'] + result['refused_batches']} batch(es) "
                                               f"failed or were refused -- chapter left as it was.",
-                                   "current": step, "total": len(todo)})
+                                   "current": len(skipped) + step, "total": len(covered), "unit_done": label})
             return
         changes = chapter.changes
         if changes:
@@ -1057,12 +1060,12 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         _record_completed()
         if progress_callback:
             progress_callback({
-                # `todo`, not `labels`: with a chapter span (or chapters
-                # already applied) the loop only visits these, so counting
-                # against the whole book would stall the progress bar at
-                # 31/61 and read as a run that died halfway.
+                # `covered`, not `labels`: with a chapter span the loop only
+                # visits the covered chapters, so counting against the whole
+                # book would stall the progress bar at 31/61 and read as a
+                # run that died halfway.
                 "message": f"[{step}/{len(todo)}] {label}: {len(changes)} line(s) rewritten.",
-                "current": step, "total": len(todo),
+                "current": len(skipped) + step, "total": len(covered), "unit_done": label,
             })
 
     def batches():
@@ -1116,6 +1119,9 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                 refused_before = chapter.refused
                 chapter.add(future)
                 seen += 1
+                if progress_callback and chapter.left:
+                    # The chapter's share of the job bar while it is in flight.
+                    progress_callback({"unit": label, "current": chapter.seen, "total": len(chapter.batches)})
                 if chapter.refused > refused_before:
                     refused += 1
                     first_refusal = first_refusal or chapter.refusal_text

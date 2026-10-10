@@ -1170,7 +1170,9 @@ def run_phase_a(
     progress_callback({
         "message": f"Running Phase A across {len(units)} extraction unit(s) with {workers} parallel worker(s)"
                     f"{f' ({skipped} already done, skipped)' if skipped else ''}...",
-        "current": completed, "total": len(units),
+        # `skipped`: the baseline the job bar measures from (jobs.js) --
+        # already-done units count in current/total, not in this run's work.
+        "current": completed, "total": len(units), "skipped": skipped,
     })
 
     def process(unit, known_characters):

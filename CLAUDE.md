@@ -476,6 +476,12 @@ back. Constraints that make it safe:
 SSE, so a page reload re-attaches instead of losing the run. One job per book at a time
 (`BookBusyError` → 409). Cancellation is cooperative and checked at chunk/unit boundaries.
 
+Progress events (2026-10-10): `current`/`total` count every unit, already-done ones included (the classic chunk-status
+line reads them that way); a resuming stage's start event adds `skipped` (the baseline the bar measures from -- Phase A,
+chunking, rewrite pass, batch narration); a unit's own steps carry `unit` (+ `done` when sent as a step STARTS) and are
+its in-flight fraction; a completion carries `unit_done`. The bar (`jobs.js` `progress()`) = (current - skipped +
+in-flight) / (total - skipped); a later event with another `total` drops the baseline (next phase).
+
 `lib/code_version.py` snapshots every source file at import and reports on `/api/status` when the
 running process is older than the code on disk — Python loads a module once, so an edit lands
 invisibly in a running server, and long jobs are exactly where that hurts.
