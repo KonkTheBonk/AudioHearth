@@ -164,6 +164,31 @@ def test_inherited_worker_configuration_never_contacts_sentinel():
             raise AssertionError("inherited worker settings reached the sentinel")
 
 
+def test_registered_fixture_listener_is_allowed_but_closed_socket_is_not():
+    status, report = _aggregate("""
+        import socket, sys
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        address = listener.getsockname()
+        sys._hardening_fixture_listeners.add(listener)
+        with socket.create_connection(address, timeout=1) as client:
+            accepted, _ = listener.accept()
+            accepted.close()
+        listener.close()
+        # Keeping a closed object registered must not authorize the old port.
+        try:
+            socket.create_connection(address, timeout=1)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("closed fixture authorized a connection")
+    """)
+    result = report["results"][-1]
+    assert status == 1 and result["exit_code"] == 0, report
+    assert result["status"] == "isolation-failed", result
+
+
 def test_discovery_requires_convention_and_retains_missing_required_files():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

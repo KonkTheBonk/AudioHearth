@@ -3,6 +3,7 @@
 Run with the project's Python environment. Node is needed for the two real
 desktop probe contract checks. All data is synthetic, all paths temporary.
 """
+# hardening-gate: isolated
 import base64
 import json
 import os
@@ -151,6 +152,8 @@ def fixture_http():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
+    allowed = getattr(sys, "_hardening_fixture_listeners", set())
+    allowed.add(sock)
     config = uvicorn.Config(server.app, log_level="critical", access_log=False,
                             lifespan="off", timeout_graceful_shutdown=1)
     http_server = uvicorn.Server(config)
@@ -165,6 +168,7 @@ def fixture_http():
     finally:
         http_server.should_exit = True
         thread.join(5)
+        allowed.discard(sock)
         sock.close()
         assert not thread.is_alive(), "fixture HTTP server did not stop"
 

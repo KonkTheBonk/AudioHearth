@@ -114,3 +114,15 @@ confirming those overrides are discarded before server import.
 No live books, workers, model services, Docker/Podman engines, deployed health
 checks, Cloudflare tunnel, GPU hardware, AppImage, or clean-machine setup was
 used. These environmental acceptance checks remain unperformed.
+
+## Coordinator integration — 2026-10-11
+
+Rebased onto main `57a96f6` together with C0. The boundary script is now selected by
+`run_hardening_tests.py` through its explicit isolation marker. Its real HTTP checks
+register only their own allocated loopback listener with the Python guard; unregistered
+listeners remain denied, and closing the fixture revokes access. All environment roots
+remain synthetic. Earlier counts above describe the worker's original baseline.
+The user has authorized publishing and merging H5, superseding the earlier keep-local choice.
+
+Coordinator gate: 19/19 checks passed, including all seven H5 boundary tests, seven original identity tests,
+nine C0 recovery tests and 202 desktop tests. No GPU/real-service/package acceptance is claimed.

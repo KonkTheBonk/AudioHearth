@@ -5,10 +5,30 @@ from pathlib import Path
 from importlib.machinery import PathFinder
 
 
+# Explicitly registered, currently open listeners created by a fixture itself.
+# Register the socket object, not a port that could later belong to a real service.
+_fixture_listeners = set()
+
+
+def _fixture_address(address):
+    for listener in tuple(_fixture_listeners):
+        try:
+            bound = listener.getsockname()
+            if bound[0] == "127.0.0.1" and tuple(address) == bound:
+                return True
+        except OSError:
+            pass  # A closed fixture never authorizes a reused port.
+    return False
+
+
 def _audit(event, args):
-    # TestClient uses ASGI in memory. Selected Python fixtures need no sockets,
-    # including loopback: a live worker can be running there too.
+    # Default deny includes loopback: a live worker can be running there too.
+    # H5 registers its own ephemeral listener for the real desktop HTTP probe.
     blocked = event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"}
+    if event == "socket.connect":
+        blocked = not _fixture_address(args[1])
+    elif event == "socket.getaddrinfo":
+        blocked = not _fixture_address(args[:2])
     if event == "subprocess.Popen":
         executable = Path(os.fsdecode(args[0]))
         if executable.is_absolute() and executable.name in {"docker", "podman", "docker-compose", "podman-compose"}:
@@ -24,6 +44,7 @@ def _audit(event, args):
 
 if os.environ.get("HARDENING_ISOLATED") == "1":
     sys.addaudithook(_audit)
+    sys._hardening_fixture_listeners = _fixture_listeners
 
     # Some C0 API fixtures finish real in-process jobs. Their completion callback
     # otherwise tries to unload every model server, even after the job succeeds.

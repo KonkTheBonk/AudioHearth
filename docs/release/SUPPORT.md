@@ -16,7 +16,7 @@ Evidence date: **2026-10-10**. Code: `main` at `05491c28631f340b9626a3f8ada4034e
 | Rootless Podman + podman-compose | Wizard/runtime/controller/Compose paths and fake lifecycle tests exist. | Implemented/developer-used; real-engine candidate acceptance pending, including engine failure/unknown stop behavior. |
 | Fedora, Debian/Ubuntu, Arch families | `engine.js` selects guidance by OS family; synthetic prerequisite tests exist. | Guided commands implemented; host package/runtime/bootstrap acceptance pending. No certified distribution/version range. |
 | Worker role and remote cards | Agent, token, mirrored project roots and separate wizard role exist. | Implemented; real reconnect/reboot/update and two-project isolation acceptance pending. Token handling is not a substitute for host/network acceptance. |
-| Protected read-only web sharing | `web/access.py` implements password/link and read-only controls. | Implemented; the public identity boundary (H5) is not done, and protected desktop adoption needs it plus acceptance. |
+| Protected read-only web sharing | `web/access.py` implements password/link and read-only controls. | Existing password/link protection is regression-covered by H5, including spoofed headers and the desktop locked state; deployed sharing acceptance remains pending. |
 | AppImage on Linux | `desktop/package.json` has an AppImage build target; the project-owned launcher checks the sandbox on every launch and asks before continuing without it (H6, 19 fixture tests); `build/verify-appimage.cjs` checks the packaged launcher. Historical prerelease assets exist. | Build path and sandbox handling implemented; mounted-launch acceptance on allowed and blocked hosts, and FUSE, pending. |
 | Source web / Electron development | `run.sh`, Python dependencies and desktop scripts inspected. | Documented development route; no fresh dependency install/server launch recorded. Does not install a runtime for users. |
 | CPU-only full wizard installation | Wizard requires compatible cards and selected LLM/TTS kinds. | No certified CPU-only wizard route. External endpoints/source experiments do not establish one. |
@@ -45,10 +45,10 @@ Merged means implemented and covered by fixture tests in the gate below; it does
 | H2 model integrity + repair UI | Merged. Pinned checksums, resumable `.part` downloads; setup's **Verify and repair** passes `forceVerify: true`, one model operation at a time. | C4 with production-size models. A repair entry for a finished install that does not go through Install again. |
 | H3 lifecycle | Merged. Ownership kept when a stop can't be confirmed; descendants of `run.sh` stopped; a server left running by the other mode (checkout vs stack) blocks a second start with the command to stop it. | B2 on a real engine. |
 | H4 storage | Merged. Per-location capacity on the actual filesystems (models, images, engine temp/runtime, books), shared disks summed, unknown reported as unknown; setup blocks a known shortage, and every update checks first. | C3 on real separate disks; Docker containerd stores stay unknown. |
-| H5 identity boundary | Pending. | Minimal unauthenticated discovery with protected details; container health and desktop adoption without spoofable header trust; B3. |
+| H5 identity boundary | Existing protection verified by regression tests; no production authentication change needed. | B3 on the deployed candidate; read-only alone is not authentication. |
 | H6 sandbox | Merged. A blocked sandbox is a strong recommendation: the user picks fix / check again / continue (with **Never ask me again**) / quit; nothing starts before the answer. | C1 on allowed and blocked hosts. |
 | H7 regression gate | Merged. `scripts/run_hardening_tests.py`; `npm test` runs `node --test test/*.test.js`. | A CI run when one is wanted (workflow is dispatch-only). |
-| C0 interrupted voice transfer | Pending. A transfer left `pending` by a restart has no Retry (only `failed` does). | Truthful recovery of an idle `pending` transfer without duplicating an active one; D6. |
+| C0 interrupted voice transfer | Idle pending/failed transfers expose Retry; the route rechecks the marker after book reservation under the cast lock. | D6 on the candidate; fixture restart/duplicate/failure recovery is covered. |
 | Graphical prerequisite bootstrap | Not planned for this batch. The wizard only shows runtime/toolkit/group commands. | Separate OS-specific work. |
 | Settings file location | Resolved, no change needed. The server reads `state/web/config.json`, which setup and updates never write. Setup's `state/config.json` is unused by the server: the projects root comes from `AUDIOBOOK_PROJECTS_ROOT`. | Optionally stop generating the unused file. |
 
@@ -64,3 +64,10 @@ On `main` at `05491c2` (tested at the identical tree `b758a6a`, 2026-10-10, in a
 **No GPU, model service, real container engine, AppImage build or launch was involved.** The hardware, package, real-model and clean-machine rows in the [candidate template](CANDIDATE_ACCEPTANCE.md) remain NOT RUN.
 
 H8's original audit, on the earlier baseline `4430895`, ran 60 desktop fixtures (pass). `npm test` failed there with `MODULE_NOT_FOUND`, because the script then used the directory form `node --test test/`. H7 fixed the script. GitHub and anonymous registry checks under [visibility](#distribution-visibility) read only metadata.
+
+## User verification — 2026-10-11
+
+The owner reports verifying the new server/client functionality with 0.4.2. Record this as
+user-tested functionality, not an independently witnessed clean-install, sandbox, or recovery
+matrix pass. C0/H5 were not part of that published version. Current integration evidence is in
+[the Codex batch ledger](../codex/BATCH_STATUS.md).
