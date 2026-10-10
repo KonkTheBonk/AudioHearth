@@ -5131,6 +5131,9 @@ class RunEnhancementsRequest(BaseModel):
     reasoning_effort: str = "none"
     force: bool = False  # discard an unreviewed pending result and re-run
     scope: str = "both"  # which layer's prompts run, into which pending set
+    # Re-run every covered chapter, even those the pass was already applied
+    # to unchanged (script_enhancement.plan) -- e.g. to redo it with thinking.
+    all: bool = False
 
 
 @app.get("/api/enhancements")
@@ -5301,6 +5304,7 @@ def run_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
         return script_enhancement.run_all(
             vault, name, labels, progress_callback=progress_callback, cancel_event=cancel_event,
             reasoning_effort=req.reasoning_effort, model=req.model, workers=workers, scope=scope,
+            rerun_all=req.all,
         )
 
     projects.record_stage(projects.active_project(), "enhance",

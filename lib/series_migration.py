@@ -140,8 +140,10 @@ def _rewrite_layer_dirs(vault_path: Path, book_name: str) -> list:
 
 def _relabel_rewrite_layers(vault_path: Path, book_name: str, label_map: dict) -> int:
     """After the renames: the labels written INSIDE the rewrite layers -- each
-    patch file's own "label", the pending run's `_covered.json` lists, and the
-    chapter span of every prompt. Returns how many files changed."""
+    patch file's own "label", the pending run's `_covered.json` lists, the
+    applied ledgers' keys and the chapter span of every prompt. Returns how
+    many files changed. A relabelled unit's text usually changed too, so its
+    ledger entry stops matching and the next pass redoes it -- correct."""
     changed = 0
 
     def rewrite(path: Path, edit) -> None:
@@ -166,6 +168,14 @@ def _relabel_rewrite_layers(vault_path: Path, book_name: str, label_map: dict) -
         data[:] = [label_map.get(label, label) for label in data]
         return True
 
+    def ledger_keys(data):
+        if not isinstance(data, dict) or not any(label in label_map for label in data):
+            return False
+        renamed = {label_map.get(label, label): entry for label, entry in data.items()}
+        data.clear()
+        data.update(renamed)
+        return True
+
     def spans(data):
         hit = False
         for prompt in data if isinstance(data, list) else []:
@@ -185,6 +195,10 @@ def _relabel_rewrite_layers(vault_path: Path, book_name: str, label_map: dict) -
         path = script_enhancement._covered_path(vault_path, book_name, scope)
         if path.is_file():
             rewrite(path, label_list)
+        for state in ("accepted", "pending"):
+            path = script_enhancement._applied_path(vault_path, book_name, state, scope)
+            if path.is_file():
+                rewrite(path, ledger_keys)
     path = script_enhancement.prompts_path(vault_path, book_name)
     if path.is_file():
         rewrite(path, spans)

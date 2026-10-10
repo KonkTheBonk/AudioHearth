@@ -2630,6 +2630,7 @@ async function loadEnhancements() {
   checkBtn.disabled = !prompts.length;
   checkBtn.title = prompts.length ? "Ask the model up front whether it will apply each prompt" : "Add a prompt first";
   state.enhanceRefused = prompts.filter(p => p.check && p.check.ok === false).map((p, i) => prompts.indexOf(p) + 1);
+  state.enhanceIncremental = data.incremental || null;
   discardBtn.disabled = !prompts.length && !pending.lines && !accepted.lines;
   discardBtn.title = discardBtn.disabled ? "Nothing to discard" : "";
 
@@ -2825,7 +2826,11 @@ document.getElementById("enhance-run-btn").addEventListener("click", async () =>
   const warn = refused.length
     ? `Pre-flight: prompt ${refused.join(", ")} was refused by the model.\nRunning anyway may leave that edit unapplied.\n\n`
     : "";
-  if (!confirm(`${warn}Apply every enabled prompt as one combined pass over the whole book?\n\nThis uses the LLM, which shares the GPU with the TTS stack -- do it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept.`)) return;
+  // Only chapters whose script, prompt or range changed since the pass was
+  // accepted run again (script_enhancement.plan); the v2 UI can force all.
+  const inc = state.enhanceIncremental;
+  const count = inc ? `\n\n${inc.to_run} of ${inc.covered} chapter(s) need this pass${inc.applied ? ` (${inc.applied} already applied)` : ""}.` : "";
+  if (!confirm(`${warn}Apply every enabled prompt as one combined pass?${count}\n\nThis uses the LLM, which shares the GPU with the TTS stack -- do it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept.`)) return;
   try {
     const { job_id } = await api("/api/enhancements/run", {
       method: "POST",

@@ -857,7 +857,7 @@ BUILT.vocal = { draw: vocalDraw, refresh: vocalRefresh, click: vocalClick };
 // =============================================================================
 // Rewrites -- plain-English edits, reviewed as a diff before they count
 // =============================================================================
-const rw = { data: null, scope: "both", open: new Set(), think: null, outcome: null };
+const rw = { data: null, scope: "both", open: new Set(), think: null, outcome: null, all: false };
 const rwScope = () => (app.backend === "breeze" ? rw.scope : "both");
 
 async function rwRefresh() {
@@ -875,9 +875,11 @@ function rwDraw() {
   const complete = (d.chunking || {}).complete !== false;
   const active = prompts.filter(x => x.enabled !== false);
   const refused = prompts.map((x, i) => (x.check && x.check.ok === false ? i + 1 : 0)).filter(Boolean);
+  const inc = layer.incremental || { covered: 0, to_run: 0, applied: 0 };
   const runBlock = !active.length ? "Enable at least one prompt first"
     : !complete ? "Finish scene chunking first -- unchunked chapters would silently be skipped"
-    : pending.lines ? `${pending.lines} rewritten lines are waiting for review. Accept or Reject them first -- running again would discard them.` : "";
+    : pending.lines ? `${pending.lines} rewritten lines are waiting for review. Accept or Reject them first -- running again would discard them.`
+    : !rw.all && inc.covered && !inc.to_run ? "Every chapter in range already has this pass, and nothing changed since. Turn on Re-run every chapter to redo it." : "";
   const chapters = d.chapters || [];
   const card = (x, i) => {
     const on = x.enabled !== false, open = rw.open.has(x.id), span = x.span || {};
@@ -925,6 +927,7 @@ function rwDraw() {
         <button class="btn sm" id="rw-add">＋ Add prompt</button>
         ${scope === "breeze" && d.vocal_events_prompt && !prompts.some(x => x.text === d.vocal_events_prompt) ? `<button class="btn sm" id="rw-add-events" title="A ready-made prompt: narration like “he said, laughing” becomes “(laugh)” on the speaker's own line">＋ Add vocal-events prompt</button>` : ""}
         <span class="spacer"></span>
+        <label class="think" title="Off: only chapters whose script, prompt text or range changed since the pass was accepted run again. On: every chapter in range, e.g. to redo the book with thinking."><button class="switch ${rw.all ? "on" : ""}" data-ro-ok id="rw-all" aria-label="Re-run every chapter"></button><span>Re-run every chapter</span></label>
         <label class="think"><button class="switch ${rw.think ? "on" : ""}" data-ro-ok id="rw-think" aria-label="Thinking"></button><span>Thinking</span></label>
         <button class="btn" id="rw-check" ${prompts.length ? "" : "disabled"} title="Ask the model up front whether it will apply each prompt">Check prompts</button>
         <button class="btn primary" id="rw-run" ${runBlock ? `disabled title="${esc(runBlock)}"` : ""} data-refused="${refused.join(",")}">${pending.lines ? "Apply prompts (review pending first)" : "Apply prompts"}</button>
@@ -1021,6 +1024,7 @@ async function rwClick(e) {
     return;
   }
   if (hit("#rw-think")) { rw.think = !rw.think; draw(); return; }
+  if (hit("#rw-all")) { rw.all = !rw.all; draw(); return; }
   if ((b = hit("#rw-check"))) {
     b.disabled = true; b.textContent = "Asking the model…";
     try { await api("/api/enhancements/check", { json: { reasoning_effort: rw.think ? "low" : "none", scope: rwScope() } }); } catch (err) { toast(err.message); }
@@ -1029,15 +1033,18 @@ async function rwClick(e) {
   }
   if ((b = hit("#rw-run"))) {
     const refused = b.dataset.refused;
+    const d = rw.data || {}, inc = (rwScope() === "breeze" ? (d.breeze || {}) : d).incremental || {};
+    const count = rw.all ? `All ${inc.covered} chapters in range run again.`
+      : `${inc.to_run} of ${inc.covered} chapters need this pass${inc.applied ? ` (${inc.applied} already applied)` : ""}.`;
     if (!(await confirmDialog({ title: "Apply every enabled prompt?", confirm: "Apply prompts",
       text: (refused ? `Pre-flight: prompt ${refused} was refused by the model; running anyway may leave that edit unapplied.\n\n` : "")
-          + "One combined pass over every chapter in range. It uses the LLM, which shares the GPUs with the TTS servers -- run it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept." }))) return;
+          + `${count} One combined pass over each. It uses the LLM, which shares the GPUs with the TTS servers -- run it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept.` }))) return;
     b.disabled = true;
-    const payload = await start("/api/enhancements/run", { reasoning_effort: rw.think ? "low" : "none", scope: rwScope() }, "enhance").catch(err => { toast(err.message); return null; });
+    const payload = await start("/api/enhancements/run", { reasoning_effort: rw.think ? "low" : "none", scope: rwScope(), all: rw.all }, "enhance").catch(err => { toast(err.message); return null; });
     const r = payload?.result || {};
     rw.outcome = r.refused ? { warn: true, html: `<b>The model refused this instruction.</b> Nothing was changed. It said: <i>${esc(r.refusal_text || "")}</i><br>Reword the prompt -- how strictly a request like this is refused depends on its wording.` }
       : payload?.status === "done" ? { warn: !!(r.refused_batches || (r.incomplete || []).length || r.rejected), html: [
-          `${r.total_changes} lines rewritten across ${(r.chapters || []).length} chapters.`,
+          `${r.total_changes} lines rewritten across ${(r.chapters || []).length} chapters.` + (r.skipped ? ` ${r.skipped} chapters already had this pass and were skipped.` : ""),
           r.refused_batches ? `<b>Partly refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, so parts of the book were left unchanged -- the diff will look fine, it will just be incomplete.` : "",
           (r.incomplete || []).length ? `<b>${r.incomplete.length} chapters were left as they were</b> because part of them failed: ${esc(r.incomplete.slice(0, 10).join(", "))}. Run the pass again for them.` : "",
           r.rejected ? `${r.rejected} rewrites were refused because they dropped words or answered for the wrong line; those lines keep their text.` : "",

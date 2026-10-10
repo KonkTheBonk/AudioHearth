@@ -505,6 +505,7 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   `strip_echoed_prefix(before=)` + `_requote_text_values` undo it. `_covered.json` lists only chapters a run COMPLETED (#71); `validation.rewrite_problems`
   (>4 words dropped with nothing in their place, or reads like a neighbouring line) is checked at generation AND in
   `flatten()` (#46). Substitutions must keep passing -- calibrated on Brightblade's 444 accepted entries.
+- **Incremental rewrite pass** (2026-10-10): `script/patches/<scope>/{pending,accepted}/_applied.json` = {label: instruction_sha (of THAT chapter's built instruction), source_sha (lines read; Breeze = flattened accepted both)}. Pending entries are written with `_covered.json`, merged into accepted on `accept()`, dropped on `reject()` (which now also drops `_covered.json`) and `discard_all()`. `plan()` skips matching chapters; `rerun_all` / request `all` runs everything. Books without a ledger run in full once.
 - **EPUB:** `extract_epub` walks `book.spine` and matches TOC on the full path (#65/#66).
 
 ## Working in this repo

@@ -72,9 +72,12 @@ def test_accepting_a_cancelled_run_keeps_the_chapters_it_never_reached():
 
 
 def test_a_chapter_with_a_failed_or_refused_batch_is_left_as_it_was():
-    vault = _project({"1": ["Feck, one."], "2": ["Feck, two."]})
-    kept = _accepted(vault, "1", "Feck, one.", "Darn, one.")
     for failure in ("raise", "refuse"):
+        # A fresh book each time: the second run would otherwise skip chapter
+        # 2, already applied by the first (the incremental rewrite pass).
+        vault = _project({"1": ["Feck, one."], "2": ["Feck, two."]})
+        kept = _accepted(vault, "1", "Feck, one.", "Darn, one.")
+
         def batch(lines, b, instruction, effort, model, scope="both", failure=failure):
             if lines[0]["text"] == "Feck, one.":
                 if failure == "raise":

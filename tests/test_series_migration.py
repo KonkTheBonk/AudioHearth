@@ -124,6 +124,9 @@ def test_relabel_moves_every_rewrite_layer():
                     json.dumps({"label": label, "changes": {"0": {"text": "x"}}}), encoding="utf-8")
         for pending in (patches / "pending", patches / "breeze" / "pending"):
             (pending / "_covered.json").write_text(json.dumps(["Book 1 42", "Book 1 43-44"]))
+        ledgers = [layer / "_applied.json" for layer in layers[:2] + layers[3:5]]
+        for ledger in ledgers:
+            ledger.write_text(json.dumps({"Book 1 42": {"source_sha": "a"}, "Book 1 43-44": {"source_sha": "b"}}))
         (book / "enhancement_prompts.json").write_text(json.dumps([
             {"id": "a", "text": "t", "span": {"from": "Book 1 43-44", "to": None}},
             {"id": "b", "text": "t", "span": {"from": "Book 1 42", "to": "Book 1 43-44"}},
@@ -144,6 +147,9 @@ def test_relabel_moves_every_rewrite_layer():
         for pending in (patches / "pending", patches / "breeze" / "pending"):
             check(f"{pending.relative_to(book)}/_covered.json",
                   json.loads((pending / "_covered.json").read_text()), ["Book 1 42", "Book 1 43-45"])
+        for ledger in ledgers:
+            check(f"{ledger.relative_to(book)} keys", json.loads(ledger.read_text()),
+                  {"Book 1 42": {"source_sha": "a"}, "Book 1 43-45": {"source_sha": "b"}})
         spans = [p["span"] for p in json.loads((book / "enhancement_prompts.json").read_text())]
         check("prompt spans follow the label", spans,
               [{"from": "Book 1 43-45", "to": None}, {"from": "Book 1 42", "to": "Book 1 43-45"}, None])

@@ -361,6 +361,8 @@ def discard_all(vault_path: Path, book_name: str) -> dict:
                 for path in directory.glob("Chapter *.json"):
                     path.unlink()
                     removed += 1
+            _applied_path(vault_path, book_name, state, scope).unlink(missing_ok=True)
+        _covered_path(vault_path, book_name, scope).unlink(missing_ok=True)
     prompts_path(vault_path, book_name).unlink(missing_ok=True)
     return {"prompts_cleared": True, "enhanced_files_removed": removed}
 
@@ -420,6 +422,79 @@ def read_covered(vault_path: Path, book_name: str, scope: str = "both") -> list:
     except (json.JSONDecodeError, OSError):
         return []
     return data if isinstance(data, list) else []
+
+
+def _applied_path(vault_path: Path, book_name: str, state: str, scope: str = "both") -> Path:
+    """The ledger of what a pass was applied FROM, per chapter:
+    {label: {"instruction_sha", "source_sha", "at"}}. The pending one is
+    written as each chapter of a run completes (the same moment as
+    _covered.json), moves into the accepted one on accept(), and is dropped by
+    reject(). A covered chapter whose ACCEPTED entry still matches is skipped
+    by the next run -- see plan()."""
+    return patch_dir(vault_path, book_name, state, scope) / "_applied.json"
+
+
+def read_applied(vault_path: Path, book_name: str, state: str, scope: str = "both") -> dict:
+    path = _applied_path(vault_path, book_name, state, scope)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_applied(vault_path: Path, book_name: str, state: str, scope: str, ledger: dict) -> None:
+    path = _applied_path(vault_path, book_name, state, scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(path, json.dumps(ledger, indent=2, ensure_ascii=False))
+
+
+def _chapter_input(vault_path: Path, book_name: str, label: str, scope: str):
+    """The lines a run of `scope` reads for one chapter -- the script, or for
+    "breeze" the text the accepted "both" layer makes of it. None when the
+    script is missing or unreadable."""
+    source = vault.book_dir(vault_path, book_name) / "script" / f"Chapter {label}.json"
+    try:
+        lines = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if _scope(scope) != "both":
+        lines, _ = flatten(lines, read_patch(vault_path, book_name, "accepted", label, "both"))
+    return lines
+
+
+def _applied_entry(instruction: str, lines: list) -> dict:
+    """What a chapter's pass is computed from. The instruction is the one
+    built FOR THAT CHAPTER, so a prompt's span moving onto or off it counts;
+    the source is every field of every line read, so a re-chunk, a relabel or
+    a new accepted shared layer counts."""
+    return {"instruction_sha": _text_sha(instruction),
+            "source_sha": _text_sha(json.dumps(lines, sort_keys=True, ensure_ascii=False))}
+
+
+def plan(vault_path: Path, book_name: str, labels: list, scope: str = "both") -> dict:
+    """{"covered", "to_run", "applied"}: the chapters `scope`'s enabled prompts
+    reach, those an Apply prompts run would redo, and those it skips because
+    the accepted ledger says the pass was applied to exactly this instruction
+    and text. A book from before the ledger has none, so its first run is full."""
+    all_prompts = [p for p in read_prompts(vault_path, book_name) if prompt_scope(p) == _scope(scope)]
+    if not enabled_prompts(all_prompts):
+        return {"covered": [], "to_run": [], "applied": []}
+    covered = [lab for lab in labels if prompts_for_chapter(all_prompts, lab, labels)]
+    ledger = read_applied(vault_path, book_name, "accepted", scope)
+    applied = []
+    for label in covered:
+        entry = ledger.get(label)
+        if not isinstance(entry, dict):
+            continue
+        lines = _chapter_input(vault_path, book_name, label, scope)
+        if lines is None:
+            continue
+        current = _applied_entry(build_instruction(prompts_for_chapter(all_prompts, label, labels)), lines)
+        if all(entry.get(key) == value for key, value in current.items()):
+            applied.append(label)
+    done = set(applied)
+    return {"covered": covered, "to_run": [lab for lab in covered if lab not in done], "applied": applied}
 
 
 def _text_sha(text: str) -> str:
@@ -866,8 +941,14 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
 def run_all(vault_path: Path, book_name: str, labels: list, *,
             progress_callback=None, cancel_event=None,
             reasoning_effort: str = "none", model: str = None, workers: int = 1,
-            scope: str = "both") -> dict:
+            scope: str = "both", rerun_all: bool = False) -> dict:
     """Run the combined instruction over every chunked chapter, into PENDING.
+
+    INCREMENTAL (2026-10-10): a covered chapter the pass was already applied
+    to -- same instruction, same input, per the accepted `_applied.json` -- is
+    skipped (plan()); `rerun_all` runs every covered chapter regardless, e.g.
+    to redo the book with thinking on. Skipping is safe because accept()
+    merges per chapter and retracts only what a run completed.
 
     Only the prompts of `scope` take part, into that scope's own pending set.
     A "breeze" run starts from the text the accepted "both" layer produces, so
@@ -898,11 +979,14 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
     # chapter no prompt covers is skipped outright rather than being sent an
     # empty instruction -- which would spend a call to reliably change nothing.
     covered = [lab for lab in labels if prompts_for_chapter(all_prompts, lab, labels)]
+    skipped = [] if rerun_all else plan(vault_path, book_name, labels, scope)["applied"]
+    todo = [lab for lab in covered if lab not in set(skipped)]
     scoped = [p for p in prompts if (p.get("span") or {}).get("from") or (p.get("span") or {}).get("to")]
     if progress_callback:
         scope_note = f", {len(scoped)} of them scoped to a chapter range" if scoped else ""
+        done_note = f" ({len(skipped)} already applied)" if skipped else ""
         progress_callback({"message": f"Applying {len(prompts)} prompt(s){scope_note} over "
-                                      f"{len(covered)} of {len(labels)} chapter(s)."})
+                                      f"{len(todo)} of {len(labels)} chapter(s){done_note}."})
 
     target_dir = patch_dir(vault_path, book_name, "pending", scope)
     if target_dir.is_dir():
@@ -915,12 +999,14 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
     # the accepted edits of every chapter it never reached (issue #71).
     completed = []
 
+    applied = {}
+
     def _record_completed():
         fileio.atomic_write_text(_covered_path(vault_path, book_name, scope),
                                  json.dumps(completed, indent=2, ensure_ascii=False))
+        _write_applied(vault_path, book_name, "pending", scope, applied)
     _record_completed()
 
-    script_dir = vault.book_dir(vault_path, book_name) / "script"
     tally = {"chapters": [], "total": 0, "incomplete": [], "rejected": 0, "refused": 0, "batches": 0,
              "refusal_sample": None, "finished": 0}
 
@@ -949,10 +1035,10 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             # lines, so the chapter is left out of this run entirely.
             tally["incomplete"].append(label)
             if progress_callback:
-                progress_callback({"message": f"[{step}/{len(covered)}] {label}: "
+                progress_callback({"message": f"[{step}/{len(todo)}] {label}: "
                                               f"{result['failed_batches'] + result['refused_batches']} batch(es) "
                                               f"failed or were refused -- chapter left as it was.",
-                                   "current": step, "total": len(covered)})
+                                   "current": step, "total": len(todo)})
             return
         changes = chapter.changes
         if changes:
@@ -967,37 +1053,36 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         tally["chapters"].append({"label": label, "changes": len(changes)})
         tally["total"] += len(changes)
         completed.append(label)
+        applied[label] = {**chapter.applied_from, "at": datetime.now(timezone.utc).isoformat()}
         _record_completed()
         if progress_callback:
             progress_callback({
-                # `covered`, not `labels`: with a chapter span the loop only
-                # visits the covered chapters, so counting against the whole
-                # book would stall the progress bar at 31/61 and read as a
-                # run that died halfway.
-                "message": f"[{step}/{len(covered)}] {label}: {len(changes)} line(s) rewritten.",
-                "current": step, "total": len(covered),
+                # `todo`, not `labels`: with a chapter span (or chapters
+                # already applied) the loop only visits these, so counting
+                # against the whole book would stall the progress bar at
+                # 31/61 and read as a run that died halfway.
+                "message": f"[{step}/{len(todo)}] {label}: {len(changes)} line(s) rewritten.",
+                "current": step, "total": len(todo),
             })
 
     def batches():
         """(label, chapter, batch) in book order; a chapter is read when its
         first batch is due, so a cancelled run never reads the rest."""
-        for label in covered:
-            source = script_dir / f"Chapter {label}.json"
-            if not source.is_file():
+        script_dir = vault.book_dir(vault_path, book_name) / "script"
+        for label in todo:
+            if not (script_dir / f"Chapter {label}.json").is_file():
                 continue
-            try:
-                lines = json.loads(source.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+            lines = _chapter_input(vault_path, book_name, label, scope)
+            if lines is None:
                 if progress_callback:
                     progress_callback({"message": f"{label}: script unreadable, skipped."})
                 continue
-            if scope != "both":
-                lines, _ = flatten(lines, read_patch(vault_path, book_name, "accepted", label, "both"))
             # Built PER CHAPTER, not once per run: with spans, which prompts
             # apply differs chapter to chapter, and numbering them 1..N against
             # the wrong subset would hand the model instructions it must not
             # apply here.
             chapter = _Chapter(lines, build_instruction(prompts_for_chapter(all_prompts, label, labels)))
+            chapter.applied_from = _applied_entry(chapter.instruction, lines)
             if not chapter.batches:
                 finish(label, chapter)          # an empty script: done, nothing to change
                 continue
@@ -1054,7 +1139,8 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             progress_callback({"message": f"REFUSED: the model declined this instruction and no text was changed. "
                                           f"It said: {first_refusal!r}. Reword the prompt, or try a different model "
                                           f"preset -- how strictly this is refused varies between them."})
-        return {"chapters": chapters, "total_changes": total, "refused": True, "refusal_text": first_refusal}
+        return {"chapters": chapters, "total_changes": total, "refused": True, "refusal_text": first_refusal,
+                "skipped": len(skipped)}
 
     refused_batches, total_batches = tally["refused"], tally["batches"]
     refusal_sample, incomplete, rejected_total = tally["refusal_sample"], tally["incomplete"], tally["rejected"]
@@ -1079,7 +1165,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
     return {"chapters": chapters, "total_changes": total, "refused": False,
             "incomplete": incomplete, "rejected": rejected_total,
             "refused_batches": refused_batches, "total_batches": total_batches,
-            "refusal_text": refusal_sample}
+            "refusal_text": refusal_sample, "skipped": len(skipped)}
 
 
 def accept(vault_path: Path, book_name: str, scope: str = "both") -> dict:
@@ -1128,18 +1214,28 @@ def accept(vault_path: Path, book_name: str, scope: str = "both") -> dict:
         path.replace(accepted / path.name)
         promoted += 1
 
+    ledger = read_applied(vault_path, book_name, "accepted", scope)
+    ledger.update(read_applied(vault_path, book_name, "pending", scope))
+    _write_applied(vault_path, book_name, "accepted", scope, ledger)
+    _applied_path(vault_path, book_name, "pending", scope).unlink(missing_ok=True)
     _covered_path(vault_path, book_name, scope).unlink(missing_ok=True)
     return {"accepted": promoted, "retracted": retracted}
 
 
 def reject(vault_path: Path, book_name: str, scope: str = "both") -> dict:
-    """Throw away the pending patch set, leaving whatever was accepted before."""
+    """Throw away the pending patch set, leaving whatever was accepted before.
+
+    The run's ledger and coverage go with it: a pending ledger entry left
+    behind would let a later accept() mark unapplied work as applied, and a
+    stale _covered.json would let it retract accepted edits it never redid."""
     pending = patch_dir(vault_path, book_name, "pending", scope)
     removed = 0
     if pending.is_dir():
         for path in pending.glob("Chapter *.json"):
             path.unlink()
             removed += 1
+    _applied_path(vault_path, book_name, "pending", scope).unlink(missing_ok=True)
+    _covered_path(vault_path, book_name, scope).unlink(missing_ok=True)
     return {"rejected": removed}
 
 
@@ -1170,9 +1266,16 @@ def status(vault_path: Path, book_name: str, labels: list) -> dict:
                     lines += count
         return {"chapters": chapters, "lines": lines}
 
+    def incremental(scope):
+        # What the next Apply prompts would cost, for its confirm dialog.
+        counts = plan(vault_path, book_name, labels, scope)
+        return {key: len(value) for key, value in counts.items()}
+
     return {"prompts": read_prompts(vault_path, book_name),
             "pending": summarize("pending"), "accepted": summarize("accepted"),
+            "incremental": incremental("both"),
             # The Breeze-only layer, reviewed and accepted on its own.
             "breeze": {"pending": summarize("pending", "breeze"),
-                       "accepted": summarize("accepted", "breeze")},
+                       "accepted": summarize("accepted", "breeze"),
+                       "incremental": incremental("breeze")},
             "vocal_events_prompt": VOCAL_EVENTS_PROMPT}
