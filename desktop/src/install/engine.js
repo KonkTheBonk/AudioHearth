@@ -124,7 +124,7 @@ function amdChecks(cards, env) {
 // A worker is reached on its agent's port: a firewall that blocks it makes
 // the worker invisible. firewalld (Fedora) can be asked; ufw (Ubuntu) cannot
 // without root, so it gets a note, not a blocking problem.
-async function firewallChecks(port, env) {
+async function firewallChecks(port, env = defaultEnv) {
   const state = await env.run("firewall-cmd", ["--state"], { timeoutMs: 10000 });
   if (state.code === 0 && /running/.test(state.stdout)) {
     const q = await env.run("firewall-cmd", ["--query-port", `${port}/tcp`], { timeoutMs: 10000 });
@@ -270,4 +270,4 @@ async function storageLocations(engine, { run: command = run, env = process.env,
     temporary: absolute(store.imageCopyTmpDir), reason: reason || (!root ? "Podman did not report an absolute storage path." : null) };
 }
 
-module.exports = { check, osFamily, addedButNotActive, storageLocations };
+module.exports = { check, firewallChecks, osFamily, addedButNotActive, storageLocations };

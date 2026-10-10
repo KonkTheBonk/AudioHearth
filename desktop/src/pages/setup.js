@@ -62,7 +62,6 @@ function render(v) {
     el("tr", {}, el("td", {}, r.service), el("td", { class: r.ok ? "ok" : "failed" }, r.ok ? "ok" : "failed"), el("td", {}, `${r.detail} (${r.seconds.toFixed(0)} s)`))));
   $("done-books").textContent = v.booksDir || "";
   const worker = v.role === "worker";
-  $("books-field").hidden = worker;
   $("done-studio").hidden = worker;
   $("done-worker").hidden = !worker;
   if (v.engine) for (const r of document.querySelectorAll('input[name="engine"]')) r.checked = r.value === v.engine;

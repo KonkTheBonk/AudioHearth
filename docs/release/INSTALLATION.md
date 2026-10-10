@@ -37,7 +37,7 @@ The repository and distribution images require access arrangements. The 2026-10-
 
 ## Follow the wizard
 
-1. Choose **Make audiobooks here** for a Studio install. **Lend this computer's graphics cards** is a separate worker role; see the worker notes below.
+1. Choose what this computer is for first: **Make audiobooks here** (Studio) or **Lend this computer's graphics cards** (worker). Setup prepares both roles, and the app asks again every time it opens; see [worker role](#worker-role-and-sharing).
 2. Review detected cards and choose the model kinds on each. Setup requires an LLM and either Qwen3-TTS or Breeze; seed-vc goes with Qwen. A card may run several kinds sequentially. Do not treat the initially selected counts as measurements for your machine.
 3. Choose Podman or Docker. Use the prerequisite commands displayed for this host, then run **Check** until blockers are resolved. Read any warnings before continuing.
 4. Choose distinct, absolute **Install folder** and **Books folder** paths. Models and generated configuration go under Install; complete projects go under Books. The initial suggestions are `~/.local/share/audiobook-studio` and `~/Audiobooks`. **Check space** measures every disk involved without moving on. That includes the engine's image store, which can be on another disk; see [storage](#storage-and-persistent-data).
@@ -94,6 +94,8 @@ The [source web commands](../../README.md#run-the-web-server-from-source) instal
 
 ## Worker role and sharing
 
-A worker installs model servers and an authenticated agent on LAN port 8700, using `<Install>/mirror` for mirrored project data. Its screen shows an address/token to add on the Studio machine under **Model servers → Workers**. Tokens and mirror data are private installation state. Worker connection, reboot/reconnect and update recovery need separate candidate acceptance before claiming this role is release-supported.
+Every install can take either role. Each time the app opens it asks **Make audiobooks here** or **Lend this computer's graphics cards**, with last time's choice preselected, so two computers can swap roles from one day to the next. **File → Change this computer's role…** switches without quitting. It is not asked while a Studio server is already running on port 8000 (the app attaches to it) or while an update is unfinished. Each computer keeps its own books: lending never opens this computer's Books folder. Switching takes the model servers down and recreates them with the new role's folders; images and models are reused. The first switch to lending checks the firewall for port 8700 and shows the commands to open it; the app does not change the firewall.
+
+When lending, the app runs model servers and an authenticated agent on LAN port 8700, using `<Install>/mirror` for mirrored project data. Its screen shows an address/token to add on the Studio machine under **Model servers → Workers**. Tokens and mirror data are private installation state. Worker connection, reboot/reconnect and update recovery need separate candidate acceptance before claiming this role is release-supported.
 
 The wizard Studio web port is bound to `127.0.0.1:8000`; model check ports are loopback ports starting at 18100. The desktop supplies a restricted Unix controller socket for this model Compose project. Do not mount a general engine socket into Studio. Source-mode remote sharing requires the password/link and read-only controls in [web/access.py](../../web/access.py), HTTPS, and separate protected-discovery acceptance. Origin checks do not supply authentication.

@@ -30,7 +30,8 @@ function fixture(t, { kind = "breeze", role = "studio", next = replace("0.3.6", 
   fs.mkdirSync(booksDir);
   const progressFile = path.join(root, "setup.json"), installFile = path.join(root, "install.json");
   const old = new Wizard({ images: images("0.3.5"), progressFile, installFile, appVersion: "0.3.5" });
-  old.save({ step: "done", role, engine: "podman", installDir, booksDir,
+  // A worker's servers serve its mirror (servedDir); here the same fixture folder.
+  old.save({ step: "done", role, engine: "podman", installDir, booksDir, mirrorDir: role === "worker" ? booksDir : undefined,
     cards: [{ id: "nvidia0", vendor: "nvidia", index: 0, vram_mib: 16384, label: "Fixture GPU" }],
     selection: { nvidia0: ["llm", "tts", "seed_vc", "breeze"] } });
   // Avoid even host controller-directory discovery in fixture render plans.
