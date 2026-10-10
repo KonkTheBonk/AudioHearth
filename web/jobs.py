@@ -187,7 +187,7 @@ def exclusive(what: str):
             _exclusive["what"] = None
 
 
-def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
+def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callable = None) -> str:
     """Run `fn(progress_callback=..., cancel_event=...)` in a background
     thread, return its job id. `fn` should be a small lambda/partial closing
     over whatever it needs (vault, book, etc.) and forwarding both kwargs
@@ -197,6 +197,13 @@ def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
     Raises BookBusyError if a job is already running for `book_name` (when
     given) -- see BookBusyError's docstring for why this matters even
     though each stage is independently resumable.
+
+    `prepare()`, when given, runs synchronously in the caller once the book
+    is reserved and before the thread starts: the part of an operation that
+    must not happen at all unless the job can run. A merge used to write the
+    cast and THEN find the book busy, leaving the merge half done (PR #82
+    review). If prepare raises, the reservation is dropped and the error
+    propagates, so nothing runs.
     """
     job = Job(id=str(uuid.uuid4()), book_name=book_name, kind=kind)
     with _lock:
@@ -208,6 +215,13 @@ def start(fn: Callable, book_name: str = None, kind: str = None) -> str:
             raise BookBusyError(f"A job is already running for {book_name!r}.")
         _jobs[job.id] = job
         _prune_locked()
+    if prepare is not None:
+        try:
+            prepare()
+        except BaseException:
+            with _lock:
+                _jobs.pop(job.id, None)
+            raise
 
     def run():
         try:

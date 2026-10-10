@@ -353,6 +353,10 @@ what re-casts a voice. A new cluster or profile never takes a frozen name (link 
 entries in place, then new ones. Merge keeps the voiced character by default; `adopt_voice` gives an unvoiced kept
 character the absorbed one's voice fields, `_adopt_voice_folder` its clips (import_pack job) -- a new voice name
 re-renders its lines. `stabilize_canonical_names` is gone (assign-first replaces it).
+A merge/fold that copies clips RESERVES the book first (`jobs.start(prepare=)` / `_start_job(prepare=)`: the cast
+write, fold and proposal closing run inside the reservation, so a 409 changes nothing); the receiving character carries
+`voice_transfer` {from, status pending|failed, error} until the clips are in, and a failed one is retried
+(`POST /api/characters/voice-transfer/retry`, Cast inspector).
 
 ### Speaker resolution
 
@@ -526,7 +530,9 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   `strip_echoed_prefix(before=)` + `_requote_text_values` undo it. `_covered.json` lists only chapters a run COMPLETED (#71); `validation.rewrite_problems`
   (>4 words dropped with nothing in their place, or reads like a neighbouring line) is checked at generation AND in
   `flatten()` (#46). Substitutions must keep passing -- calibrated on Brightblade's 444 accepted entries.
-- **Incremental rewrite pass** (2026-10-10): `script/patches/<scope>/{pending,accepted}/_applied.json` = {label: instruction_sha (of THAT chapter's built instruction), source_sha (lines read; Breeze = flattened accepted both)}. Pending entries are written with `_covered.json`, merged into accepted on `accept()`, dropped on `reject()` (which now also drops `_covered.json`) and `discard_all()`. `plan()` skips matching chapters; `rerun_all` / request `all` runs everything. Books without a ledger run in full once.
+- **Incremental rewrite pass** (2026-10-10): `script/patches/<scope>/{pending,accepted}/_applied.json` = {label: instruction_sha (of THAT chapter's built instruction), source_sha (lines read; Breeze = flattened accepted both)}. Pending entries are written with `_covered.json`, merged into accepted on `accept()`, dropped on `reject()` (which now also drops `_covered.json`) and `discard_all()`. `plan()` skips matching chapters; `rerun_all` / request `all` runs everything. Books without a ledger run in full once. A completed pass with NO edits is
+  still reviewable (status `pending.completed` / `pending.retracts`; UI rule in `v2/js/rewrite_review.js`, mirrored in
+  app.js): Accept records it (and retracts those chapters' older accepted edits), so it is never auto-accepted.
 - **EPUB:** `extract_epub` walks `book.spine` and matches TOC on the full path (#65/#66).
 
 ## Working in this repo

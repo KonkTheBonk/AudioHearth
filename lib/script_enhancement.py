@@ -1270,7 +1270,20 @@ def status(vault_path: Path, book_name: str, labels: list) -> dict:
                 if count:
                     chapters.append(label)
                     lines += count
-        return {"chapters": chapters, "lines": lines}
+        summary = {"chapters": chapters, "lines": lines}
+        if state == "pending":
+            # A finished pass is reviewable even when it changed nothing: its
+            # chapters count as applied only once accepted (_applied.json),
+            # and accepting can RETRACT earlier accepted edits for them -- so
+            # the UI shows Accept/Reject for it and says what it would remove,
+            # never accepts it silently (PR #82 review).
+            completed = read_covered(vault_path, book_name, scope)
+            produced = {p.stem[len("Chapter "):] for p in directory.glob("Chapter *.json")} if directory.is_dir() else set()
+            accepted = patch_dir(vault_path, book_name, "accepted", scope)
+            summary["completed"] = completed
+            summary["retracts"] = [lab for lab in completed
+                                   if lab not in produced and (accepted / f"Chapter {lab}.json").is_file()]
+        return summary
 
     def incremental(scope):
         # What the next Apply prompts would cost, for its confirm dialog.

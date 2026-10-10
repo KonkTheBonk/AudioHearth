@@ -509,7 +509,7 @@ def _characters_path(book_name: str) -> Path:
 _ALLOWED_ORIGIN_PORT = 8000
 
 
-def _start_job(fn, book_name: str, kind: str) -> str:
+def _start_job(fn, book_name: str, kind: str, prepare=None) -> str:
     """jobs.start(), converting a same-book conflict into a clear 409
     instead of letting two jobs race on the same files -- see
     jobs.BookBusyError's docstring for why this matters even with
@@ -535,7 +535,9 @@ def _start_job(fn, book_name: str, kind: str) -> str:
                                      f"profiles (Step 2), then Generate all on the Voices step, before narrating -- "
                                      f"a book is never voiced by two generations of designs.")
     try:
-        job_id = jobs.start(fn, book_name=book_name, kind=kind)
+        # `prepare` runs once the book is reserved (jobs.start): an operation
+        # whose first half is synchronous never starts it on a busy book.
+        job_id = jobs.start(fn, book_name=book_name, kind=kind, prepare=prepare)
     except jobs.BookBusyError as e:
         raise HTTPException(409, str(e))
     # Stamp the job's own log if this process is behind the code on disk. The
@@ -4741,61 +4743,149 @@ def merge_characters(req: MergeRequest):
         raise HTTPException(400, "Need at least two characters to merge.")
     if not req.merged.get("name"):
         raise HTTPException(400, "The merged character needs a name.")
-    path = _characters_path(config.book_name())
+    book = config.book_name()
+    path = _characters_path(book)
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    outcome = {}
 
-    # Locked read-modify-write -- the other half of the stale-write race a
-    # concurrent voice-gen job's characters_store.patch_character guards
-    # against from its side; this closes it from the merge/PATCH side too.
+    def apply():
+        # Locked read-modify-write -- the other half of the stale-write race a
+        # concurrent voice-gen job's characters_store.patch_character guards
+        # against from its side; this closes it from the merge/PATCH side too.
+        with fileio.path_lock(path):
+            all_characters = json.loads(path.read_text(encoding="utf-8"))
+            bad = [i for i in req.indices if not (0 <= i < len(all_characters))]
+            if bad:
+                raise HTTPException(404, f"Character index/indices out of range: {bad}")
+
+            indices = set(req.indices)
+            merged = dict(req.merged)
+            # Every merged-away name becomes an alias, in both merge modes: a
+            # field-by-field merge used to keep only the members' aliases, so a
+            # script's "RONALD" lines lost their speaker when "Ronald" was merged
+            # into a newly named character.
+            absorbed = [all_characters[i].get("name") for i in sorted(indices)
+                        if all_characters[i].get("name") and all_characters[i].get("name") != merged["name"]]
+            aliases = list(merged.get("aliases") or [])
+            merged["aliases"] = aliases + [n for n in absorbed if n not in aliases]
+            # A kept character with no voice takes an absorbed one's (seed, Breeze
+            # design) and its clips. Seen live: the voiced "Yula" merged away
+            # under an unvoiced duplicate lost her seed and her clips.
+            members = [all_characters[i] for i in sorted(indices)]
+            adopted_from = character_modeling.adopt_voice(merged, members, book)
+            if adopted_from and _has_clips(book, adopted_from):
+                merged[PENDING_VOICE] = {"from": adopted_from, "status": "pending"}
+            result = [merged] + [c for i, c in enumerate(all_characters) if i not in indices]
+            _backup_characters(path)
+            fileio.atomic_write_text(path, json.dumps(result, indent=2, ensure_ascii=False))
+        # ...and where Phase B looks: their clusters join the kept one and their
+        # pages are set aside, so the next extraction cannot bring them back.
+        folded = character_modeling.fold_into(config.vault_path(), book, merged["name"], absorbed)
+        cast_proposals.resolve_merged(config.vault_path(), book, [merged["name"], *absorbed])
+        outcome.update(characters=result, folded=folded, adopted_voice_from=adopted_from,
+                       transfer=merged.get(PENDING_VOICE) and (adopted_from, merged["name"]))
+
+    # Copying clips is a job, and a job may be refused (another one is running
+    # for this book). The book is reserved FIRST and the merge applied under
+    # that reservation, so a refusal leaves everything as it was (PR #82
+    # review: the cast was merged and the clips never followed).
+    if _merge_copies_clips(book, path, req):
+        job_id = _start_job(_voice_transfer_job(book, outcome), book, kind="voice_import", prepare=apply)
+    else:
+        apply()
+        job_id = None
+        if outcome.get("transfer"):
+            # Clips appeared between the look and the lock: the character says
+            # so (PENDING_VOICE) and the transfer can be retried.
+            outcome["transfer_pending"] = True
+    return {**{k: v for k, v in outcome.items() if k != "transfer"}, "job_id": job_id}
+
+
+# A voice transfer that has not finished, on the character receiving it:
+# {"from": <source name>, "status": "pending" | "failed", "error"?}. Cleared
+# when the clips are in place; a failed one is retried from the Cast tab
+# (POST /api/characters/voice-transfer/retry). The seed and design are
+# already on the character -- only the clips are missing.
+PENDING_VOICE = "voice_transfer"
+
+
+def _has_clips(book: str, name: str) -> bool:
+    folder = voice_paths.folder(book, voice_paths.MAIN_CHARACTERS, name)
+    return folder.is_dir() and any(folder.glob("*.wav"))
+
+
+def _merge_copies_clips(book: str, path: Path, req) -> bool:
+    """Whether this merge will copy clips -- a look at the cast as it is now.
+    apply() decides again under the lock; the two only differ in a race."""
+    try:
+        cast = json.loads(path.read_text(encoding="utf-8"))
+        members = [cast[i] for i in sorted(set(req.indices)) if 0 <= i < len(cast)]
+    except (OSError, ValueError):
+        return False
+    donor = character_modeling.adopt_voice(dict(req.merged), members, book)
+    return bool(donor) and _has_clips(book, donor)
+
+
+def _set_voice_transfer(book: str, name: str, marker) -> None:
+    path = _characters_path(book)
     with fileio.path_lock(path):
-        all_characters = json.loads(path.read_text(encoding="utf-8"))
-        bad = [i for i in req.indices if not (0 <= i < len(all_characters))]
-        if bad:
-            raise HTTPException(404, f"Character index/indices out of range: {bad}")
-
-        indices = set(req.indices)
-        merged = dict(req.merged)
-        # Every merged-away name becomes an alias, in both merge modes: a
-        # field-by-field merge used to keep only the members' aliases, so a
-        # script's "RONALD" lines lost their speaker when "Ronald" was merged
-        # into a newly named character.
-        absorbed = [all_characters[i].get("name") for i in sorted(indices)
-                    if all_characters[i].get("name") and all_characters[i].get("name") != merged["name"]]
-        aliases = list(merged.get("aliases") or [])
-        merged["aliases"] = aliases + [n for n in absorbed if n not in aliases]
-        # A kept character with no voice takes an absorbed one's (seed, Breeze
-        # design); its clips follow below. Seen live: the voiced "Yula" merged
-        # away under an unvoiced duplicate lost her seed and her clips.
-        members = [all_characters[i] for i in sorted(indices)]
-        adopted_from = character_modeling.adopt_voice(merged, members, config.book_name())
-        result = [merged] + [c for i, c in enumerate(all_characters) if i not in indices]
-        _backup_characters(path)
-        fileio.atomic_write_text(path, json.dumps(result, indent=2, ensure_ascii=False))
-    # ...and where Phase B looks: their clusters join the kept one and their
-    # pages are set aside, so the next extraction cannot bring them back.
-    folded = character_modeling.fold_into(config.vault_path(), config.book_name(), merged["name"], absorbed)
-    cast_proposals.resolve_merged(config.vault_path(), config.book_name(), [merged["name"], *absorbed])
-    job_id = _adopt_voice_folder(config.book_name(), adopted_from, merged) if adopted_from else None
-    return {"characters": result, "folded": folded, "adopted_voice_from": adopted_from, "job_id": job_id}
+        cast = json.loads(path.read_text(encoding="utf-8"))
+        target = next((c for c in cast if c.get("name") == name), None)
+        if target is None:
+            return
+        if marker is None:
+            target.pop(PENDING_VOICE, None)
+        else:
+            target[PENDING_VOICE] = marker
+        fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
 
 
-def _adopt_voice_folder(book: str, source_name: str, character: dict):
-    """Copy (and, for Qwen, re-register) `source_name`'s clips as
-    `character`'s voice, as a background job like any pack import; None
-    when there are no clips to adopt. Under the new name the clips are new
-    registry names, so the character's lines re-render."""
-    source = voice_paths.folder(book, voice_paths.MAIN_CHARACTERS, source_name)
-    if source_name == character.get("name") or not (source.is_dir() and any(source.glob("*.wav"))):
-        return None
-
+def _voice_transfer_job(book: str, outcome: dict):
+    """The job body for a reserved merge / fold / retry: copy (and, for Qwen,
+    re-register) the source's clips as the kept character's voice. Under the
+    new name the clips are new registry names, so its lines re-render. A
+    failure is written on the character, so it can be retried."""
     def run(progress_callback, cancel_event):
-        return voice_packs.import_pack(
-            voice_paths.root(), book, voice_paths.MAIN_CHARACTERS, source_name,
-            book, voice_paths.MAIN_CHARACTERS, character["name"],
-            character=character, progress_callback=progress_callback,
-        )
-    return _start_job(run, book, kind="voice_import")
+        transfer = outcome.get("transfer")
+        if not transfer:
+            return {"copied": False}
+        source, kept = transfer
+        try:
+            cast = json.loads(_characters_path(book).read_text(encoding="utf-8"))
+            character = next((c for c in cast if c.get("name") == kept), None)
+            result = voice_packs.import_pack(
+                voice_paths.root(), book, voice_paths.MAIN_CHARACTERS, source,
+                book, voice_paths.MAIN_CHARACTERS, kept,
+                character=character, progress_callback=progress_callback,
+            )
+        except Exception as e:
+            _set_voice_transfer(book, kept, {"from": source, "status": "failed", "error": f"{type(e).__name__}: {e}"})
+            raise
+        _set_voice_transfer(book, kept, None)
+        return result
+    return run
+
+
+class VoiceTransferRetry(BaseModel):
+    name: str   # the character waiting for its clips
+
+
+@app.post("/api/characters/voice-transfer/retry")
+def retry_voice_transfer(req: VoiceTransferRetry):
+    book = config.book_name()
+    path = _characters_path(book)
+    cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    target = next((c for c in cast if c.get("name") == req.name), None)
+    marker = (target or {}).get(PENDING_VOICE)
+    if not marker:
+        raise HTTPException(404, f"{req.name!r} has no voice transfer to retry.")
+    if not _has_clips(book, marker["from"]):
+        raise HTTPException(409, f"{marker['from']!r} has no clips left to copy -- generate {req.name}'s voice instead.")
+    outcome = {"transfer": (marker["from"], req.name)}
+    job_id = _start_job(_voice_transfer_job(book, outcome), book, kind="voice_import",
+                        prepare=lambda: _set_voice_transfer(book, req.name, {"from": marker["from"], "status": "pending"}))
+    return {"job_id": job_id}
 
 
 class FoldPage(BaseModel):
@@ -4808,27 +4898,41 @@ def fold_page(req: FoldPage):
     """Repair for a merge done before merges folded Phase B: a Characters/
     page no cast entry owns (character_modeling.orphan_pages) is folded into
     the character it was merged into -- its name becomes an alias, its cluster
-    joins that character's, its page is set aside."""
+    joins that character's, its page is set aside. The page's character may
+    have left clips under its name (one a re-clustering dropped); a target
+    with no voice adopts them, reserved first as a merge is."""
     vault_path, name = config.vault_path(), config.book_name()
     if req.page not in character_modeling.orphan_pages(vault_path, name):
         raise HTTPException(400, f"{req.page!r} is not a leftover page.")
     path = _characters_path(name)
-    with fileio.path_lock(path):
-        cast = json.loads(path.read_text(encoding="utf-8"))
-        target = next((c for c in cast if c.get("name") == req.into), None)
-        if target is None:
-            raise HTTPException(404, f"No character named {req.into!r}.")
-        if req.page not in (target.get("aliases") or []):
-            target["aliases"] = list(target.get("aliases") or []) + [req.page]
-        _backup_characters(path)
-        fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
-    result = character_modeling.fold_into(vault_path, name, req.into, [req.page])
-    # The page's character may have left clips behind under its name (a
-    # character a re-clustering dropped); a target with no voice adopts them.
-    job_id = None if character_modeling.has_voice(target, name) else \
-        _adopt_voice_folder(name, req.page, target)
-    cast_proposals.resolve_merged(vault_path, name, [req.into, req.page])
-    return {**result, "adopted_voice_from": req.page if job_id else None, "job_id": job_id}
+    outcome = {}
+
+    def apply():
+        with fileio.path_lock(path):
+            cast = json.loads(path.read_text(encoding="utf-8"))
+            target = next((c for c in cast if c.get("name") == req.into), None)
+            if target is None:
+                raise HTTPException(404, f"No character named {req.into!r}.")
+            if req.page not in (target.get("aliases") or []):
+                target["aliases"] = list(target.get("aliases") or []) + [req.page]
+            copies = not character_modeling.has_voice(target, name) and _has_clips(name, req.page)
+            if copies:
+                target[PENDING_VOICE] = {"from": req.page, "status": "pending"}
+            _backup_characters(path)
+            fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
+        outcome.update(character_modeling.fold_into(vault_path, name, req.into, [req.page]))
+        cast_proposals.resolve_merged(vault_path, name, [req.into, req.page])
+        outcome.update(adopted_voice_from=req.page if copies else None,
+                       transfer=copies and (req.page, req.into))
+
+    cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    target = next((c for c in cast if c.get("name") == req.into), None)
+    if target is not None and not character_modeling.has_voice(target, name) and _has_clips(name, req.page):
+        job_id = _start_job(_voice_transfer_job(name, outcome), name, kind="voice_import", prepare=apply)
+    else:
+        apply()
+        job_id = None
+    return {**{k: v for k, v in outcome.items() if k != "transfer"}, "job_id": job_id}
 
 
 @app.get("/api/characters/proposals")

@@ -5,6 +5,7 @@
 
 import { I, api, app, avatar, closeModal, confirmDialog, esc, log, on, openModal, thinkingDefault, tip, toast } from "../core.js";
 import { attach, start } from "../jobs.js";
+import { reviewState } from "../rewrite_review.js";
 import { confirmRechunk, showScript } from "../shared.js";
 import { loadSummary } from "../shell.js";
 
@@ -261,6 +262,10 @@ function inspector(i) {
     <div class="insp-sec row"><button class="btn primary" id="insp-save" ${dirty ? "" : "disabled"}>Save changes</button>
       ${dirty ? `<button class="btn ghost" data-ro-ok id="insp-discard">Discard</button>` : ""}<span class="spacer"></span>
       ${isMain(c) ? `<button class="btn ghost" data-ro-ok data-goto="voices">Open voice →</button>` : ""}</div>
+    ${c.voice_transfer ? `<div class="insp-sec row"><span class="small" style="flex:1;color:var(--warn)">${c.voice_transfer.status === "failed"
+        ? `Copying ${esc(c.voice_transfer.from)}'s clips to this character failed: ${esc(c.voice_transfer.error || "")}. The seed and design are already here; only the clips are missing.`
+        : `${esc(c.voice_transfer.from)}'s clips are being copied to this character.`}</span>
+      ${c.voice_transfer.status === "failed" ? `<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
     <div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
         ? "The next extraction re-derives this character's age, sex and description from the text, once. The name and voice stay."
         : "Frozen: extraction adds aliases and chapters but never changes the name, age, sex or voice."}</span>
@@ -483,7 +488,7 @@ function mergeModal() {
         closeModal();
         log(`Merged ${members.map(m => m.name).join(", ")} into ${merged.name}.`
           + (r.adopted_voice_from ? ` It takes ${r.adopted_voice_from}'s voice.` : ""), "ok");
-        if (r.job_id) attach(r.job_id, "voice_import", `Moving ${r.adopted_voice_from}'s voice to ${merged.name}`);
+        if (r.job_id) attach(r.job_id, "voice_import", `Moving ${r.adopted_voice_from}'s voice to ${merged.name}`).then(() => castRefresh()).then(() => draw());
         cast.checked.clear(); cast.selected = null; cast.drafts = {};
         await castRefresh(); draw(); loadSummary();
       } catch (err) { note.textContent = err.message; go.disabled = false; }
@@ -536,6 +541,16 @@ async function castClick(e) {
     if (indices.some(i => i < 0)) { toast("One of them is no longer in the cast -- dismiss this."); return true; }
     cast.checked = new Set(indices);
     mergeModal();
+    return true;
+  }
+  if ((b = hit("#insp-transfer-retry"))) {
+    const c = cast.characters[cast.selected];
+    b.disabled = true;
+    try {
+      const r = await api("/api/characters/voice-transfer/retry", { json: { name: c.name } });
+      await attach(r.job_id, "voice_import", `Moving ${c.voice_transfer.from}'s voice to ${c.name}`);
+    } catch (err) { toast(err.message); }
+    await castRefresh(); draw();
     return true;
   }
   if ((b = hit("#insp-rederive"))) {
@@ -950,6 +965,7 @@ function rwDraw() {
   const layer = scope === "breeze" ? (d.breeze || {}) : d;
   const prompts = (d.prompts || []).filter(x => (x.scope || "both") === scope);
   const pending = layer.pending || { chapters: [], lines: 0 }, accepted = layer.accepted || { chapters: [], lines: 0 };
+  const review = reviewState(pending, accepted);
   const complete = (d.chunking || {}).complete !== false;
   const active = prompts.filter(x => x.enabled !== false);
   const refused = prompts.map((x, i) => (x.check && x.check.ok === false ? i + 1 : 0)).filter(Boolean);
@@ -989,8 +1005,9 @@ function rwDraw() {
   };
   const status = [
     pending.lines ? `<b>${pending.lines}</b> lines rewritten across ${pending.chapters.length} chapters, waiting for review -- narration is unaffected until you Accept.` : "",
+    review.reviewable && !review.lines ? `The pass finished ${review.completed} chapter${review.completed === 1 ? "" : "s"} with nothing to change. Accept records ${review.completed === 1 ? "it" : "them"} as done, so the next run skips ${review.completed === 1 ? "it" : "them"}${review.retracts ? ` -- and removes the earlier accepted edits of ${review.retracts} of them` : ""}.` : "",
     accepted.lines ? `Live: ${accepted.lines} lines across ${accepted.chapters.length} chapters narrate from rewritten text.` : "",
-    !pending.lines && !accepted.lines && prompts.length ? "Saved, but not applied yet -- narration reads the original script." : "",
+    !review.reviewable && !accepted.lines && prompts.length ? "Saved, but not applied yet -- narration reads the original script." : "",
   ].filter(Boolean);
   return `
   <div class="card">
@@ -1012,9 +1029,9 @@ function rwDraw() {
       </div>
       ${status.length ? `<div class="small">${status.join("<br>")}</div>` : ""}
       ${rw.outcome ? `<div class="callout ${rw.outcome.warn ? "warn" : "info"}">${rw.outcome.warn ? I.warn : I.info}<div class="body">${rw.outcome.html}</div></div>` : ""}
-      ${pending.lines || accepted.lines ? `<div class="row">
-        <button class="btn" data-ro-ok id="rw-diff" data-state="${pending.lines ? "pending" : "accepted"}">Review ${pending.lines ? "the pending" : "the accepted"} changes</button>
-        ${pending.lines ? `<button class="btn primary" id="rw-accept">Accept</button><button class="btn" id="rw-reject">Reject</button>` : ""}</div>` : ""}
+      ${review.diff || review.reviewable ? `<div class="row">
+        ${review.diff ? `<button class="btn" data-ro-ok id="rw-diff" data-state="${review.diff}">Review ${review.diff === "pending" ? "the pending" : "the accepted"} changes</button>` : ""}
+        ${review.reviewable ? `<button class="btn primary" id="rw-accept">Accept</button><button class="btn" id="rw-reject">Reject</button>` : ""}</div>` : ""}
     </div>
   </div>
   <div class="row" style="margin-top:16px"><span class="spacer"></span>
@@ -1132,8 +1149,12 @@ async function rwClick(e) {
   }
   if ((b = hit("#rw-diff"))) { rwDiff(b.dataset.state); return; }
   if (hit("#rw-accept")) {
+    const d = rw.data || {}, layer = rwScope() === "breeze" ? (d.breeze || {}) : d;
+    const review = reviewState(layer.pending || {}, layer.accepted || {});
     if (!(await confirmDialog({ title: "Accept the rewrite?", confirm: "Accept",
-      text: "Narration reads the rewritten text from now on. Chapters already rendered re-render the lines whose text changed." }))) return;
+      text: (review.lines ? "Narration reads the rewritten text from now on. Chapters already rendered re-render the lines whose text changed."
+                          : `The pass changed no line. Accepting records its ${review.completed} chapter(s) as done, so the next run skips them.`)
+          + (review.retracts ? `\n\n${review.retracts} chapter(s) the pass found nothing to change in lose their earlier accepted edits.` : "") }))) return;
     try { const r = await api(`/api/enhancements/accept?scope=${rwScope()}`, { method: "POST" }); log(`Accepted ${r.accepted} chapter patches.`, "ok"); rw.outcome = null; }
     catch (err) { toast(err.message); }
     await rwRefresh(); draw(); loadSummary();
@@ -1192,7 +1213,7 @@ document.addEventListener("click", async e => {
       const r = await api("/api/characters/fold-page", { json: { page, into } });
       log(`${page} folded into ${into}: ${r.clusters_folded} cluster(s) joined, page${r.pages_set_aside.length === 1 ? "" : "s"} set aside.`
         + (r.adopted_voice_from ? ` ${into} takes the voice left under ${page}; its lines re-render.` : ""), "ok");
-      if (r.job_id) attach(r.job_id, "voice_import", `Moving ${page}'s voice to ${into}`);
+      if (r.job_id) attach(r.job_id, "voice_import", `Moving ${page}'s voice to ${into}`).then(() => castRefresh()).then(() => draw());
       await castRefresh(); draw(); loadSummary();
     } catch (err) { toast(err.message); b.disabled = false; }
     return;

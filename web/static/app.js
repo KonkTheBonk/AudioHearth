@@ -2635,15 +2635,22 @@ async function loadEnhancements() {
   discardBtn.title = discardBtn.disabled ? "Nothing to discard" : "";
 
   // Pending exists -> review gate. Accepted -> what narration actually reads.
+  // A finished pass that changed nothing is reviewable too: its chapters count
+  // as applied only once accepted, and accepting can retract earlier edits
+  // (same rule as v2's rewrite_review.js; PR #82 review).
+  const completed = (pending.completed || []).length, retracts = (pending.retracts || []).length;
+  const reviewable = pending.lines || completed;
   for (const [id, shown] of [["enhance-diff-btn", pending.lines || accepted.lines],
-                             ["enhance-accept-btn", pending.lines],
-                             ["enhance-reject-btn", pending.lines]]) {
+                             ["enhance-accept-btn", reviewable],
+                             ["enhance-reject-btn", reviewable]]) {
     document.getElementById(id).style.display = shown ? "inline-flex" : "none";
   }
   state.enhancePendingLines = pending.lines;
+  state.enhanceEmptyPass = !pending.lines && completed ? { completed, retracts } : null;
 
   const parts = [];
   if (pending.lines) parts.push(`<b>${pending.lines}</b> line(s) rewritten across ${pending.chapters.length} chapter(s), awaiting review &mdash; narration is unaffected until you Accept.`);
+  if (!pending.lines && completed) parts.push(`The pass finished ${completed} chapter(s) with nothing to change. Accept records them as done, so the next run skips them${retracts ? ` &mdash; and removes the earlier accepted edits of ${retracts} of them` : ""}.`);
   if (accepted.lines) parts.push(`Live: ${accepted.lines} line(s) across ${accepted.chapters.length} chapter(s) currently narrate from rewritten text.`);
   if (!parts.length && prompts.length) parts.push("Saved, but not applied yet &mdash; narration uses the original script.");
   statusEl.innerHTML = parts.join("<br>");
@@ -2714,7 +2721,11 @@ document.getElementById("enhance-diff-btn").addEventListener("click", () => {
 });
 
 document.getElementById("enhance-accept-btn").addEventListener("click", async () => {
-  if (!confirm("Accept the rewrite?\n\nNarration will read the rewritten text from now on. Any chapter already rendered will need re-rendering, because its text has changed.")) return;
+  const empty = state.enhanceEmptyPass;
+  if (!confirm(empty
+      ? `Accept the rewrite?\n\nThe pass changed no line. Accepting records its ${empty.completed} chapter(s) as done, so the next run skips them.`
+        + (empty.retracts ? `\n\n${empty.retracts} chapter(s) lose their earlier accepted edits.` : "")
+      : "Accept the rewrite?\n\nNarration will read the rewritten text from now on. Any chapter already rendered will need re-rendering, because its text has changed.")) return;
   try {
     const r = await api(`/api/enhancements/accept?scope=${rewriteScope()}`, { method: "POST" });
     document.getElementById("enhance-summary").innerHTML = `<div class="ab-summary">Accepted ${r.accepted} chapter patch(es).</div>`;
