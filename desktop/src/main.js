@@ -56,12 +56,21 @@ const TEST = !app.isPackaged ? {
 } : {};
 if (TEST.userData) app.setPath("userData", TEST.userData);
 
-// An AppImage cannot carry the setuid sandbox helper, and where unprivileged
-// user namespaces are blocked (Ubuntu 23.10+) its launcher falls back to
-// --no-sandbox. Said here and in About; the installer will add the AppArmor
-// profile that lets the sandbox run.
-const SANDBOX_OFF = app.commandLine.hasSwitch("no-sandbox");
-if (SANDBOX_OFF) console.warn("Running without the Chromium sandbox (--no-sandbox).");
+// The launcher probes the actual packaged renderer before normal startup. The
+// sandbox is strongly recommended, never forced (src/sandbox.js): blocked, the
+// launcher passes --no-sandbox + BLOCKED_SWITCH and the user is asked first; a
+// sandbox-disable flag the user passed is their choice, and is said in About.
+const sandbox = require("./sandbox");
+const SANDBOX_FLAGS = sandbox.disabledFlags(app.commandLine);
+const SANDBOX_OFF = SANDBOX_FLAGS.length > 0;
+const SANDBOX_BLOCKED = app.commandLine.hasSwitch(sandbox.BLOCKED_SWITCH);
+const SANDBOX_PROBE = app.commandLine.hasSwitch(sandbox.PROBE_SWITCH);
+if (SANDBOX_OFF) {
+  console.warn(`Running without the Chromium sandbox (${SANDBOX_FLAGS.map(f => `--${f}`).join(", ")}): `
+    + (SANDBOX_BLOCKED ? "this system blocks it." : "started with that flag."));
+} else {
+  app.enableSandbox();
+}
 
 let win = null;
 let server = null;          // OwnedServer while this app owns the server, else null
@@ -1072,13 +1081,43 @@ function openClassic() {
 }
 
 function about() {
+  const userData = app.getPath("userData");
+  const neverAsk = SANDBOX_BLOCKED && sandbox.remembered(userData);
+  const sandboxLine = !SANDBOX_OFF ? "Chromium sandbox: on."
+    : SANDBOX_BLOCKED ? `Chromium sandbox: OFF -- this system blocks it${neverAsk ? ", and you chose not to be asked again" : ""}. `
+      + "We strongly recommend fixing that: run the AppImage with --audiobook-sandbox-help for the guide."
+    : "Chromium sandbox: OFF -- started with a sandbox-disable flag. We strongly recommend starting without it.";
   dialog.showMessageBox(win, {
     type: "info", title: "About Audiobook Studio", message: `Audiobook Studio ${app.getVersion()}`,
     detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
       + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
-      + (SANDBOX_OFF ? "\n\nThe Chromium sandbox is off: this system blocks the user namespaces it needs." : ""),
-    noLink: true,
+      + `\n\n${sandboxLine}`,
+    buttons: neverAsk ? ["OK", "Ask me about the sandbox again"] : ["OK"], defaultId: 0, noLink: true,
+  }).then(r => { if (neverAsk && r.response === 1) sandbox.forget(userData); }).catch(() => {});
+}
+
+// The recovery guide: inside the AppImage, or the checkout's copy.
+function sandboxGuide() {
+  return process.env.APPDIR ? path.join(process.env.APPDIR, "sandbox-recovery.txt")
+    : path.resolve(__dirname, "../../docs/appimage-sandbox.md");
+}
+
+// Blocked mode: ask before anything starts. "Check again" relaunches the
+// AppImage, whose launcher probes the sandbox again.
+async function sandboxConfirmed() {
+  const choice = await sandbox.confirmBlocked({
+    dialog, userData: app.getPath("userData"), canRetry: !!process.env.APPIMAGE,
+    detail: process.env.AUDIOBOOK_SANDBOX_DETAIL || "",
+    openGuide: () => shell.openPath(sandboxGuide()),
   });
+  if (choice === "continue") return true;
+  if (choice === "retry") {
+    const ours = new Set(["--no-sandbox", `--${sandbox.BLOCKED_SWITCH}`]);
+    app.relaunch({ execPath: process.env.APPIMAGE, args: process.argv.slice(1).filter(a => !ours.has(a)) });
+  }
+  releaseInstance();
+  app.exit(choice === "retry" ? 0 : 78);
+  return false;
 }
 
 function createWindow() {
@@ -1275,8 +1314,23 @@ function releaseInstance() {
 
 // The losing instance must not reach any of the startup below: Electron still
 // emits ready after an early quit, and connect() would start a second server.
-const electronLock = app.requestSingleInstanceLock();
-if (!electronLock || !claimInstance()) {
+const electronLock = !SANDBOX_PROBE && app.requestSingleInstanceLock();
+if (SANDBOX_PROBE) {
+  // No instance lock, settings, IPC handlers, network probes or services.
+  // AppRun owns this temporary profile and removes it even after a crash.
+  const profile = app.commandLine.getSwitchValue("audiobook-sandbox-profile");
+  if (!profile || !path.isAbsolute(profile)) {
+    console.error("The internal sandbox probe requires an absolute scratch profile.");
+    app.exit(78);
+  } else {
+    app.setPath("userData", profile);
+    app.setPath("sessionData", profile);
+    app.whenReady().then(() => sandbox.runProbe(BrowserWindow)).then(() => app.exit(0)).catch(err => {
+      console.error(`Sandbox startup check failed: ${err.message}`);
+      app.exit(78);
+    });
+  }
+} else if (!electronLock || !claimInstance()) {
   if (electronLock) console.error(`Another Audiobook Studio is running (${INSTANCE_LOCK()}).`);
   app.exit(0);
 } else {
@@ -1294,7 +1348,10 @@ if (!electronLock || !claimInstance()) {
 
   registerIpc();
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    // Before any window, server or controller: a blocked sandbox is the
+    // user's call (src/sandbox.js), and quitting there must leave nothing running.
+    if (SANDBOX_BLOCKED && !(await sandboxConfirmed())) return;
     const ses = session.defaultSession;
     // Nothing in the app needs a camera, microphone, location or notifications.
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
