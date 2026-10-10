@@ -60,8 +60,12 @@ test("worker project reserve follows its mirror in the install directory", async
     assert.equal(opts.worker, true); assert.equal(opts.booksDir, path.join(installDir, "mirror"));
     return report();
   });
-  const view = await w.folders({ installDir });
-  assert.equal(view.booksDir, path.join(installDir, "mirror"));
+  // Every install can also make audiobooks, so a worker keeps a Books folder of
+  // its own; the space check measures the mirror its servers serve.
+  const books = path.join(path.dirname(installDir), "worker-books");
+  const view = await w.folders({ installDir, booksDir: books });
+  assert.equal(view.mirrorDir, path.join(installDir, "mirror"));
+  assert.equal(view.booksDir, books);
 });
 
 test("install retry refreshes space and refuses before compose/token/container mutations", async t => {

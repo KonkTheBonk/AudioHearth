@@ -79,6 +79,13 @@ after reading several modules.
   (written ONLY when the check passed) = production: serverSpec reads it. images.json is BUNDLED (extraResources).
   Verified 2026-10-08 on this machine into /mnt/SteamSSD/install-test2 (both cards, 8 servers), UI driven over CDP in
   `kwin_wayland --virtual` (electron `--remote-debugging-port`): wizard -> Studio showing the install's cards.
+  ROLE EACH LAUNCH (2026-10-10, the user's design): every install takes either role; main.js `askRole` asks at every
+  launch (last role preselected; skipped while a Studio answers on 8000, an update is unfinished, or STACK/REPO is set;
+  menu "Change this computer's role…"). `Wizard.switchRole` downs BOTH compose projects first (a mount is fixed at
+  creation: restarted as they were, a worker's servers would serve the books), renders from `appliedImages` (never a
+  fetched, uninstalled release), rewrites install.json's role. Each computer keeps its own books: `booksDir` = Books,
+  `mirrorDir` = <install>/mirror, `servedDir(role)` = what /projects is; a pre-change worker's booksDir WAS the mirror
+  (load() moves it, switchRole asks for a Books folder). Firewall for 8700 is checked on the first switch to lending.
   WORKERS (2026-10-08, local/Worker_Plan.md, released in v0.2.0): setup role "worker" = model servers on `<install>/mirror`
   + `web/worker_agent.py` (studio image) on 0.0.0.0:8700, Bearer token (state/worker.token); the agent proxies
   `/s/<service>/...` to the server ROOT and keeps the mirror (`/files/...?project=`, sha256). Main machine: Model servers

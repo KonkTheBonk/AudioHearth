@@ -19,6 +19,8 @@ const backend = require("./backend");
 const { Controller, defaultSocketPath } = require("./controller");
 const { Wizard } = require("./install/wizard");
 const deploy = require("./install/deploy");
+const engineCheck = require("./install/engine");
+const { AGENT_PORT } = require("./install/compose");
 const updates = require("./install/update");
 
 const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
@@ -331,17 +333,40 @@ function getWizard() {
 // downloaded models -- how an install gets a new release.
 async function setupFromMenu() {
   if (pendingUpdate()) return runUpdate(); // Finish the frozen update before changing setup choices.
-  if (workerInstall) await stopWorker();         // setup recreates its containers anyway
+  if (!(await stopForChange("setup"))) return;
+  const w = getWizard();
+  if (w.state.step === "done") w.back("install");
+  showSetup();
+}
+
+// Stop what this app runs here before setup or a role change recreates the
+// containers: a running job or the other computer's requests are asked about,
+// never cut off silently. False: cancelled, or it could not stop (said so).
+async function stopForChange(purpose) {
+  const what = purpose === "switch" ? "Changing the role" : "Setup";
+  if (workerInstall) {
+    const busy = ((await workerFetchStatus()) || {}).in_flight || 0;
+    if (busy) {
+      const r = await ask({ type: "question", title: "The other computer is using this one",
+        message: `${busy} request${busy === 1 ? " is" : "s are"} running here for the other computer.`,
+        detail: "Stopping now makes it redo that work on its own cards. Stop lending anyway?",
+        buttons: ["Stop lending", "Cancel"], defaultId: 1, cancelId: 1 });
+      if (r !== 0) return false;
+    }
+    await stopWorker();
+    return true;
+  }
   const s = server;
   if (!s && attached) {
-    await ask({ type: "info", title: "Set up this machine", message: "This window did not start the server it shows.",
-      detail: "Stop that server first, then run setup.", buttons: ["OK"], defaultId: 0 });
-    return;
+    await ask({ type: "info", title: purpose === "switch" ? "Change this computer's role" : "Set up this machine",
+      message: "This window did not start the server it shows.",
+      detail: `Stop that server first, then ${purpose === "switch" ? "change the role" : "run setup"}.`, buttons: ["OK"], defaultId: 0 });
+    return false;
   }
   if (s) {
     stopMonitor();
-    const choice = await clearToStop(s, "setup");
-    if (choice === "cancel") { backToStudio(); return; }
+    const choice = await clearToStop(s, purpose);
+    if (choice === "cancel") { backToStudio(); return false; }
     if (choice === "stop" && server === s) {
       if (s instanceof backend.ComposeServer) await stopModelServers(s);
       showShell({ state: "stopping", title: "Stopping the server…" });
@@ -349,12 +374,90 @@ async function setupFromMenu() {
       server = null;
       seenStudio = false;
       try { await s.stop(); }
-      catch (err) { return failed("The server could not be stopped", `${err.message}\n\nSetup needs it stopped.`, { canOpenLog: true }); }
+      catch (err) { failed("The server could not be stopped", `${err.message}\n\n${what} needs it stopped.`, { canOpenLog: true }); return false; }
     }
   }
+  return true;
+}
+
+// -- the role for this launch ------------------------------------------------
+// Every launch asks what this computer is for this time: it can make
+// audiobooks one day and lend its cards to the other computer the next, with
+// the roles reversed (the user's design). Each computer keeps its own books.
+// Not asked while a Studio server already answers (it is in use: the app
+// attaches to it), while an update is unfinished (its record is for the
+// current role), or when a development stack or checkout is named.
+let roleAsked = false;
+
+async function askRole() {
+  roleAsked = true;
+  const install = readInstall();
+  if (!install || process.env.AUDIOBOOK_STUDIO_STACK || process.env.AUDIOBOOK_STUDIO_REPO || pendingUpdate()) return "keep";
+  const found = await backend.probe(backend.PORT, 2500);
+  if (found.state === "studio" || found.state === "locked") return "keep";
+  const current = install.role === "worker" ? "worker" : "studio";
+  for (;;) {
+    const choice = await ask({ type: "question", title: "Audiobook Studio", message: "How will this computer be used this time?",
+      detail: "Make audiobooks here: Audiobook Studio runs on this computer, with the books kept here. It can use another computer's cards too.\n\n"
+        + "Lend this computer's graphics cards: another computer running Audiobook Studio uses this one's cards. This one shows only what it is working on.\n\n"
+        + `Last time: ${current === "worker" ? "lending its cards" : "making audiobooks"}.`,
+      buttons: ["Make audiobooks here", "Lend this computer's graphics cards", "Quit"], defaultId: current === "worker" ? 1 : 0, cancelId: 2 });
+    if (choice === 2) return "quit";
+    const role = choice === 1 ? "worker" : "studio";
+    if (role === current) return "keep";
+    const result = await switchRole(role);
+    if (result !== "again") return result;
+  }
+}
+
+// "switched" | "failed" (said so) | "again" (back to the question) | "quit".
+async function switchRole(role) {
   const w = getWizard();
-  if (w.state.step === "done") w.back("install");
-  showSetup();
+  let booksDir = null;
+  if (role === "worker") {
+    // The other computer reaches the agent on its port. A closed one is the
+    // user's to open: say so, with the commands, and let them decide.
+    const fw = await engineCheck.firewallChecks(AGENT_PORT);
+    const notes = [...fw.problems, ...fw.warnings];
+    if (notes.length) {
+      const r = await ask({ type: "warning", title: "Lend this computer's graphics cards", message: notes[0].title,
+        detail: `${notes.map(n => [n.detail, ...(n.commands || [])].join("\n")).join("\n\n")}\n\n`
+          + "Run those commands yourself to let the other computer in; this app does not change the firewall.",
+        buttons: ["Lend anyway", "Choose again", "Quit"], defaultId: 0, cancelId: 1 });
+      if (r === 1) return "again";
+      if (r === 2) return "quit";
+    }
+  } else if (!w.state.booksDir) {
+    // Set up as a worker before both roles existed: no Books folder yet.
+    const picked = TEST.pick ? { canceled: false, filePaths: [TEST.pick] } : await dialog.showOpenDialog(win, {
+      title: "Where does this computer keep its books?", buttonLabel: "Use this folder",
+      defaultPath: path.join(require("node:os").homedir(), "Audiobooks"), properties: ["openDirectory", "createDirectory"] });
+    if (picked.canceled || !picked.filePaths.length) return "again";
+    booksDir = picked.filePaths[0];
+  }
+  showShell({ state: "starting", title: role === "worker" ? "Switching to lending this computer's cards…" : "Switching to making audiobooks here…",
+    detail: "Recreating the model servers with this role's folders. Books, voices, setups and models are kept." });
+  try {
+    await w.switchRole(role, { booksDir });
+  } catch (e) {
+    if (e.needsBooks) {
+      await ask({ type: "warning", title: "Make audiobooks here", message: e.message, buttons: ["Choose again"], defaultId: 0 });
+      return "again";
+    }
+    roleAsked = false; // Retry asks again
+    failed("The role could not be changed", e.message, { canRetry: true });
+    return "failed";
+  }
+  return "switched";
+}
+
+// From the menu: stop this role, then ask again.
+async function switchFromMenu() {
+  if (!readInstall()) return;
+  if (pendingUpdate()) return runUpdate();
+  if (!(await stopForChange("switch"))) return;
+  roleAsked = false;
+  return connect();
 }
 
 // -- updates (install/update.js) ---------------------------------------------
@@ -610,6 +713,11 @@ function connect() {
 }
 
 async function doConnect() {
+  if (!roleAsked) {
+    const role = await askRole();
+    if (role === "quit") { app.quit(); return; }
+    if (role === "failed") return;
+  }
   const first = serverSpec();
   if (first && first.kind === "worker") return startWorker(first.install);
   showShell({ state: "starting", title: "Starting Audiobook Studio…", detail: "Looking for the server." });
@@ -863,7 +971,7 @@ async function ask(options) {
 // sure nothing is lost without the user saying so. Returns "stop", "detach"
 // (quit only: leave it running) or "cancel".
 async function clearToStop(s, purpose) {
-  const verb = purpose === "quit" ? "quit" : purpose === "setup" ? "run setup" : purpose === "update" ? "update" : "restart";
+  const verb = purpose === "quit" ? "quit" : purpose === "setup" ? "run setup" : purpose === "update" ? "update" : purpose === "switch" ? "change the role" : "restart";
   // While a dialog or a wait was open the server may have died ("stop":
   // nothing left to stop) or the user started another one ("cancel": that
   // one is not what they asked to stop).
@@ -895,7 +1003,7 @@ async function clearToStop(s, purpose) {
         detail: purpose === "quit"
           ? `${describeJobs(a.jobs)}\n\nKeep the server running in the background and the job carries on; `
             + "opening Audiobook Studio again picks it back up. Or stop the job: what it finished so far is kept."
-          : `${describeJobs(a.jobs)}\n\n${purpose === "setup" ? "Running setup" : purpose === "update" ? "Updating" : "Restarting"} stops it; what it finished so far is kept.`,
+          : `${describeJobs(a.jobs)}\n\n${purpose === "setup" ? "Running setup" : purpose === "update" ? "Updating" : purpose === "switch" ? "Changing the role" : "Restarting"} stops it; what it finished so far is kept.`,
         buttons: purpose === "quit" ? ["Keep running in the background", "Stop the job and quit", "Cancel"] : [`Stop the job and ${verb}`, "Cancel"],
         defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
       if (r === (purpose === "quit" ? 2 : 1)) return "cancel";      // the user's Cancel stands, whatever happened meanwhile
@@ -1076,6 +1184,7 @@ function editMenu(contents, params) {
     if (items.length) items.push({ type: "separator" });
     items.push({ label: "Check for updates…", click: () => checkForUpdates().catch(report) });
     items.push({ label: "Set up this machine…", click: () => setupFromMenu().catch(report) });
+    if (readInstall()) items.push({ label: "Change this computer's role…", click: () => switchFromMenu().catch(report) });
   }
   if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(contents) });
 }
@@ -1113,6 +1222,7 @@ function buildMenu() {
       { label: "Choose the server folder…", click: () => chooseFolderFromMenu().catch(report) },
       // Also how an install is updated to a new release (setupFromMenu).
       { label: "Set up this machine…", click: () => setupFromMenu().catch(report) },
+      { label: "Change this computer's role…", enabled: !!readInstall(), click: () => switchFromMenu().catch(report) },
       { label: "Check for updates…", click: () => checkForUpdates().catch(report) },
       { type: "separator" },
       { role: "quit" },

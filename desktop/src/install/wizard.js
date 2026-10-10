@@ -37,7 +37,16 @@ class Wizard {
   }
 
   load() {
-    try { return JSON.parse(fs.readFileSync(this.progressFile, "utf8")); } catch { return { step: "role" }; }
+    let state;
+    try { state = JSON.parse(fs.readFileSync(this.progressFile, "utf8")); } catch { return { step: "role" }; }
+    // Before every install could take both roles, a worker's booksDir WAS its
+    // mirror: it has no Books folder yet (switchRole asks for one).
+    if (state.installDir && state.booksDir && !state.mirrorDir
+        && path.resolve(state.booksDir) === path.join(path.resolve(state.installDir), "mirror")) {
+      state.mirrorDir = path.resolve(state.booksDir);
+      state.booksDir = null;
+    }
+    return state;
   }
 
   save(patch = {}) {
@@ -92,6 +101,16 @@ class Wizard {
 
   get worker() { return this.state.role === "worker"; }
 
+  // What a role's model servers mount as /projects: the Books folder for
+  // "studio", the agent's mirror for "worker". Always two folders: a mirror
+  // inside the books would put the other computer's files among this one's.
+  mirrorDir() {
+    return this.state.mirrorDir || (this.state.installDir ? path.join(path.resolve(this.state.installDir), "mirror") : null);
+  }
+  servedDir(role = this.state.role) {
+    return role === "worker" ? this.mirrorDir() : this.state.booksDir;
+  }
+
   async scan() {
     const cards = await hardware.scan();
     const withCaps = cards.map(c => ({ ...c, capabilities: hardware.capabilities(c, this.images) }));
@@ -138,22 +157,26 @@ class Wizard {
   }
 
   async folders({ installDir, booksDir, advance = true }) {
-    // A worker has no books: its servers serve a mirror the agent fills.
-    if (this.worker && installDir && path.isAbsolute(installDir)) booksDir = path.join(installDir, "mirror");
+    // Every install can take either role (the app asks each launch), so even a
+    // worker-first setup keeps a Books folder for the days it makes audiobooks.
+    // A worker's servers serve the mirror the agent fills, <install>/mirror.
     for (const [label, dir] of [["install", installDir], ["books", booksDir]]) {
       if (!dir || !path.isAbsolute(dir)) throw new Error(`The ${label} folder must be a full path.`);
     }
+    const mirrorDir = path.join(path.resolve(installDir), "mirror");
     if (path.resolve(installDir) === path.resolve(booksDir)) throw new Error("Use two different folders.");
+    if (path.resolve(booksDir) === mirrorDir) throw new Error("The Books folder cannot be the install folder's mirror: that is where another computer's files go when this one lends its cards.");
     fs.mkdirSync(installDir, { recursive: true });
     fs.mkdirSync(booksDir, { recursive: true });
-    const capacity = await this.storagePreflight({ installDir, booksDir });
-    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), storage: capacity,
+    if (this.worker) fs.mkdirSync(mirrorDir, { recursive: true });
+    const capacity = await this.storagePreflight({ installDir, booksDir: this.worker ? mirrorDir : booksDir });
+    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), mirrorDir, storage: capacity,
       foldersError: capacity.messages.join("\n") || null, step: advance && capacity.status !== "insufficient" ? "install" : "folders" });
   }
 
   // Public to update orchestration too: H1 owns update() and can call this
   // before its first mutation. Always refresh, rather than trust saved capacity.
-  async storagePreflight({ installDir = this.state.installDir, booksDir = this.state.booksDir } = {}) {
+  async storagePreflight({ installDir = this.state.installDir, booksDir = this.servedDir() } = {}) {
     const refs = new Set(this.refs());
     return storage.preflight({ engine: this.state.engine, installDir, booksDir, worker: this.worker,
       images: (this.images.images || []).filter(i => refs.has(i.ref)),
@@ -162,8 +185,8 @@ class Wizard {
 
   // A worker's token: kept across re-runs (a main machine that added this
   // worker keeps working), made once otherwise.
-  token() {
-    if (!this.worker) return null;
+  token(role = this.state.role) {
+    if (role !== "worker") return null;
     if (!this.state.token) {
       let existing = null;
       try { existing = fs.readFileSync(path.join(this.state.installDir, "state", "worker.token"), "utf8").trim(); } catch { /* first setup */ }
@@ -172,9 +195,9 @@ class Wizard {
     return this.state.token;
   }
 
-  plan() {
-    return { role: this.state.role || "studio", token: this.token(), engine: this.state.engine, uid: process.getuid(), gid: process.getgid(), gpuGroups: gpuGroups(),
-      booksDir: this.state.booksDir, controllerDir: path.dirname(defaultSocketPath()), images: this.images,
+  plan({ role = this.state.role || "studio", images = this.images } = {}) {
+    return { role, token: this.token(role), engine: this.state.engine, uid: process.getuid(), gid: process.getgid(), gpuGroups: gpuGroups(),
+      booksDir: this.servedDir(role), controllerDir: path.dirname(defaultSocketPath()), images,
       cards: this.chosenCards() };
   }
 
@@ -271,7 +294,7 @@ class Wizard {
 
   async check() {
     const { ports, services } = this.state.rendered;
-    const r = await smoke.run({ booksDir: this.state.booksDir, services, ports,
+    const r = await smoke.run({ booksDir: this.servedDir(this.state.rendered.role), services, ports,
       onStatus: s => this.emit("setup:progress", { phase: "check", ...s }) });
     return this.save({ checkResults: r.results, step: r.ok ? "done" : "check" });
   }
@@ -383,7 +406,7 @@ class Wizard {
       }
       if (changed.length) {
         stage("smoke");
-        const r = await smoke.run({ booksDir: this.state.booksDir, services: changed, ports: rendered.ports,
+        const r = await smoke.run({ booksDir: this.servedDir(), services: changed, ports: rendered.ports,
           onStatus: st => onProgress({ phase: "check", ...st }) });
         results = r.results;
         if (!r.ok) throw Object.assign(new Error(`The check failed after the update: ${r.results.filter(x => !x.ok).map(x => `${x.service}: ${x.detail}`).join("; ")}`), { results });
@@ -416,7 +439,7 @@ class Wizard {
     const { installDir, booksDir, engine, rendered } = this.state;
     const worker = rendered.role === "worker";
     const install = { version: 1, app_version: this.appVersion, release: this.images.release || this.images.app_version,
-      completed: new Date().toISOString(), engine, installDir, booksDir,
+      completed: new Date().toISOString(), engine, installDir, booksDir, mirrorDir: this.mirrorDir(),
       role: worker ? "worker" : "studio", agentPort: rendered.agentPort || null,
       compose: path.join(installDir, "compose.yaml"), studioCompose: worker ? null : path.join(installDir, "compose.studio.yaml"),
       project: rendered.project, studioProject: rendered.studioProject };
@@ -439,6 +462,66 @@ class Wizard {
     // safe: retry verifies the same target again instead of dropping work.
     this.save({ updatePending: null, appliedImages: this.images });
     return install;
+  }
+
+  // The role for this launch: main.js asks every time the app opens, and the
+  // same computer can make audiobooks one day and lend its cards the next.
+  // Both roles run the same images and models. What differs is what the model
+  // servers mount as /projects (servedDir), and the web-app container versus
+  // the worker agent. A mount is fixed when a container is CREATED, so the old
+  // role's containers are taken down first: started again as they were, a
+  // worker's servers would serve this computer's own books to the other one.
+  // Rendered from the release this computer RUNS (appliedImages), never a
+  // newer one fetched but not installed: that is an update's job.
+  async switchRole(role, { booksDir } = {}) {
+    if (!["studio", "worker"].includes(role)) throw new Error(`Unknown role ${role}.`);
+    if (this.state.step !== "done" || !this.state.rendered) {
+      throw new Error("This computer's setup record is unfinished or missing, so its role cannot change here. Choose the role it has now, or run File → Set up this machine… again.");
+    }
+    if (this.state.updatePending) throw new Error("An update has not finished. Finish it first (Check for updates), then choose again.");
+    const current = this.state.rendered.role || this.state.role || "studio";
+    if (role === current) return { changed: false };
+    const { installDir, engine } = this.state;
+    const install = JSON.parse(fs.readFileSync(this.installFile, "utf8"));
+    let images = this.state.appliedImages;
+    if (!images) {
+      // Installed before appliedImages was recorded: the bundled list only if it is that release.
+      if (String(install.release) !== String(this.images.release || this.images.app_version)) {
+        throw new Error(`This computer runs release ${install.release}. Update it first (Check for updates), then choose again.`);
+      }
+      images = this.images;
+    }
+    if (role === "studio") {
+      const books = booksDir || this.state.booksDir;
+      if (!books) throw Object.assign(new Error("Choose where this computer keeps its books."), { needsBooks: true });
+      if (!path.isAbsolute(books)) throw Object.assign(new Error("The Books folder must be a full path."), { needsBooks: true });
+      const resolved = path.resolve(books);
+      if (resolved === path.resolve(installDir) || resolved === this.mirrorDir()) {
+        throw Object.assign(new Error("Use a Books folder of its own: not the install folder, nor its mirror."), { needsBooks: true });
+      }
+      fs.mkdirSync(resolved, { recursive: true });
+      this.save({ booksDir: resolved });
+    }
+    const rendered = compose.render(this.plan({ role, images }));
+    const was = this.state.rendered;
+    for (const [project, file] of [[was.project, path.join(installDir, "compose.yaml")], [was.studioProject, path.join(installDir, "compose.studio.yaml")]]) {
+      if (!project || !fs.existsSync(file)) continue;
+      const r = await deploy.composeDown(engine, project, file);
+      if (r && r.code !== 0) {
+        throw new Error(`Could not take down the ${project} containers, so the role was not changed:\n${String(r.out || "").trim().split("\n").slice(-12).join("\n")}`);
+      }
+    }
+    deploy.writeInstall(installDir, rendered);
+    fs.mkdirSync(this.servedDir(role), { recursive: true });
+    const services = JSON.parse(rendered.files["state/cards.json"]).services;
+    this.save({ role, rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services,
+      role: rendered.role, agentPort: rendered.agentPort } });
+    Object.assign(install, { role: rendered.role, agentPort: rendered.agentPort || null, booksDir: this.state.booksDir,
+      mirrorDir: this.mirrorDir(), studioProject: rendered.studioProject,
+      studioCompose: rendered.studioProject ? path.join(installDir, "compose.studio.yaml") : null });
+    fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
+    fs.renameSync(`${this.installFile}.tmp`, this.installFile);
+    return { changed: true, install };
   }
 
   back(step) {
