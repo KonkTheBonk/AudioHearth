@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
+import cast_proposals
 import characters_store
 import fileio
 import errlog
@@ -228,6 +229,8 @@ def _split_oversized_chapter(chapter: dict, text: str, max_words: int,
             piece["volume"] = chapter["volume"]
         if chapter.get(SKIP_KEY):
             piece[SKIP_KEY] = True
+        if i == 0 and chapter.get(UNIT_START_KEY):
+            piece[UNIT_START_KEY] = True
         pieces.append(piece)
     return pieces
 
@@ -261,6 +264,13 @@ def _chapter_volume(chapter: dict) -> int:
 # `"skip": true` in chapters.json (set on the Import step) and is left out of
 # every later step -- which all build their work from merge_short_chapters.
 SKIP_KEY = "skip"
+
+# A chapter that must open a new extraction unit (chapters.json, set by the
+# crawl's append when the book's last unit already has work done). Without it
+# a trailing group under min_words merges BACKWARDS, so one new web-serial
+# chapter turned the finished "Book 1 43-44" into "43-45" and every artifact of
+# that unit -- notes, script, narration, rewrites -- had to be redone.
+UNIT_START_KEY = "unit_start"
 
 
 def merge_short_chapters(
@@ -341,58 +351,12 @@ def merge_short_chapters(
 
     units = []
     for volume, run in groupby(chapters, key=_chapter_volume):
-        run = list(run)
-        current = None
         run_units = []
-        for chapter in run:
-            # Never carry a unit past max_words. The loop below emits
-            # as soon as it reaches min_words, so a piece just under the cap
-            # merged with a small neighbour lands over it -- measured as 41 of
-            # 95 units, worst 1.49x, after the split itself was fixed. Closing
-            # a unit slightly under min_words costs some LLM efficiency;
-            # exceeding max_words cost unrecoverable Phase A failures, so the
-            # cap wins when the two conflict.
-            if (current is not None
-                    and current["word_count"] + chapter["word_count"] > max_words):
-                run_units.append(current)
-                current = None
-            if current is None:
-                current = {
-                    "start": chapter["start"],
-                    "end": chapter["end"],
-                    "heading": chapter["heading"],
-                    "word_count": chapter["word_count"],
-                    "chapter_indices": [chapter["index"]],
-                    "_members": [chapter],
-                }
-            else:
-                current["end"] = chapter["end"]
-                current["heading"] += f" + {chapter['heading']}"
-                current["word_count"] += chapter["word_count"]
-                current["chapter_indices"].append(chapter["index"])
-                current["_members"].append(chapter)
-
-            if current["word_count"] >= min_words:
-                run_units.append(current)
-                current = None
-
-        if current is not None:
-            over_cap = (run_units
-                        and run_units[-1]["word_count"] + current["word_count"] > max_words)
-            if run_units and not over_cap:
-                prev = run_units[-1]
-                prev["end"] = current["end"]
-                prev["heading"] += f" + {current['heading']}"
-                prev["word_count"] += current["word_count"]
-                prev["chapter_indices"].extend(current["chapter_indices"])
-                prev["_members"].extend(current["_members"])
-            else:
-                # A volume too short to reach min_words on its own stays its
-                # own undersized unit rather than being absorbed backwards --
-                # absorbing it would merge two books into one unit. A trailing
-                # group that would push the previous unit over max_words is
-                # kept separate for the same reason.
-                run_units.append(current)
+        # A UNIT_START_KEY mark cuts the volume into segments grouped on their
+        # own, like volumes are: a trailing group never merges backwards across
+        # a mark. With no mark this is one segment, byte-for-byte as before.
+        for segment in _unit_segments(list(run)):
+            run_units.extend(_group_segment(segment, min_words, max_words))
 
         # The label is stamped here and nowhere else: this is the only place
         # that sees every chapter at once, so it is the only place that can
@@ -408,6 +372,74 @@ def merge_short_chapters(
         units.extend(run_units)
 
     return units
+
+
+def _unit_segments(run: list) -> list:
+    """`run` cut before every chapter marked UNIT_START_KEY (a mark on the
+    first chapter changes nothing)."""
+    segments = []
+    for chapter in run:
+        if not segments or chapter.get(UNIT_START_KEY):
+            segments.append([])
+        segments[-1].append(chapter)
+    return segments
+
+
+def _group_segment(run: list, min_words: int, max_words: int) -> list:
+    """merge_short_chapters' grouping of one volume segment, unlabelled."""
+    current = None
+    run_units = []
+    for chapter in run:
+        # Never carry a unit past max_words. The loop below emits
+        # as soon as it reaches min_words, so a piece just under the cap
+        # merged with a small neighbour lands over it -- measured as 41 of
+        # 95 units, worst 1.49x, after the split itself was fixed. Closing
+        # a unit slightly under min_words costs some LLM efficiency;
+        # exceeding max_words cost unrecoverable Phase A failures, so the
+        # cap wins when the two conflict.
+        if (current is not None
+                and current["word_count"] + chapter["word_count"] > max_words):
+            run_units.append(current)
+            current = None
+        if current is None:
+            current = {
+                "start": chapter["start"],
+                "end": chapter["end"],
+                "heading": chapter["heading"],
+                "word_count": chapter["word_count"],
+                "chapter_indices": [chapter["index"]],
+                "_members": [chapter],
+            }
+        else:
+            current["end"] = chapter["end"]
+            current["heading"] += f" + {chapter['heading']}"
+            current["word_count"] += chapter["word_count"]
+            current["chapter_indices"].append(chapter["index"])
+            current["_members"].append(chapter)
+
+        if current["word_count"] >= min_words:
+            run_units.append(current)
+            current = None
+
+    if current is not None:
+        over_cap = (run_units
+                    and run_units[-1]["word_count"] + current["word_count"] > max_words)
+        if run_units and not over_cap:
+            prev = run_units[-1]
+            prev["end"] = current["end"]
+            prev["heading"] += f" + {current['heading']}"
+            prev["word_count"] += current["word_count"]
+            prev["chapter_indices"].extend(current["chapter_indices"])
+            prev["_members"].extend(current["_members"])
+        else:
+            # A volume (or a segment after a unit_start mark) too short to
+            # reach min_words on its own stays its own undersized unit rather
+            # than being absorbed backwards -- absorbing it would merge two
+            # books into one unit, or reopen a finished one. A trailing
+            # group that would push the previous unit over max_words is
+            # kept separate for the same reason.
+            run_units.append(current)
+    return run_units
 
 
 def _without_skipped(unit: dict) -> list:
@@ -457,10 +489,17 @@ def with_skipped(chapters: list, keys) -> list:
 
 
 def carry_skips(old: list, new: list) -> list:
-    """Re-detection writes a fresh chapter list: keep the reader's skips on
-    the chapters that are still there -- same book, number and heading."""
-    same = {(*_chapter_key(c), c.get("heading")) for c in old if is_skipped(c)}
-    return [{**c, SKIP_KEY: True} if (*_chapter_key(c), c.get("heading")) in same else c for c in new]
+    """Re-detection writes a fresh chapter list: keep the reader's skips, and
+    the UNIT_START_KEY marks that hold finished units' labels, on the chapters
+    that are still there -- same book, number and heading."""
+    def key(c):
+        return (*_chapter_key(c), c.get("heading"))
+    flags = {}
+    for c in old:
+        for flag in (SKIP_KEY, UNIT_START_KEY):
+            if c.get(flag):
+                flags.setdefault(key(c), {})[flag] = True
+    return [{**c, **flags[key(c)]} if key(c) in flags else c for c in new]
 
 
 def units_by_volume(units: list) -> dict:
@@ -779,6 +818,29 @@ def fold_into(vault_path: Path, book_name: str, kept: str, absorbed: list) -> di
     return {"clusters_folded": folded, "pages_set_aside": aside}
 
 
+VOICE_FIELDS = ("voice_seed", "voice_mode", "archetype", "breeze")
+
+
+def adopt_voice(kept: dict, others: list, book_name: str = None):
+    """A merge keeps one character; when it has no voice of its own, it takes
+    the first voiced absorbed character's (in place: seed, Breeze design and
+    seed, mode, archetype) and this returns that character's name, so the
+    caller can adopt its voice folder too (voice_packs.import_pack). None
+    when nothing is adopted. The voice's name is part of every narrated
+    chunk's hash, so the adopted voice re-renders the kept character's lines
+    -- the UI says so before the merge."""
+    if has_voice(kept, book_name):
+        return None
+    donor = next((o for o in others if o.get("name") and o.get("name") != kept.get("name")
+                  and has_voice(o, book_name)), None)
+    if donor is None:
+        return None
+    for key in VOICE_FIELDS:
+        if key in donor:
+            kept[key] = json.loads(json.dumps(donor[key]))
+    return donor["name"]
+
+
 def _notes_by_member_hash(characters_dir: Path) -> dict:
     """{member_notes_hash: path} over the consolidated pages on disk.
 
@@ -1002,6 +1064,8 @@ def reset_book(vault_path: Path, book_name: str) -> None:
     _clusters_checkpoint_path(vault_path, book_name).unlink(missing_ok=True)
     _index_path(vault_path, book_name).unlink(missing_ok=True)
     (book_dir / "characters.json").unlink(missing_ok=True)
+    # Proposals are about the cast just deleted.
+    cast_proposals.path(vault_path, book_name).unlink(missing_ok=True)
 
 
 NARRATOR_NAME = "Narrator"
@@ -1132,7 +1196,9 @@ def run_phase_a(
     progress_callback({
         "message": f"Running Phase A across {len(units)} extraction unit(s) with {workers} parallel worker(s)"
                     f"{f' ({skipped} already done, skipped)' if skipped else ''}...",
-        "current": completed, "total": len(units),
+        # `skipped`: the baseline the job bar measures from (jobs.js) --
+        # already-done units count in current/total, not in this run's work.
+        "current": completed, "total": len(units), "skipped": skipped,
     })
 
     def process(unit, known_characters):
@@ -1837,129 +1903,6 @@ def _load_clusters_checkpoint(vault_path: Path, book_name: str, notes: list, pro
     return data.get("clusters")
 
 
-def stabilize_canonical_names(clusters: list, notes: list, existing: list, progress_callback=None) -> int:
-    """Force a cluster back onto an already-established canonical name.
-
-    Phase B1 is stateless: `prompt_to_cluster_aliases` receives only the raw
-    note list and is told to "pick the single most complete/specific name",
-    with no knowledge of which names are already established or that anything
-    downstream is keyed by them. That is harmless for a single book, where
-    nothing exists yet -- and actively destructive on any later run, because
-    a character's name is the key for their voice folder
-    (<book>/<category>/<name>/<slug>.wav), their TTS registrations, their
-    seed_registry ownership and every `chapters_present` reference.
-
-    Confirmed live, and the reason this exists: adding book 2 re-clustered
-    the protagonist from "Jack Sanguis" to "Jax Sanguis" -- correctly
-    identifying them as one person (52 chapters), but renaming him. That
-    silently orphaned 16 emotion clips and a `voice_seed` behind 15.7 hours
-    of already-rendered audio, and would have given book 2 a different-
-    sounding protagonist.
-
-    Deliberately deterministic rather than a prompt instruction: the model
-    merging the character correctly is the hard part and it already does
-    that reliably: which of the merged names becomes canonical is a
-    bookkeeping decision, and bookkeeping shouldn't be delegated to a
-    sampler. An established name wins whenever a cluster's own members
-    identify it, and a cluster that genuinely matches two established
-    characters keeps whichever actually owns generated audio.
-    """
-    if not existing:
-        return 0
-    by_name = {c["name"]: c for c in existing if c.get("name")}
-    alias_owner = {}
-    for c in existing:
-        for alias in (c.get("aliases") or []):
-            # An alias claimed by several characters can't identify anyone.
-            alias_owner[alias.casefold()] = None if alias.casefold() in alias_owner else c["name"]
-
-    def has_assets(name):
-        c = by_name.get(name) or {}
-        return c.get("voice_seed") is not None or bool(c.get("voice_mode"))
-
-    # Evidence per (cluster, established name), so one name can't end up on
-    # two clusters. Found live: B1 named BOTH the protagonist's 62-note
-    # cluster AND an unrelated 1-note cluster "Jack Sanguis", and simply
-    # skipping clusters that already carry an established name let the
-    # duplicate through -- which then inherited the protagonist's voice_seed
-    # through the merge, so a walk-on would have generated with his exact
-    # voice. An established name belongs to exactly one cluster.
-    evidence = {}
-    for idx, cluster in enumerate(clusters):
-        members = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
-        for note in members:
-            for label in [note.get("character")] + list(note.get("aliases") or []):
-                if not label:
-                    continue
-                owner = label if label in by_name else alias_owner.get(label.casefold())
-                if owner:
-                    evidence.setdefault(idx, {}).setdefault(owner, 0)
-                    evidence[idx][owner] += 1
-        if cluster.get("canonical_name") in by_name:
-            # An explicit claim counts as evidence, but does not win by default.
-            evidence.setdefault(idx, {}).setdefault(cluster["canonical_name"], 0)
-            evidence[idx][cluster["canonical_name"]] += 1
-
-    # Each established name goes to the cluster with the most evidence for it
-    # (ties broken by cluster size -- the protagonist's 62 notes should beat a
-    # 1-note walk-on).
-    owner_of = {}
-    for name in {n for per in evidence.values() for n in per}:
-        contenders = [(evidence[i].get(name, 0), len(clusters[i].get("members", [])), i)
-                      for i in evidence if evidence[i].get(name)]
-        owner_of[name] = max(contenders)[2]
-
-    changed = 0
-    for idx, cluster in enumerate(clusters):
-        members = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
-        if not members:
-            continue
-        current = cluster.get("canonical_name")
-        if current in by_name:
-            if owner_of.get(current) == idx:
-                continue  # rightful owner -- leave it
-            # Another cluster has a stronger claim: give this one a name of
-            # its own, taken from its own members rather than invented.
-            fallback = members[0].get("character") or current
-            cluster["canonical_name"] = fallback
-            changed += 1
-            if progress_callback:
-                progress_callback({
-                    "message": f"Renamed a {len(members)}-note cluster from {current!r} to {fallback!r}: "
-                               f"another cluster is the established {current!r}.",
-                })
-            continue
-
-        # Which established characters do this cluster's own members name?
-        candidates = {}
-        for note in members:
-            for label in [note.get("character")] + list(note.get("aliases") or []):
-                if not label:
-                    continue
-                owner = label if label in by_name else alias_owner.get(label.casefold())
-                if owner:
-                    candidates[owner] = candidates.get(owner, 0) + 1
-        if not candidates:
-            continue
-
-        # Prefer an established character that owns real generated assets;
-        # among equals, the one this cluster's members name most often.
-        candidates = {n: c for n, c in candidates.items() if owner_of.get(n) == idx}
-        if not candidates:
-            continue
-        best = sorted(candidates, key=lambda n: (has_assets(n), candidates[n]), reverse=True)[0]
-        if best == current:
-            continue
-        cluster["canonical_name"] = best
-        changed += 1
-        if progress_callback:
-            progress_callback({
-                "message": f"Kept established name {best!r} for the cluster re-clustering wanted to call "
-                           f"{current!r}" + (" (it owns generated voice assets)" if has_assets(best) else "") + ".",
-            })
-    return changed
-
-
 # How a checkpoint's clusters were produced. The hash covers the INPUT, so
 # without this a checkpoint written by the fallback is indistinguishable from
 # one written by a successful clustering call -- and being input-valid, it is
@@ -1972,13 +1915,204 @@ CLUSTERS_FROM_FALLBACK = "fallback"
 
 
 def _save_clusters_checkpoint(vault_path: Path, book_name: str, notes: list, clusters: list,
-                              source: str = CLUSTERS_FROM_LLM) -> None:
-    fileio.atomic_write_text(_clusters_checkpoint_path(vault_path, book_name), json.dumps({
+                              source: str = CLUSTERS_FROM_LLM, leftovers: dict = None) -> None:
+    """`clusters` index into every note, frozen characters' included (marked
+    `frozen`); `leftovers` is B1's own answer for the notes assign_to_frozen
+    left over, keyed by their hash, so a run that only adds notes to
+    established characters asks the model nothing."""
+    data = {
         "notes_hash": _hash_notes(notes),
         "clusters": clusters,
         "computed_at": _now_iso(),
         "source": source,
-    }, indent=2))
+    }
+    if leftovers is not None:
+        data["leftovers"] = leftovers
+    fileio.atomic_write_text(_clusters_checkpoint_path(vault_path, book_name), json.dumps(data, indent=2))
+
+
+# -- the frozen cast (2026-10-10) ---------------------------------------------
+#
+# Every character already in characters.json is FROZEN. Phase B used to
+# recompute the whole cast from the notes on every run and keep the existing
+# one only through after-the-fact guards (a canonical-name stabilizer, the
+# name-keyed carry-forward), and both failed live: "Jack Sanguis" became "Jax
+# Sanguis"; a duplicate "Yula Frostweaver" (aliases: Yula) absorbed the voiced
+# "Yula", whose seed and design were not carried and whose voice folder was
+# orphaned. Now a frozen character keeps its name, voice and identity; a run
+# may only grow its aliases, chapters and description. Its notes are assigned
+# to it first (assign_to_frozen), only the rest go to B1, and anything a run
+# would have changed beyond that is a proposal (lib/cast_proposals.py).
+
+# Set on a character (PATCH /api/characters/{i}) to re-derive its identity from
+# the text on the next extraction only; that run clears it.
+REDERIVE_KEY = "rederive_from_text"
+# Re-decided by consolidation but re-cast a voice when they change
+# (breeze_casting.needs_cast), so a frozen character only gets a proposal.
+IDENTITY_FIELDS = ("sex", "age")
+# Grow: a fresh consolidation reads every note, the old ones included.
+GROWING_FIELDS = ("voice_description", "character_arc", "accent",
+                  "age_values", "age_disagreement", "sex_values", "sex_disagreement")
+
+
+def has_voice(character: dict, book_name: str = None) -> bool:
+    """A seed of either backend, or clips in the loaded backend's voices tree."""
+    if character.get("voice_seed") is not None or (character.get("breeze") or {}).get("seed") is not None:
+        return True
+    if book_name and character.get("name"):
+        try:
+            folder = voice_paths.folder(book_name, voice_paths.MAIN_CHARACTERS, character["name"])
+        except Exception:
+            return False
+        return folder.is_dir() and any(folder.glob("*.wav"))
+    return False
+
+
+def _link_identity(note: dict) -> str:
+    """How a consolidated page names a member note ("Appears in" links)."""
+    return f"Chapter {note.get('chapter')}/{note.get('character')}"
+
+
+def _page_links(page: Path) -> set:
+    try:
+        text = page.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return set(re.findall(r"^- \[\[(.+?)\]\]\s*$", text, flags=re.MULTILINE))
+
+
+def assign_to_frozen(notes: list, frozen: list, characters_dir: Path = None) -> tuple:
+    """({note index: frozen name}, [duplicate proposal]) -- which notes belong
+    to a frozen character without asking the model.
+
+    In order: the note is already a member of that character's consolidated
+    page (a judgment an earlier clustering made and the user kept); its label
+    is that character's name; its label is an alias of exactly one frozen
+    character; one of its aliases names or is an alias of exactly one.
+    Compared with validation.normalized_name; generic aliases ("he", "the
+    captain") never identify anyone -- the same rules as build_alias_index.
+
+    A label that is one frozen character's NAME and another's name or alias
+    is evidence the two are one person: a duplicate proposal, never a merge.
+    The note still goes to whoever owns the name.
+    """
+    norm = validation.normalized_name
+    names = {}
+    for c in frozen:
+        if c.get("name"):
+            names.setdefault(norm(c["name"]), c["name"])
+    # Every non-generic alias, for the duplicate evidence; for assignment, a
+    # name claims its key and the alias does not count (build_alias_index).
+    alias_any = {}
+    for c in frozen:
+        for alias in c.get("aliases") or []:
+            key = norm(alias)
+            if key and alias.lower().strip() not in GENERIC_ALIASES:
+                alias_any.setdefault(key, set()).add(c["name"])
+    alias_owners = {key: owners for key, owners in alias_any.items() if key not in names}
+
+    page_owner = {}
+    if characters_dir is not None:
+        for c in frozen:
+            if not c.get("name"):
+                continue
+            for link in _page_links(characters_dir / f"{_safe_filename(c['name'])}.md"):
+                page_owner[link] = None if link in page_owner and page_owner[link] != c["name"] else c["name"]
+
+    def owners(label):
+        """(owner by name, {owners by alias}, {every alias owner}) of one label."""
+        key = norm(label)
+        if not key:
+            return None, set(), set()
+        return names.get(key), set(alias_owners.get(key, ())), set(alias_any.get(key, ()))
+
+    assignment, duplicates, seen_pairs = {}, [], set()
+    for i, note in enumerate(notes):
+        label = note.get("character") or ""
+        by_name, by_alias, evidence = owners(label)
+        other_names, other_aliases = set(), set()
+        for alias in note.get("aliases") or []:
+            n, a, e = owners(alias)
+            if n:
+                other_names.add(n)
+            other_aliases |= a
+            evidence |= e
+
+        owner = page_owner.get(_link_identity(note))
+        if owner is None and by_name:
+            owner = by_name
+        if owner is None and len(by_alias) == 1:
+            owner = next(iter(by_alias))
+        if owner is None:
+            touched = other_names | other_aliases
+            if len(touched) == 1:
+                owner = next(iter(touched))
+        if owner is not None:
+            assignment[i] = owner
+
+        # Two frozen characters one note identifies at once, where at least one
+        # is identified by its NAME (a shared alias alone proves nothing).
+        named = {n for n in (by_name, *other_names) if n}
+        for a in named:
+            for b in (named | evidence | ({owner} if owner else set())) - {a}:
+                pair = tuple(sorted((a, b)))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    duplicates.append({"kind": "duplicate", "names": list(pair),
+                                       "evidence": f"{_link_identity(note)} is called {label!r}"
+                                                   + (f" (aliases: {', '.join(note.get('aliases') or [])})"
+                                                      if note.get("aliases") else "")})
+    return assignment, duplicates
+
+
+def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool,
+                 book_name: str = None) -> tuple:
+    """(the character to write, [identity proposal]) for a frozen character a
+    run consolidated (`fresh`) or found unchanged.
+
+    The name never changes: another name the profile or a note uses becomes an
+    alias. Aliases and chapters grow; the description, arc and accent are
+    refreshed from a fresh consolidation (it read every note) unless it has
+    nothing to say. Sex and age are kept: a fresh reading that differs is a
+    proposal -- except filling a value the character never had, while it has
+    no voice yet. Voice, design, seed, mode, archetype and enrichment fields
+    are not in a profile at all, so they are never touched.
+    A REDERIVE_KEY character takes the profile's identity as is, this once.
+    """
+    entry = dict(frozen)
+    name = frozen["name"]
+    norm = validation.normalized_name
+    rederive = bool(frozen.get(REDERIVE_KEY))
+    entry.pop(REDERIVE_KEY, None)
+
+    aliases, keys = [], {norm(name)}
+    candidates = list(frozen.get("aliases") or []) + list(profile.get("aliases") or []) + \
+        [profile.get("name")] + [n.get("character") for n in member_notes]
+    for alias in candidates:
+        if alias and norm(alias) not in keys:
+            keys.add(norm(alias))
+            aliases.append(alias)
+    entry["aliases"] = aliases
+    entry["chapters_present"] = sorted(set(map(str, frozen.get("chapters_present") or []))
+                                       | set(map(str, profile.get("chapters_present") or [])), key=str)
+
+    proposals = []
+    if fresh or rederive:
+        for key in GROWING_FIELDS:
+            if profile.get(key) not in _NO_INFO or key.endswith("_disagreement"):
+                if key in profile:
+                    entry[key] = profile[key]
+        voiced = has_voice(frozen, book_name)
+        for key in IDENTITY_FIELDS:
+            proposed, current = profile.get(key), frozen.get(key)
+            if proposed in _NO_INFO or norm(str(proposed)) == norm(str(current or "")):
+                continue
+            if rederive or (current in _NO_INFO and not voiced):
+                entry[key] = proposed
+            else:
+                proposals.append({"kind": "identity", "name": name, "field": key,
+                                  "current": current, "proposed": proposed})
+    return entry, proposals
 
 
 def run_phase_b(
@@ -2025,9 +2159,9 @@ def run_phase_b(
         progress_callback({"message": "No character notes found -- run Phase A first."})
         return []
 
-    # Read once, up front: B1 needs it to keep established canonical names
-    # (stabilize_canonical_names), and B2 needs it to preserve fields the note
-    # schema doesn't carry. Both are looking at the same prior cast.
+    # Read once, up front: every entry in it is FROZEN (see assign_to_frozen
+    # and freeze_merge), and B2 preserves the fields the note schema doesn't
+    # carry from it.
     existing_characters = []
     _db_path = vault.book_dir(vault_path, book_name) / "characters.json"
     if _db_path.is_file():
@@ -2035,92 +2169,163 @@ def run_phase_b(
             existing_characters = json.loads(_db_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             existing_characters = []
-    existing_by_name = {c["name"]: c for c in existing_characters if c.get("name")}
+    existing_characters = [c for c in existing_characters if isinstance(c, dict) and c.get("name")]
+    existing_by_name = {}
+    for c in existing_characters:
+        existing_by_name.setdefault(c["name"], c)
     names_before = set(existing_by_name)
+    frozen_names_norm = {validation.normalized_name(n): n for n in existing_by_name}
 
-    clusters = (_load_clusters_checkpoint(vault_path, book_name, notes, progress_callback)
-                if skip_existing else None)
-    reused_clusters = clusters is not None
+    # Assign first: a note that already belongs to a frozen character goes
+    # straight to it, with no LLM call. Only the leftovers are clustered.
+    assignment, proposals = assign_to_frozen(notes, existing_characters, characters_dir)
+
+    raw_checkpoint = None
+    if skip_existing and _clusters_checkpoint_path(vault_path, book_name).is_file():
+        try:
+            raw_checkpoint = json.loads(_clusters_checkpoint_path(vault_path, book_name).read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            raw_checkpoint = None
+    # The last clustering is a record of judgment merges too ("the old man" in
+    # "Elder Marn"), and while it still matches these notes its indices are
+    # valid: a note it put in a frozen character's cluster stays there, even
+    # where that character's page is missing.
+    if (raw_checkpoint or {}).get("notes_hash") == _hash_notes(notes) \
+            and raw_checkpoint.get("source") == CLUSTERS_FROM_LLM:
+        for c in raw_checkpoint.get("clusters") or []:
+            owner = c.get("profile_name") or c.get("canonical_name")
+            if owner in existing_by_name:
+                for m in c.get("members") or []:
+                    if isinstance(m, int) and 0 <= m < len(notes):
+                        assignment.setdefault(m, owner)
+    frozen_members = {}
+    for i, owner in sorted(assignment.items()):
+        frozen_members.setdefault(owner, []).append(i)
+    leftover_idx = [i for i in range(len(notes)) if i not in assignment]
+    leftover_notes = [notes[i] for i in leftover_idx]
+    if existing_by_name:
+        progress_callback({"message": f"Phase B1: {len(assignment)} of {len(notes)} note(s) belong to "
+                                      f"{len(frozen_members)} established character(s); "
+                                      f"{len(leftover_notes)} left to cluster."})
+
+    def reusable_leftover_clusters():
+        """B1's answer for exactly these leftovers, if a checkpoint holds one:
+        recorded for them (`leftovers`), or -- a checkpoint from before the
+        frozen cast, or the same note set -- the whole-book clustering cut
+        down to them."""
+        lo = (raw_checkpoint or {}).get("leftovers") or {}
+        if lo.get("notes_hash") == _hash_notes(leftover_notes) and lo.get("source") == CLUSTERS_FROM_LLM:
+            return [dict(c, members=list(c.get("members") or [])) for c in lo.get("clusters") or []]
+        whole = _load_clusters_checkpoint(vault_path, book_name, notes, progress_callback)
+        if whole is None:
+            return None
+        position = {g: k for k, g in enumerate(leftover_idx)}
+        cut = []
+        for c in whole:
+            if c.get("frozen"):
+                continue
+            members = [position[m] for m in c.get("members") or [] if m in position]
+            if members:
+                cut.append(dict(c, members=members))
+        return cut
+
+    clusters_source = CLUSTERS_FROM_LLM
+    b1 = [] if not leftover_notes else (reusable_leftover_clusters() if skip_existing else None)
+    reused_clusters = b1 is not None
     if reused_clusters:
-        progress_callback({"message": f"Phase B1: reusing checkpointed clustering -> {len(clusters)} canonical character(s)."})
-        # A checkpoint is only ever returned when it was LLM-sourced -- see
-        # _load_clusters_checkpoint, which discards anything else.
-        clusters_source = CLUSTERS_FROM_LLM
+        if leftover_notes:
+            progress_callback({"message": f"Phase B1: reusing checkpointed clustering -> {len(b1)} canonical character(s)."})
     else:
-        # B1 is one monolithic LLM call over every note at once (needed so
-        # the model sees all aliases together for clustering) -- unlike
+        # B1 is one monolithic LLM call over every leftover note at once (needed
+        # so the model sees all aliases together for clustering) -- unlike
         # Phase A/B2's per-unit loops, there's no sub-progress to report
         # mid-call, hence the "_running" phase marker instead of a
         # current/total pair: it's the frontend's cue to show an
         # indeterminate/elapsed-time indicator rather than nothing at all.
         progress_callback({
             "phase": "phase_b1_running",
-            "message": f"Phase B1: clustering {len(notes)} character note(s) (single LLM call, no incremental progress)...",
+            "message": f"Phase B1: clustering {len(leftover_notes)} character note(s) (single LLM call, no incremental progress)...",
         })
-        clusters_source = CLUSTERS_FROM_LLM
-        clusters = cluster_aliases(notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
+        b1 = cluster_aliases(leftover_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
         # A structurally valid clustering can still be a failed one. B1 once
         # returned 501 clusters for 501 notes -- a correct partition that
         # merged nothing, producing a cast of 539 entries for 116 people.
         # Treat that as a failure so the fallback (exact-name grouping) runs
         # and is reported, rather than being cached and reused. See #17, #16.
-        if clusters:
-            problems = validation.cluster_partition(clusters, notes)
+        if b1:
+            problems = validation.cluster_partition(b1, leftover_notes)
             if problems:
                 progress_callback({"message": f"Phase B1: rejecting the clustering -- {problems[0]}"})
-                clusters = []
+                b1 = []
                 clusters_source = CLUSTERS_FROM_FALLBACK
-        if not clusters:
+        if not b1:
             # Was a silent `or default_clusters(notes)`. B1 failing every
             # retry is invisible otherwise: the run continues, B2 finishes
             # unusually fast because every cluster holds one note, and the
             # only symptom is a cast several times too large -- which reads
             # as a bad book, not a failed call. Say so.
-            clusters = default_clusters(notes)
+            b1 = default_clusters(leftover_notes)
             clusters_source = CLUSTERS_FROM_FALLBACK
             progress_callback({
                 "message": f"Phase B1: clustering FAILED after {CLUSTER_MAX_RETRIES} attempt(s). "
-                           f"Falling back to exact-name grouping only: {len(clusters)} cluster(s) "
-                           f"from {len(notes)} note(s). Characters known under two different names "
+                           f"Falling back to exact-name grouping only: {len(b1)} cluster(s) "
+                           f"from {len(leftover_notes)} note(s). Characters known under two different names "
                            f"will NOT be merged -- worth re-running Phase B before narrating.",
             })
 
-    # Runs on REUSED checkpoints too, for the same reason stabilize_canonical_names
-    # does below -- and here it is the *only* way the damage gets undone, since a
-    # checkpoint written by a lossy B1 call still hashes correctly against the
-    # current notes and would otherwise be reused, minus its dropped characters,
-    # forever. Re-saved when it changes anything so the repair sticks.
-    rescued = repair_cluster_coverage(clusters, notes, progress_callback)
+    # Runs on REUSED checkpoints too: a checkpoint written by a lossy B1 call
+    # still hashes correctly and would otherwise be reused, minus its dropped
+    # characters, forever.
+    repair_cluster_coverage(b1, leftover_notes, progress_callback)
+    leftovers_record = {"notes_hash": _hash_notes(leftover_notes), "clusters": b1, "source": clusters_source}
 
+    # One cluster per frozen character with notes, in the cast's order, then
+    # the leftovers' -- global note indices, as every reader of the checkpoint
+    # expects. A leftover cluster never takes a frozen name (that would be a
+    # silent join); one that LOOKS like a frozen character is a link proposal.
+    clusters = [{"canonical_name": name, "profile_name": name, "members": frozen_members[name], "frozen": True}
+                for name in existing_by_name if name in frozen_members]
+    frozen_index = speaker_matching.build_alias_index(existing_characters) if existing_characters else None
+    link_candidates = {}
+    for c in b1:
+        members = [leftover_idx[m] for m in c.get("members") or [] if 0 <= m < len(leftover_idx)]
+        if not members:
+            continue
+        cluster = {k: v for k, v in c.items() if k not in ("members", "frozen")}
+        cluster["members"] = members
+        own = cluster.get("canonical_name") or notes[members[0]].get("character", "unknown")
+        if validation.normalized_name(own) in frozen_names_norm:
+            free = [notes[m].get("character") for m in members
+                    if notes[m].get("character")
+                    and validation.normalized_name(notes[m]["character"]) not in frozen_names_norm]
+            renamed = free[0] if free else f"{own} (new)"
+            progress_callback({"message": f"Phase B1: a new {len(members)}-note cluster was named {own!r}, an "
+                                          f"established character -- kept apart as {renamed!r}; see proposals."})
+            cluster["canonical_name"] = renamed
+            cluster.pop("profile_name", None)
+            link_candidates.setdefault(len(clusters), set()).add(frozen_names_norm[validation.normalized_name(own)])
+        if frozen_index is not None:
+            for note in (notes[m] for m in members):
+                for label in [note.get("character")] + list(note.get("aliases") or []):
+                    hit = speaker_matching.match_speaker(label, frozen_index) if label else None
+                    if hit:
+                        link_candidates.setdefault(len(clusters), set()).add(hit)
+        clusters.append(cluster)
+
+    _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source, leftovers=leftovers_record)
     if not reused_clusters:
-        _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
         progress_callback({
             "phase": "phase_b1_complete",
             "message": f"  -> {len(clusters)} canonical character(s)",
             "raw_notes": len(notes), "clusters": len(clusters),
         })
-    elif rescued:
-        # A reused checkpoint is only ever reused when it was LLM-sourced,
-        # so re-saving after a repair preserves that.
-        _save_clusters_checkpoint(vault_path, book_name, notes, clusters, CLUSTERS_FROM_LLM)
-
-    # Applied to REUSED clusters too, not just freshly-computed ones. Found
-    # the hard way: a checkpoint written before this guard existed still
-    # holds the renamed canonical name, and reusing it would silently
-    # reintroduce the exact rename the guard prevents -- undoing a manual
-    # repair on the very next run. Re-saved when it changes anything, so the
-    # correction sticks instead of being recomputed every time.
-    stabilized = stabilize_canonical_names(clusters, notes, existing_characters, progress_callback)
-    if stabilized:
-        progress_callback({"message": f"Phase B1: kept {stabilized} established canonical name(s) that clustering would have renamed."})
-        _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
 
     # One call per character, as many at once as the pool has slots. This ran
     # one at a time while BIG_CONTEXT_MODEL was a single 256k slot; it is the
     # pooled preset now (every card's workers), and a consolidation prompt fits
     # one of its slots. Measured on a full book over three cards (2026-10-08):
     # 41 consolidations back to back on one card, ~16 min, every other card idle.
-    workers = max(1, min(llm.parallel_slots(llm.BIG_CONTEXT_MODEL), len(clusters)))
+    workers = max(1, min(llm.parallel_slots(llm.BIG_CONTEXT_MODEL), len(clusters) or 1))
     progress_callback({"message": f"Phase B2: consolidating {len(clusters)} character(s), {workers} at a time..."})
 
     # Built once: it parses every consolidated page, and it is the fallback that
@@ -2128,93 +2333,76 @@ def run_phase_b(
     notes_by_hash = _notes_by_member_hash(characters_dir)
 
     def process(cluster):
+        """(character for characters.json, reused?, page name, [proposal])."""
         member_notes = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
         if not member_notes:
-            return None, False, None
+            return None, False, None, []
+        frozen = existing_by_name.get(cluster["canonical_name"]) if cluster.get("frozen") else None
         canonical_name = cluster.get("canonical_name") or member_notes[0].get("character", "unknown")
         existing_path = _find_cluster_note(characters_dir, cluster, canonical_name,
                                            member_notes, notes_by_hash)
-        if skip_existing and existing_path is not None:
+        rederive = bool(frozen and frozen.get(REDERIVE_KEY))
+        if skip_existing and existing_path is not None and not rederive:
             existing = _parse_final_note(existing_path)
             if existing and existing.get("member_notes_hash") == _hash_notes(member_notes):
                 # Pin the link (by the caller), so a page found the slow way
                 # (by content) is found the exact way next run.
-                return existing, True, existing.get("name") or canonical_name
+                page_name = existing.get("name") or canonical_name
+                if frozen is not None:
+                    entry, _ = freeze_merge(frozen, existing, member_notes, fresh=False, book_name=book_name)
+                    return entry, True, page_name, []
+                return _merged(existing), True, page_name, []
         profile = consolidate_character(member_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
         fallback = profile is None
         if fallback:
             progress_callback({"message": f"{canonical_name}: consolidation gave no usable answer -- writing a "
                                           f"merged page so the character is kept; the next run consolidates it again."})
             profile = _naive_merge(member_notes)
-        # Consolidation picks its own name too, independently of the cluster's
-        # -- a second rename vector, found live (a cluster named "Wilhelm"
-        # consolidated as "Wilhelm of House Granth"). Harmless when it lands
-        # back on the established name, destructive when it doesn't, so an
-        # already-established canonical name wins here as well. Everything
-        # downstream is keyed by this string; see stabilize_canonical_names.
-        if canonical_name in existing_by_name and profile.get("name") != canonical_name:
-            if profile.get("name"):
-                profile.setdefault("aliases", [])
-                if profile["name"] not in profile["aliases"]:
-                    profile["aliases"] = list(profile["aliases"]) + [profile["name"]]
-            progress_callback({"message": f"Kept established name {canonical_name!r} (consolidation proposed {profile.get('name')!r})."})
-            profile["name"] = canonical_name
         profile["chapters_present"] = sorted({str(n.get("chapter")) for n in member_notes}, key=str)
         profile.update(compute_disagreement(member_notes))
+        if frozen is not None:
+            # The established name and identity win; see freeze_merge.
+            entry, found = freeze_merge(frozen, profile, member_notes, fresh=not fallback, book_name=book_name)
+            if profile.get("name") and profile["name"] != frozen["name"]:
+                progress_callback({"message": f"Kept established name {frozen['name']!r} "
+                                              f"(consolidation proposed {profile.get('name')!r})."})
+            page = {**profile, **{k: entry.get(k) for k in ("name", "aliases", "chapters_present", *IDENTITY_FIELDS)}}
+            write_final_character_note(vault_path, book_name, page, member_notes, fallback=fallback)
+            return entry, False, frozen["name"], found
+        # A new character may not take an established name either: B2 picks
+        # its own name independently of the cluster's (found live: "Wilhelm"
+        # consolidated as "Wilhelm of House Granth"), and landing on a frozen
+        # one would put two people under one voice.
+        if validation.normalized_name(profile.get("name") or "") in frozen_names_norm:
+            taken = profile["name"]
+            profile["aliases"] = list(profile.get("aliases") or []) + [taken]
+            profile["name"] = canonical_name
+            progress_callback({"message": f"{canonical_name}: consolidation named it {taken!r}, an established "
+                                          f"character -- kept apart; see proposals."})
         write_final_character_note(vault_path, book_name, profile, member_notes, fallback=fallback)
         # Which page this cluster produced. Everything that later looks a
         # consolidated character up keys off it, instead of re-deriving it from
         # a name the next run may pick differently. Recorded by the caller: this
         # runs in a worker thread while the caller serializes `clusters`.
-        return profile, False, profile.get("name") or canonical_name
+        return _merged(profile), False, profile.get("name") or canonical_name, []
 
     # Written after *every* cluster, not just once at the end -- found live
-    # that a job killed mid-B2 (a server restart while consolidation was
-    # still running, e.g. to pick up an unrelated code change) left every
-    # individual Characters/*.md page and the B1 checkpoint correctly saved
-    # (both are written incrementally already), but characters.json --
-    # the one thing the web UI actually reads -- silently kept whatever
-    # stale content it had before this run, since its only write used to
-    # happen after the whole loop finished. Concretely: two leftover
-    # "Tutor" characters from an earlier clustering pass kept showing up
-    # in the UI even though neither existed in the *current* B1 checkpoint
-    # -- B2 had genuinely re-clustered past them, characters.json just
-    # never got the memo. A few extra small writes here cost nothing at
-    # this scale (tens to low hundreds of characters).
+    # that a job killed mid-B2 left every Characters/*.md page and the B1
+    # checkpoint saved but characters.json -- the one thing the web UI
+    # actually reads -- stale, since its only write used to happen after the
+    # whole loop finished.
     db_path = vault.book_dir(vault_path, book_name) / "characters.json"
 
-    # Phase B rebuilds characters.json from Characters/*.md frontmatter, and
-    # that frontmatter carries only 12 keys (see write_final_character_note).
+    # Phase B rebuilds characters from Characters/*.md frontmatter, and that
+    # frontmatter carries only 12 keys (see write_final_character_note).
     # Everything added *after* consolidation lives nowhere else: voice_seed,
-    # voice_mode, archetype, and every voice_enrichment field (is_human,
-    # age_bucket, age_number, pitch, pitch_source, characteristics,
-    # vocal_trait). Without the merge below, a re-run silently wiped all of
-    # them -- measured on this project's live cast: 45 voice_seeds, 65
-    # voice_mode/archetype assignments and 66 enriched entries, gone, with
-    # their generated audio left orphaned on disk.
-    #
-    # Worse, 21 of 66 entries have no note at all: orphan-speaker stubs added
-    # by resolve_orphan_speakers via characters_store.add_characters. Rebuilt
-    # purely from notes, those simply disappeared.
-    # (existing_by_name / names_before are read once near the top of this
-    # function -- B1's name stabilization needs the same prior cast.)
-
+    # voice_mode, archetype, breeze, and every voice_enrichment field. For a
+    # frozen character freeze_merge keeps them; for a new one, _merged keeps
+    # whatever an entry of the same name already had (none, normally).
     def _merged(profile: dict) -> dict:
         """This run's consolidated fields win; anything the note schema
-        doesn't carry is preserved from the entry already on disk.
-
-        One exception: a re-run must never DOWNGRADE an established concrete
-        value to "unknown". Consolidation legitimately re-decides a field,
-        but "unknown" is the absence of a decision, and letting it overwrite
-        a real value loses information a previous run had. Confirmed live:
-        adding book 2 re-consolidated Trin from sex="female" to "unknown"
-        and Rikka from "male" to "unknown" (both have sex_disagreement=True,
-        so the notes genuinely conflict and the extra book-2 notes tipped the
-        balance) -- and since generic_cast._resolved_bucket maps any non-
-        male/female sex to male, that silently flipped Trin's archetype from
-        generic_young_female_2 to generic_young_male_1, changing the voice of
-        a character already rendered in a finished audiobook.
-        """
+        doesn't carry is preserved from the entry already on disk. A re-run
+        must never DOWNGRADE an established concrete value to "unknown"."""
         base = dict(existing_by_name.get(profile.get("name"), {}))
         for key, value in profile.items():
             if value in _NO_INFO and base.get(key) not in _NO_INFO:
@@ -2222,8 +2410,24 @@ def run_phase_b(
             base[key] = value
         return base
 
-    profiles = []
-    by_position = {}    # cluster index -> profile: characters.json keeps the clusters' order
+    # characters.json: every frozen entry in its own place -- the one this run
+    # produced for it, else exactly as it was (no notes this run, an orphan-
+    # speaker stub, a hand-added character: a frozen character is never
+    # dropped) -- then the new characters in their clusters' order.
+    produced_frozen, produced_new = {}, {}
+
+    def compose() -> list:
+        out, placed = [], set()
+        for c in existing_characters:
+            name = c["name"]
+            if name in produced_frozen and name not in placed:
+                out.append(produced_frozen[name])
+                placed.add(name)
+            else:
+                out.append(c)
+        return out + [produced_new[i] for i in sorted(produced_new)]
+
+    profiles = compose()
     reused = 0
     start = time.monotonic()
     completed = 0
@@ -2235,15 +2439,10 @@ def run_phase_b(
                 break
             future_to_cluster[executor.submit(process, c)] = position
         for future in as_completed(future_to_cluster):
-            # Checked HERE as well as in the submission loop above, which is
-            # the only place it used to be checked. Submission queues every
-            # cluster in milliseconds, so by the time a human can press Cancel
-            # that loop has long since finished and the flag is never read
-            # again -- leaving the stage uncancellable until all of its work
-            # completes. Found live on a 501-cluster run: Cancel did nothing
-            # and the only ways out were killing the container or the server.
-            # Cancelling the queued futures leaves at most `workers` calls
-            # in flight, which is the bounded wait the UI already promises.
+            # Checked HERE as well as in the submission loop above: submission
+            # queues every cluster in milliseconds, so the flag would otherwise
+            # never be read again (found live on a 501-cluster run). Cancelling
+            # the queued futures leaves at most `workers` calls in flight.
             if cancel_event is not None and cancel_event.is_set():
                 dropped = sum(1 for f in future_to_cluster if f.cancel())
                 progress_callback({
@@ -2254,7 +2453,7 @@ def run_phase_b(
                 break
             completed += 1
             try:
-                profile, was_reused, profile_name = future.result()
+                profile, was_reused, profile_name, found = future.result()
             except Exception as e:
                 progress_callback({
                     "message": f"[{completed}/{len(clusters)}] consolidation failed: {e!r}",
@@ -2262,15 +2461,25 @@ def run_phase_b(
                 })
                 continue
             if profile:
-                clusters[future_to_cluster[future]]["profile_name"] = profile_name
-                by_position[future_to_cluster[future]] = _merged(profile)
-                profiles = [by_position[i] for i in sorted(by_position)]
+                position = future_to_cluster[future]
+                cluster = clusters[position]
+                cluster["profile_name"] = profile_name
+                if cluster.get("frozen"):
+                    produced_frozen[cluster["canonical_name"]] = profile
+                else:
+                    produced_new[position] = profile
+                    for candidate in sorted(link_candidates.get(position, ())):
+                        proposals.append({"kind": "link", "name": profile.get("name"), "candidate": candidate,
+                                          "evidence": f"a new character's notes name {candidate!r}"})
+                proposals.extend(found)
+                profiles = compose()
                 fileio.atomic_write_text(db_path, json.dumps(profiles, indent=2, ensure_ascii=False))
                 # Persist the cluster -> page link the same way and at the same
                 # moment as characters.json: incrementally, so a run killed part
                 # way through keeps the links it earned rather than losing them
                 # and re-consolidating those clusters next time.
-                _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source)
+                _save_clusters_checkpoint(vault_path, book_name, notes, clusters, clusters_source,
+                                          leftovers=leftovers_record)
                 reused += was_reused
                 n_chapters = len(profile.get("chapters_present", []))
                 elapsed = time.monotonic() - start
@@ -2280,56 +2489,25 @@ def run_phase_b(
                                f"{n_chapters} chapter(s) ({elapsed:.0f}s elapsed total)",
                     "current": completed, "total": len(clusters),
                 })
-    # Carry forward entries this run produced no profile for, but ONLY those
-    # Phase B never owned -- i.e. with no Characters/<name>.md page. Those are
-    # the orphan-speaker stubs (resolve_orphan_speakers) and anything added by
-    # hand; they have real generated audio and no other home. An entry that
-    # *does* have a page but lost its cluster is correctly dropped, so a
-    # character deliberately removed via POST /api/characters/merge is not
-    # resurrected on the next run.
-    produced = {p.get("name") for p in profiles}
-    carried = []
-    for name, entry in existing_by_name.items():
-        if name in produced:
-            continue
-        if (characters_dir / f"{_safe_filename(name)}.md").is_file():
-            continue
-        carried.append(entry)
-    if carried:
-        profiles.extend(carried)
-        fileio.atomic_write_text(db_path, json.dumps(profiles, indent=2, ensure_ascii=False))
-        progress_callback({"message": f"Kept {len(carried)} entry(ies) with no consolidated page (orphan-speaker stubs and hand-added characters)."})
 
-    # A B1 re-cluster can rename a character (e.g. "Jack" -> "Jack Smith").
-    # The name-keyed carry-forward above can't follow that, so its enrichment
-    # is lost and its voice files -- keyed by the OLD name under
-    # <book>/<category>/<name>/ -- are orphaned. Surfaced rather than
-    # auto-renamed: moving voice files would also have to re-register them
-    # with the TTS server, and guessing which rename is which is exactly the
-    # kind of thing that should be a human decision.
+    # A REDERIVE_KEY with no notes to re-derive from is spent all the same:
+    # it means "the next extraction", not "the next one that finds notes".
+    if any(c.get(REDERIVE_KEY) for c in profiles):
+        profiles = [{k: v for k, v in c.items() if k != REDERIVE_KEY} for c in profiles]
+    fileio.atomic_write_text(db_path, json.dumps(profiles, indent=2, ensure_ascii=False))
+
+    new_proposals = cast_proposals.add(vault_path, book_name, proposals)
+    if new_proposals:
+        progress_callback({"message": f"{new_proposals} change(s) to established characters proposed, not "
+                                      f"applied (a different sex or age, a possible duplicate, a new character "
+                                      f"that looks like an existing one) -- review them on the Cast tab."})
+
     dropped = names_before - {p.get("name") for p in profiles}
     if dropped:
-        # Real clips on disk, not just fields being set. An archetype-mode
-        # character is voiced from the SHARED generic pool and has no
-        # per-character folder at all, so flagging them here buries the one
-        # case that actually costs something -- measured live: 8 characters
-        # were reported, 7 of them archetypes with zero clips, and the only
-        # one with real audio (16 clips, seed behind 15.7h of narration) was
-        # third in an alphabetical list.
-        def _has_clips(name):
-            for category in (voice_paths.MAIN_CHARACTERS, voice_paths.GENERIC_VOICES):
-                folder = voice_paths.folder(book_name, category, name)
-                if folder.is_dir() and any(folder.glob("*.wav")):
-                    return True
-            return False
-
-        with_voices = sorted(n for n in dropped if _has_clips(n))
-        if with_voices:
-            progress_callback({
-                "message": f"WARNING: {len(with_voices)} character(s) no longer in the cast but had generated voices "
-                           f"(likely renamed by re-clustering): {', '.join(with_voices[:8])}"
-                           f"{' ...' if len(with_voices) > 8 else ''}. Their voice files are now unreferenced.",
-            })
+        # Cannot happen through this function any more (a frozen character is
+        # never dropped); kept as the alarm it was, in case something does.
+        progress_callback({"message": f"WARNING: {len(dropped)} established character(s) missing after Phase B: "
+                                      f"{', '.join(sorted(dropped)[:8])}."})
 
     elapsed_total = time.monotonic() - start
     progress_callback({

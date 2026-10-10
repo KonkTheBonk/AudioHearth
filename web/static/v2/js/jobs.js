@@ -48,7 +48,7 @@ function render() {
   detail.classList.remove("idle");
   detail.textContent = job.detail || "starting…";
   prog.classList.toggle("hidden", !job.total);
-  if (job.total) prog.querySelector("i").style.width = `${Math.min(100, (job.current / job.total) * 100)}%`;
+  if (job.total) prog.querySelector("i").style.width = `${Math.min(100, progress(job).fraction * 100)}%`;
   cancel.classList.remove("hidden");
   cancel.disabled = !!job.cancelling;
   cancel.textContent = job.cancelling ? "Cancelling…" : "Cancel";
@@ -76,11 +76,35 @@ $("#job-cancel").addEventListener("click", async () => {
   }
 });
 
+// What the bar shows: only the work THIS run does. A resumable stage counts
+// its already-done units in current/total and states them once as `skipped`;
+// measured from 0, one new chapter of 32 opened at 97% and sat there until it
+// finished, which read as a freeze. Units in flight add the fraction their
+// own events report (`done` when sent as a step starts, else `current`).
+function progress(job) {
+  const base = job.base ? job.base.skipped : 0;
+  const todo = Math.max(0, job.total - base);
+  let inflight = 0;
+  for (const share of job.inflight.values()) inflight += share;
+  const done = Math.min(todo, Math.max(0, job.current - base) + inflight);
+  return { base, todo, done, fraction: todo ? done / todo : 1 };
+}
+
+function describe(job) {
+  const { base, todo, done } = progress(job);
+  const elapsed = (Date.now() - job.startedAt) / 1000;
+  const eta = done > 0 && elapsed >= 3 ? ` · ~${formatDuration((todo - done) / (done / elapsed))} left` : "";
+  const already = base ? ` · ${base} already done` : "";
+  return `${Math.max(0, job.current - base)}/${todo}${already} · ${formatDuration(elapsed)} elapsed${eta}`;
+}
+
 // Follow one job. Resolves with the server's final payload ({status, ...}).
 export function attach(jobId, kind, label) {
   if (running.has(jobId)) return running.get(jobId).done;
   const job = { id: jobId, kind, label: label || jobLabel(kind), current: 0, total: 0, detail: "", startedAt: Date.now(),
-                summaries: [] };   // each phase's "_complete" event: what the run reports about itself
+                summaries: [],      // each phase's "_complete" event: what the run reports about itself
+                base: null,         // {skipped, total}: the baseline a resumable stage declared
+                inflight: new Map() };   // unit -> fraction of it done, while it runs
   running.set(jobId, job);
   shown = jobId;
   render();
@@ -94,15 +118,19 @@ export function attach(jobId, kind, label) {
       // Per-unit progress inside a parallel stage carries `unit`; it is not
       // the job's progress (see the classic runJob for why), so it only
       // feeds the detail line.
+      if (event.unit_done) job.inflight.delete(event.unit_done);
       if (event.unit && event.total) {
-        job.detail = `${event.unit} ${event.current || 0}/${event.total}` + (job.total ? ` · ${job.current}/${job.total}` : "");
+        const finished = event.done ?? event.current ?? 0;
+        job.inflight.set(event.unit, Math.max(0, Math.min(1, finished / event.total)));
+        job.detail = `${event.unit} ${event.current || 0}/${event.total}` + (job.total ? ` · ${describe(job)}` : "");
       } else if (event.total) {
         clearInterval(tick); tick = null;
+        if (typeof event.skipped === "number") job.base = { skipped: event.skipped, total: event.total };
+        else if (job.base && job.base.total !== event.total) job.base = null;   // the next phase counts something else
+        if (event.total !== job.total) job.inflight.clear();
         job.current = event.current || 0;
         job.total = event.total;
-        const elapsed = (Date.now() - job.startedAt) / 1000;
-        const eta = job.current > 0 && elapsed >= 3 ? ` · ~${formatDuration((job.total - job.current) / (job.current / elapsed))} left` : "";
-        job.detail = `${job.current}/${job.total} · ${formatDuration(elapsed)} elapsed${eta}`;
+        job.detail = describe(job);
       } else if (event.phase && event.phase.endsWith("_running")) {
         // One long call with no steps (B1 clustering): show elapsed time.
         const since = Date.now(), what = event.message || event.phase;

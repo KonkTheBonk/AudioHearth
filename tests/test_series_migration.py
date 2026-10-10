@@ -17,9 +17,14 @@ Two failures are reproduced here as tests rather than described:
     is the string "40". This cast has three such characters.
 """
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
+
+# Audio paths resolve into the LOADED project otherwise (CLAUDE.md): pin a
+# non-project so a rename here can never reach a real tree.
+os.environ["AUDIOBOOK_PROJECT"] = tempfile.mkdtemp()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
@@ -99,6 +104,72 @@ def test_json_rewrite_is_structural():
     check("chapters_present mapped", out[0]["chapters_present"], ["B1 40", "B1 12"])
     check("age untouched", out[0]["age"], "40")
     check("alias untouched", out[0]["aliases"], ["4872"])
+
+
+def test_relabel_moves_every_rewrite_layer():
+    """Seen live: a crawl append relabelled "Book 1 43-44" -> "43-45" and moved
+    the notes, script and narration, but every accepted rewrite and vocal
+    event stayed under the old label, where nothing reads it any more."""
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        book = _book(tmp, ["Book 1 43-44", "Book 1 42"])
+        sm.NARRATION_OUTPUT_ROOT = tmp / "out"
+        patches = book / "script" / "patches"
+        layers = [patches / "accepted", patches / "pending", patches / "events",
+                  patches / "breeze" / "accepted", patches / "breeze" / "pending", book / "script" / "enhanced"]
+        for layer in layers:
+            layer.mkdir(parents=True, exist_ok=True)
+            for label in ("Book 1 43-44", "Book 1 42"):
+                (layer / f"Chapter {label}.json").write_text(
+                    json.dumps({"label": label, "changes": {"0": {"text": "x"}}}), encoding="utf-8")
+        for pending in (patches / "pending", patches / "breeze" / "pending"):
+            (pending / "_covered.json").write_text(json.dumps(["Book 1 42", "Book 1 43-44"]))
+        ledgers = [layer / "_applied.json" for layer in layers[:2] + layers[3:5]]
+        for ledger in ledgers:
+            ledger.write_text(json.dumps({"Book 1 42": {"source_sha": "a"}, "Book 1 43-44": {"source_sha": "b"}}))
+        (book / "enhancement_prompts.json").write_text(json.dumps([
+            {"id": "a", "text": "t", "span": {"from": "Book 1 43-44", "to": None}},
+            {"id": "b", "text": "t", "span": {"from": "Book 1 42", "to": "Book 1 43-44"}},
+            {"id": "c", "text": "t", "span": None},
+        ]))
+
+        sm.apply_label_map(tmp, "Book", {"Book 1 43-44": "Book 1 43-45"})
+
+        for layer in layers:
+            where = str(layer.relative_to(book))
+            check(f"{where}: old label gone", (layer / "Chapter Book 1 43-44.json").exists(), False)
+            moved = layer / "Chapter Book 1 43-45.json"
+            check(f"{where}: moved", moved.is_file(), True)
+            if moved.is_file():
+                check(f"{where}: own label rewritten", json.loads(moved.read_text())["label"], "Book 1 43-45")
+            check(f"{where}: untouched unit keeps its own label",
+                  json.loads((layer / "Chapter Book 1 42.json").read_text())["label"], "Book 1 42")
+        for pending in (patches / "pending", patches / "breeze" / "pending"):
+            check(f"{pending.relative_to(book)}/_covered.json",
+                  json.loads((pending / "_covered.json").read_text()), ["Book 1 42", "Book 1 43-45"])
+        for ledger in ledgers:
+            check(f"{ledger.relative_to(book)} keys", json.loads(ledger.read_text()),
+                  {"Book 1 42": {"source_sha": "a"}, "Book 1 43-45": {"source_sha": "b"}})
+        spans = [p["span"] for p in json.loads((book / "enhancement_prompts.json").read_text())]
+        check("prompt spans follow the label", spans,
+              [{"from": "Book 1 43-45", "to": None}, {"from": "Book 1 42", "to": "Book 1 43-45"}, None])
+
+
+def test_relabel_refuses_a_rewrite_layer_target_that_exists():
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        book = _book(tmp, ["1-2"])
+        sm.NARRATION_OUTPUT_ROOT = tmp / "out"
+        accepted = book / "script" / "patches" / "accepted"
+        accepted.mkdir(parents=True)
+        (accepted / "Chapter 1-2.json").write_text("{}")
+        (accepted / "Chapter 1-3.json").write_text("{}")
+        try:
+            sm.apply_label_map(tmp, "Book", {"1-2": "1-3"})
+            check("an existing patch at the target is a conflict", False, True)
+        except RuntimeError:
+            pass
+        check("nothing moved", (book / "script" / "Chapter 1-2.json").is_file(), True)
 
 
 def main() -> int:

@@ -52,7 +52,7 @@ These rules apply across every step. Most of the behaviour that looks odd from t
 - Labels are recomputed from the chapter list every time. Anything that changes how chapters group therefore renames units, and leaves behind every file named after the old labels.
 - So the code that groups chapters is deliberately stable:
   - a series groups each book on its own;
-  - appending chapters relabels only the tail;
+  - appending chapters never reopens a unit that already has work: new chapters start a unit of their own, even one under ~2,000 words. Only a tail with no work yet still grows;
   - skipping chapters only re-cuts the units that contain a skipped chapter.
 
 **Every model answer is checked for meaning, not just shape.** Each LLM step validates its output against what the answer has to mean: a speaker who exists in the chapter, a direction that describes delivery rather than identity, a voice description that names one fixed sound. A failed answer is retried; one that keeps failing is reported. Where a wrong answer would be silent, the step declines rather than guesses:
@@ -104,7 +104,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
   - Work done on a unit before it was hidden stays on disk and returns when the chapter is ticked again.
 - **Series and serials.**
   - A series adds each book to the same project. Units never span two books.
-  - A serial's "Check for updates" appends new chapters, and refreshes chapters the author edited one at a time. Earlier offsets never move, so finished work stays valid.
+  - A serial's "Check for updates" appends new chapters, and refreshes chapters the author edited one at a time. Earlier offsets never move, so finished work stays valid. When a unit is relabelled anyway (an edited chapter crosses the minimum), every file named after it moves with it, accepted rewrites and vocal events included.
 - **The audio backend** (Qwen or Breeze) is chosen here and decides which tree steps 3–6 work in.
 
 ## 2. Text processing
@@ -114,13 +114,19 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - A running index of everyone found so far goes into each call, so later units recognise earlier characters.
 - Units run in parallel across every LLM worker; a unit whose answer fails is retried rather than stalling the rest.
 
+**The established cast is frozen.** Every character already in the cast keeps its name, voice, sex and age through any re-extraction.
+- Its notes are assigned to it first, without the model: notes its page already lists, and notes whose name or alias is unambiguously its own.
+- A run only grows a frozen character: new names become aliases, and chapters and description are added. It is never renamed, merged or dropped.
+- What a run would have changed beyond that is a **proposal** on the Cast tab: a different sex or age (applying it re-casts the voice), two characters that look like one person, or a new character that looks like an existing one. Apply, Merge or Dismiss; a dismissed proposal stays dismissed.
+- "Re-derive from text" unfreezes one character's age, sex and description for the next extraction only.
+
 **Phase B1: one person, many names.**
-- A single call over every note clusters aliases: "the captain", "Torin" and "Torin 'Ek Thun" become one character.
+- A single call over the notes left over (every note, on a first run) clusters aliases: "the captain", "Torin" and "Torin 'Ek Thun" become one character.
 - It is the one step that needs the whole book in one context.
 
 **Phase B2: one profile per character.** Each cluster's notes are reconciled into one profile: sex, age, accent only where the text gives evidence, a voice description, and the chapters the character appears in.
 
-**Merging characters by hand.** The merged-away names become aliases of the result, and their clusters and pages are folded into it (pages set aside, not deleted), so the next extraction keeps them one person.
+**Merging characters by hand.** The merged-away names become aliases of the result, and their clusters and pages are folded into it (pages set aside, not deleted), so the next extraction keeps them one person. The voiced character is kept by default; a kept character with no voice takes a merged-away one's (seed, Breeze design and clips), which re-renders its lines.
 
 **Scene chunking: prose into a script.**
 - Each unit becomes a JSON list of lines. Each line carries the speaker, the text exactly as written, an overall emotion, per-sentence emotion tags, and a short **direction** describing delivery ("clipped and tense, softening at the end").
@@ -140,6 +146,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review.
 - Accepted edits are stored as patches beside the untouched script, and only the lines they change are re-narrated.
 - A pass can be scoped to Breeze only.
+- Apply prompts redoes only the chapters that changed since the pass was accepted: a new script, a different prompt text or range, or, for Breeze, a new accepted shared layer. The confirm dialog says how many. "Re-run every chapter" redoes them all.
 - The whole book's 40-line batches go through one queue across every LLM card; a chapter's patch is written when its last batch returns. The instructions apply to each line's words only: a speaker name the model echoes into a line, or a JSON quote it drops, is undone in code.
 - **Vocal events** are a Breeze-only pass. It writes short performable sounds, "(laughing)" or "(sighs)", onto the line they belong to.
 - **Extend to Breeze** fills in the Breeze-only directions for lines that have none (scripts chunked before directions existed, and narration older chunking left undirected), and casts the Breeze voices. It never touches the text, the speakers or the Qwen fields.

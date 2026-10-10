@@ -329,10 +329,34 @@ Consequences worth internalising before changing anything about chapters, volume
   grouped over ALL chapters and only then cut (`_without_skipped`), so skipping never relabels a unit that
   touches no skipped chapter; a mixed unit is cut to its kept runs, never bridged. Code that must reach hidden
   units' artifacts (renames, volume deletes) uses `include_skipped=True` -- `series_migration._every_unit`.
+- **`unit_start` marks** (chapters.json, 2026-10-10): a crawl append sets one on the first new chapter when the book's
+  last unit has a `.done.json` or a script (`crawler.last_unit_has_work`); `merge_short_chapters` closes the group
+  before it and never merges a trailing group back across it. No mark = the old grouping byte-for-byte. Re-detection
+  carries marks like skips (`carry_skips`). A relabel (`series_migration.apply_label_map`) moves every rewrite layer
+  (patches of both scopes, events, `_covered.json`, prompt spans) -- it used to leave them under the old label.
 - Readers split into two kinds. Some address artifacts by label (`Chapter {label}.json`); some
   **glob** (`Chapter *.json`). A glob reader cannot tell a stranded file from a live one, and has
   historically double-counted tallies and dropped a main character. Any glob-based reader must take
   a `labels=` filter and be passed the live set.
+
+### The frozen cast (2026-10-10)
+
+Every character in characters.json is FROZEN for Phase B (`character_modeling.assign_to_frozen` / `freeze_merge`):
+notes go to a frozen character first (its page's "Appears in" links, then an exact name, an alias with one owner, a note
+alias with one owner; normalized_name, GENERIC_ALIASES ignored) and only the leftovers reach B1 (checkpoint
+`leftovers` = B1's answer keyed by the leftovers' hash; `clusters` keeps GLOBAL note indices, frozen ones marked
+`frozen`). A frozen character is never renamed, dropped or merged; aliases/chapters grow, description/arc/accent refresh
+from a fresh consolidation, sex/age only become a proposal (`lib/cast_proposals.py`, `<LLM data>/cast_proposals.json`:
+identity / duplicate / link, open|applied|dismissed, keyed so a dismissed one is not re-proposed) -- applying them is
+what re-casts a voice. A new cluster or profile never takes a frozen name (link proposal instead).
+`rederive_from_text` on a character = identity from the profile for one run, then cleared. characters.json order: frozen
+entries in place, then new ones. Merge keeps the voiced character by default; `adopt_voice` gives an unvoiced kept
+character the absorbed one's voice fields, `_adopt_voice_folder` its clips (import_pack job) -- a new voice name
+re-renders its lines. `stabilize_canonical_names` is gone (assign-first replaces it).
+A merge/fold that copies clips RESERVES the book first (`jobs.start(prepare=)` / `_start_job(prepare=)`: the cast
+write, fold and proposal closing run inside the reservation, so a 409 changes nothing); the receiving character carries
+`voice_transfer` {from, status pending|failed, error} until the clips are in, and a failed one is retried
+(`POST /api/characters/voice-transfer/retry`, Cast inspector).
 
 ### Speaker resolution
 
@@ -471,6 +495,12 @@ back. Constraints that make it safe:
 SSE, so a page reload re-attaches instead of losing the run. One job per book at a time
 (`BookBusyError` → 409). Cancellation is cooperative and checked at chunk/unit boundaries.
 
+Progress events (2026-10-10): `current`/`total` count every unit, already-done ones included (the classic chunk-status
+line reads them that way); a resuming stage's start event adds `skipped` (the baseline the bar measures from -- Phase A,
+chunking, rewrite pass, batch narration); a unit's own steps carry `unit` (+ `done` when sent as a step STARTS) and are
+its in-flight fraction; a completion carries `unit_done`. The bar (`jobs.js` `progress()`) = (current - skipped +
+in-flight) / (total - skipped); a later event with another `total` drops the baseline (next phase).
+
 `lib/code_version.py` snapshots every source file at import and reports on `/api/status` when the
 running process is older than the code on disk — Python loads a module once, so an edit lands
 invisibly in a running server, and long jobs are exactly where that hurts.
@@ -500,6 +530,9 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   `strip_echoed_prefix(before=)` + `_requote_text_values` undo it. `_covered.json` lists only chapters a run COMPLETED (#71); `validation.rewrite_problems`
   (>4 words dropped with nothing in their place, or reads like a neighbouring line) is checked at generation AND in
   `flatten()` (#46). Substitutions must keep passing -- calibrated on Brightblade's 444 accepted entries.
+- **Incremental rewrite pass** (2026-10-10): `script/patches/<scope>/{pending,accepted}/_applied.json` = {label: instruction_sha (of THAT chapter's built instruction), source_sha (lines read; Breeze = flattened accepted both)}. Pending entries are written with `_covered.json`, merged into accepted on `accept()`, dropped on `reject()` (which now also drops `_covered.json`) and `discard_all()`. `plan()` skips matching chapters; `rerun_all` / request `all` runs everything. Books without a ledger run in full once. A completed pass with NO edits is
+  still reviewable (status `pending.completed` / `pending.retracts`; UI rule in `v2/js/rewrite_review.js`, mirrored in
+  app.js): Accept records it (and retracts those chapters' older accepted edits), so it is never auto-accepted.
 - **EPUB:** `extract_epub` walks `book.spine` and matches TOC on the full path (#65/#66).
 
 ## Working in this repo

@@ -2547,6 +2547,10 @@ def _try_pooled_run(vault_path: Path, book_name: str, labels: list, characters: 
     if len(works) < POOLED_MIN_CHAPTERS or not pending:
         return None
 
+    if progress_callback:
+        # Said once: the pooled bar counts only this run's chunks.
+        progress_callback({"message": f"Narrating {pending} chunk(s) across {len(works)} chapter(s)"
+                                      f"{f' ({len(done)} chapter(s) already done)' if done else ''}."})
     backends = _prepare_narration(progress_callback)
     _pooled_batch_narration(vault_path, book_name, works, progress_callback=progress_callback,
                             cancel_event=cancel_event, backends=backends)
@@ -2624,12 +2628,25 @@ def generate_all_chapters_narration(
         return pooled_result
 
     done, partial, skipped_not_ready, failed_chapters = [], [], [], []
-    for i, label in enumerate(labels, start=1):
+    # Statuses up front, so the job bar can measure only the chapters this
+    # run renders: a resumed book used to open at 31/32 and sit there for the
+    # whole of the one chapter left. `current` counts already-done chapters
+    # too; `skipped` is the baseline the bar measures from (jobs.js).
+    statuses = {label: chapter_status(vault_path, book_name, label, characters) for label in labels}
+    baseline = sum(1 for label in labels
+                   if (statuses[label].get("accepted") and statuses[label]["status"] != "done")
+                   or (statuses[label]["status"] == "done" and only_labels is None))
+    count = baseline
+    if progress_callback and labels:
+        progress_callback({"message": f"Narrating {len(labels) - baseline} of {len(labels)} chapter(s)"
+                                      f"{f' ({baseline} already done)' if baseline else ''}.",
+                           "current": baseline, "total": len(labels), "skipped": baseline})
+    for label in labels:
         if cancel_event is not None and cancel_event.is_set():
             if progress_callback:
                 progress_callback({"message": "Batch narration cancelled -- not starting further chapters."})
             break
-        status = chapter_status(vault_path, book_name, label, characters)
+        status = statuses[label]
         if status.get("accepted") and status["status"] != "done":
             # Explicitly accepted as finished despite failures (see
             # set_accepted) -- retrying it every run just re-pays for chunks
@@ -2641,22 +2658,35 @@ def generate_all_chapters_narration(
         if status["status"] == "done" and only_labels is None:
             done.append(label)
             continue
+        count += 1
         if status["status"] in ("not_chunked", "needs_rechunk"):
             skipped_not_ready.append(label)
             if progress_callback:
-                progress_callback({"message": f"Chapter {label}: {status['status']}, skipping.", "current": i, "total": len(labels)})
+                progress_callback({"message": f"Chapter {label}: {status['status']}, skipping.", "current": count,
+                                   "total": len(labels), "unit_done": label})
             continue
+
+        def chapter_progress(event, label=label):
+            # The chapter's own chunk counts are its share of the bar, not
+            # the job's progress: tag them with the unit they belong to.
+            if "total" in event and "phase" not in event:
+                event = {**event, "unit": label}
+            progress_callback(event)
         try:
             result = generate_chapter_narration(
-                vault_path, book_name, label, characters, progress_callback=progress_callback, cancel_event=cancel_event,
+                vault_path, book_name, label, characters,
+                progress_callback=chapter_progress if progress_callback else None, cancel_event=cancel_event,
             )
         except ChapterNotReadyError:
             skipped_not_ready.append(label)
+            if progress_callback:
+                progress_callback({"current": count, "total": len(labels), "unit_done": label})
             continue
         except Exception as e:
             failed_chapters.append(label)
             if progress_callback:
-                progress_callback({"message": f"Chapter {label}: FAILED -- {e!r}"})
+                progress_callback({"message": f"Chapter {label}: FAILED -- {e!r}",
+                                   "current": count, "total": len(labels), "unit_done": label})
             continue
         (done if result["status"] == "done" else partial).append(label)
         if progress_callback:
@@ -2674,7 +2704,7 @@ def generate_all_chapters_narration(
                 "chapter_status": result["status"],
                 "done_chunks": result["done_chunks"],
                 "total_chunks": result["total_chunks"],
-                "current": i, "total": len(labels),
+                "current": count, "total": len(labels), "unit_done": label,
             })
 
     return {"done": done, "partial": partial, "skipped_not_ready": skipped_not_ready, "failed_chapters": failed_chapters}

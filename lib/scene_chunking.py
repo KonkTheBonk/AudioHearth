@@ -336,7 +336,10 @@ def run_chapter_chunks(
         message = f"Chapter {label}: chunk {i}/{len(chunk_texts)}"
         print(f"  {message}")
         if progress_callback:
-            progress_callback({"message": message, "current": i, "total": len(chunk_texts), "unit": label})
+            # `done`: chunks finished, for the job bar's in-flight fraction --
+            # this event is sent as chunk i STARTS.
+            progress_callback({"message": message, "current": i, "total": len(chunk_texts), "unit": label,
+                               "done": i - 1})
         lines = run_chunk(chunk_text, characters, label, rolling_tail, model, progress_callback, reasoning_effort)
         resolved.extend(lines)
         if lines:
@@ -496,7 +499,8 @@ def run_phase_4(
     progress_callback({
         "message": f"Running scene chunking across {len(units)} extraction unit(s) with {workers} parallel worker(s)"
                     f"{f' ({skipped} already done, skipped)' if skipped else ''}...",
-        "current": skipped, "total": len(units),
+        # `skipped`: the baseline the job bar measures from (jobs.js).
+        "current": skipped, "total": len(units), "skipped": skipped,
     })
 
     def process(unit):
@@ -548,18 +552,19 @@ def run_phase_4(
                 completed += 1
                 progress_callback({
                     "message": f"[{completed}/{len(units)}] Chapter {fallback_label}: failed ({e!r})",
-                    "current": completed, "total": len(units),
+                    "current": completed, "total": len(units), "unit_done": fallback_label,
                 })
                 results[fallback_label] = []
                 continue
             if lines is None:      # cancelled mid-unit: discarded, not written
+                progress_callback({"unit_done": fallback_label})
                 continue
             completed += 1
             results[label] = lines
             elapsed = time.monotonic() - start
             progress_callback({
                 "message": f"[{completed}/{len(units)}] Chapter {label}: {len(lines)} line(s) ({elapsed:.0f}s elapsed total)",
-                "current": completed, "total": len(units),
+                "current": completed, "total": len(units), "unit_done": label,
             })
 
     elapsed_total = time.monotonic() - start

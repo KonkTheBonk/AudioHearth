@@ -2630,19 +2630,27 @@ async function loadEnhancements() {
   checkBtn.disabled = !prompts.length;
   checkBtn.title = prompts.length ? "Ask the model up front whether it will apply each prompt" : "Add a prompt first";
   state.enhanceRefused = prompts.filter(p => p.check && p.check.ok === false).map((p, i) => prompts.indexOf(p) + 1);
+  state.enhanceIncremental = data.incremental || null;
   discardBtn.disabled = !prompts.length && !pending.lines && !accepted.lines;
   discardBtn.title = discardBtn.disabled ? "Nothing to discard" : "";
 
   // Pending exists -> review gate. Accepted -> what narration actually reads.
+  // A finished pass that changed nothing is reviewable too: its chapters count
+  // as applied only once accepted, and accepting can retract earlier edits
+  // (same rule as v2's rewrite_review.js; PR #82 review).
+  const completed = (pending.completed || []).length, retracts = (pending.retracts || []).length;
+  const reviewable = pending.lines || completed;
   for (const [id, shown] of [["enhance-diff-btn", pending.lines || accepted.lines],
-                             ["enhance-accept-btn", pending.lines],
-                             ["enhance-reject-btn", pending.lines]]) {
+                             ["enhance-accept-btn", reviewable],
+                             ["enhance-reject-btn", reviewable]]) {
     document.getElementById(id).style.display = shown ? "inline-flex" : "none";
   }
   state.enhancePendingLines = pending.lines;
+  state.enhanceEmptyPass = !pending.lines && completed ? { completed, retracts } : null;
 
   const parts = [];
   if (pending.lines) parts.push(`<b>${pending.lines}</b> line(s) rewritten across ${pending.chapters.length} chapter(s), awaiting review &mdash; narration is unaffected until you Accept.`);
+  if (!pending.lines && completed) parts.push(`The pass finished ${completed} chapter(s) with nothing to change. Accept records them as done, so the next run skips them${retracts ? ` &mdash; and removes the earlier accepted edits of ${retracts} of them` : ""}.`);
   if (accepted.lines) parts.push(`Live: ${accepted.lines} line(s) across ${accepted.chapters.length} chapter(s) currently narrate from rewritten text.`);
   if (!parts.length && prompts.length) parts.push("Saved, but not applied yet &mdash; narration uses the original script.");
   statusEl.innerHTML = parts.join("<br>");
@@ -2713,7 +2721,11 @@ document.getElementById("enhance-diff-btn").addEventListener("click", () => {
 });
 
 document.getElementById("enhance-accept-btn").addEventListener("click", async () => {
-  if (!confirm("Accept the rewrite?\n\nNarration will read the rewritten text from now on. Any chapter already rendered will need re-rendering, because its text has changed.")) return;
+  const empty = state.enhanceEmptyPass;
+  if (!confirm(empty
+      ? `Accept the rewrite?\n\nThe pass changed no line. Accepting records its ${empty.completed} chapter(s) as done, so the next run skips them.`
+        + (empty.retracts ? `\n\n${empty.retracts} chapter(s) lose their earlier accepted edits.` : "")
+      : "Accept the rewrite?\n\nNarration will read the rewritten text from now on. Any chapter already rendered will need re-rendering, because its text has changed.")) return;
   try {
     const r = await api(`/api/enhancements/accept?scope=${rewriteScope()}`, { method: "POST" });
     document.getElementById("enhance-summary").innerHTML = `<div class="ab-summary">Accepted ${r.accepted} chapter patch(es).</div>`;
@@ -2825,7 +2837,11 @@ document.getElementById("enhance-run-btn").addEventListener("click", async () =>
   const warn = refused.length
     ? `Pre-flight: prompt ${refused.join(", ")} was refused by the model.\nRunning anyway may leave that edit unapplied.\n\n`
     : "";
-  if (!confirm(`${warn}Apply every enabled prompt as one combined pass over the whole book?\n\nThis uses the LLM, which shares the GPU with the TTS stack -- do it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept.`)) return;
+  // Only chapters whose script, prompt or range changed since the pass was
+  // accepted run again (script_enhancement.plan); the v2 UI can force all.
+  const inc = state.enhanceIncremental;
+  const count = inc ? `\n\n${inc.to_run} of ${inc.covered} chapter(s) need this pass${inc.applied ? ` (${inc.applied} already applied)` : ""}.` : "";
+  if (!confirm(`${warn}Apply every enabled prompt as one combined pass?${count}\n\nThis uses the LLM, which shares the GPU with the TTS stack -- do it before narrating, not alongside.\n\nNothing changes until you review the diff and Accept.`)) return;
   try {
     const { job_id } = await api("/api/enhancements/run", {
       method: "POST",
@@ -3636,6 +3652,7 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actio
   }
   const summaries = [];
   const startedAt = Date.now();
+  let baseline = null;   // {skipped, total} from a resumable stage's start event
   // Per-unit sub-progress, one entry per in-flight worker.
   const subProgress = new Map();
   let subEl = null;
@@ -3700,20 +3717,25 @@ function runJob(jobId, { progressWrapEl, progressEl, summaryEl, cancelBtn, actio
     if (progressEl && event.total) {
       exitIndeterminate();
       progressEl.classList.remove("ab-progress--indeterminate");
-      progressEl.max = event.total;
-      progressEl.value = event.current || 0;
+      // Measured from the baseline a resumable stage declares (`skipped`),
+      // as the v2 dock does: already-done units are not this run's work.
+      if (typeof event.skipped === "number") baseline = { skipped: event.skipped, total: event.total };
+      else if (baseline && baseline.total !== event.total) baseline = null;
+      const skipped = baseline ? baseline.skipped : 0;
+      progressEl.max = Math.max(1, event.total - skipped);
+      progressEl.value = Math.max(0, (event.current || 0) - skipped);
       if (etaEl) {
-        const current = event.current || 0;
+        const current = Math.max(0, (event.current || 0) - skipped);
         const elapsedS = (Date.now() - startedAt) / 1000;
         // Rate is a running average over the whole job so far, not just the
         // latest event -- noisy per-unit timing (some chunks/characters take
         // far longer than others) would otherwise make the ETA jump around.
         if (current > 0 && elapsedS >= 3) {
           const rate = current / elapsedS;
-          const remainingS = Math.max(0, (event.total - current) / rate);
-          etaEl.textContent = `${current}/${event.total} · ${formatDuration(elapsedS)} elapsed · ~${formatDuration(remainingS)} left`;
+          const remainingS = Math.max(0, (progressEl.max - current) / rate);
+          etaEl.textContent = `${current}/${progressEl.max}${skipped ? ` · ${skipped} already done` : ""} · ${formatDuration(elapsedS)} elapsed · ~${formatDuration(remainingS)} left`;
         } else {
-          etaEl.textContent = `${current}/${event.total}`;
+          etaEl.textContent = `${current}/${progressEl.max}${skipped ? ` · ${skipped} already done` : ""}`;
         }
       }
     } else if (event.phase && event.phase.endsWith("_running")) {
