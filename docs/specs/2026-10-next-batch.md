@@ -11,7 +11,9 @@ main machine, never from the cloud: work on a branch, push it, and the user merg
 
 ## 0. What a cloud session needs to know about this repo
 
-The repo's `CLAUDE.md` is gitignored, so here is the part that matters for this batch.
+`CLAUDE.md` at the repo root has the full architecture notes. Read it first. It mentions plan files under
+`local/`, which are not in the repository; this spec carries what this batch needs from them. Here is the part that
+matters most for this batch.
 
 - **Layout.** `lib/` is a flat module directory, not a package: everything imports by bare name
   (`import narration`). `web/server.py` is one large FastAPI app whose endpoints are thin; the logic is in `lib/`.

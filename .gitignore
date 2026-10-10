@@ -5,11 +5,11 @@ __pycache__/
 *.egg-info/
 
 # Editor / agent state. .claude/settings.json embeds the absolute vault path
-# in every permission entry, so the whole directory stays out.
+# in every permission entry, so the whole directory stays out. CLAUDE.md and
+# AGENTS.md are tracked: they are the project's instructions for agents (no
+# secrets in them -- keep it that way).
 .claude/
 .continue/
-CLAUDE.md
-AGENTS.md
 
 # Working material kept deliberately out of version control: model-discovery
 # notes, one-off experiments, audits, scratch files. Moved here rather than
