@@ -13,7 +13,7 @@ function fixture(t, { probes = [0], answers = [], dialog = "zenity", timeout = t
 const fs = require('node:fs'), args = process.argv.slice(2);
 const calls = fs.existsSync(process.env.CALLS) ? fs.readFileSync(process.env.CALLS, 'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse) : [];
 const kind = process.argv[1].endsWith('audiobook-studio') ? (args.includes('--audiobook-sandbox-probe') ? 'probe' : 'app') : 'dialog';
-fs.appendFileSync(process.env.CALLS, JSON.stringify({kind, args, ld: process.env.LD_LIBRARY_PATH, runAsNode: process.env.ELECTRON_RUN_AS_NODE, nodeOptions: process.env.NODE_OPTIONS}) + '\\n');
+fs.appendFileSync(process.env.CALLS, JSON.stringify({kind, args, ld: process.env.LD_LIBRARY_PATH, runAsNode: process.env.ELECTRON_RUN_AS_NODE, nodeOptions: process.env.NODE_OPTIONS, detail: process.env.AUDIOBOOK_SANDBOX_DETAIL}) + '\\n');
 if (kind === 'probe') { const code = JSON.parse(process.env.PROBES)[calls.filter(c => c.kind === 'probe').length] ?? 1; if (code) console.error('fixture: namespace denied'); process.exit(code); }
 if (kind === 'dialog') process.exit(JSON.parse(process.env.ANSWERS)[calls.filter(c => c.kind === 'dialog').length] ?? 1);
 `;
@@ -33,27 +33,28 @@ test("allowed launch probes first, never injects flags, and preserves argument b
   assert.equal(calls[0].args[2], calls[0].args[1].replace("--audiobook-sandbox-profile=", "--user-data-dir=")); assert.deepEqual(calls[1].args, ["a file with spaces", "https://example.test/?x=1&y=2"]);
   assert.equal(calls[0].runAsNode, undefined); assert.equal(calls[0].nodeOptions, undefined); assert.equal(calls[0].ld, `${f.dir}/usr/lib`); assert.deepEqual(f.logs(), []);
 });
-for (const dialog of ["zenity", "kdialog", null]) test(`blocked probe cancels without normal startup (${dialog || "terminal"})`, t => {
-  const f = fixture(t, { probes: [1], dialog }), r = f.run(); assert.equal(r.status, 78, r.stderr);
-  assert.match(r.stderr, /fixture: namespace denied/); assert.match(r.stderr, /No services were started/);
-  assert.equal(f.calls().filter(c => c.kind === "app").length, 0);
-  const question = f.calls().find(c => c.kind === "dialog"); if (dialog) { assert.match(question.args.join(" "), /Retry/); assert.match(question.args.join(" "), /Cancel/); assert.equal(question.ld, undefined); }
+const BLOCKED = ["--no-sandbox", `--${sandbox.BLOCKED_SWITCH}`];
+test("a blocked probe starts the app in blocked mode, which asks first; nothing else is run", t => {
+  const f = fixture(t, { probes: [1] }), r = f.run("a file with spaces"); assert.equal(r.status, 0, r.stderr);
+  const calls = f.calls(); assert.deepEqual(calls.map(c => c.kind), ["probe", "app"]);
+  assert.deepEqual(calls[1].args, [...BLOCKED, "a file with spaces"]);
+  assert.match(calls[1].detail, /fixture: namespace denied/); assert.match(calls[1].detail, /exit 1/);
+  assert.match(r.stderr, /No services were started/); assert.equal(calls[1].ld, `${f.dir}/usr/lib`);
+  assert.equal(calls.filter(c => c.kind === "dialog").length, 0, "no host dialog tool is needed or used");
   assert.deepEqual(f.logs(), []);
 });
-test("Retry can recover; failed Retry still cancels", t => {
-  const recovered = fixture(t, { probes: [1, 0], answers: [0] }); assert.equal(recovered.run().status, 0);
-  assert.deepEqual(recovered.calls().map(c => c.kind), ["probe", "dialog", "probe", "app"]);
-  const failed = fixture(t, { probes: [1, 1], answers: [0, 1] }); assert.equal(failed.run().status, 78);
-  assert.deepEqual(failed.calls().map(c => c.kind), ["probe", "dialog", "probe", "dialog"]);
+test("missing timeout cannot check, so the app asks; sandbox help does not invoke Electron", t => {
+  const f = fixture(t, { timeout: false }), r = f.run(); assert.equal(r.status, 0, r.stderr);
+  const calls = f.calls(); assert.deepEqual(calls.map(c => c.kind), ["app"]);
+  assert.deepEqual(calls[0].args, BLOCKED); assert.match(calls[0].detail, /GNU coreutils/);
+  const help = fixture(t).run("--audiobook-sandbox-help"); assert.equal(help.status, 0); assert.match(help.stdout, /fixture recovery guide/);
 });
-test("missing timeout fails closed; sandbox help does not invoke Electron", t => {
-  const f = fixture(t, { timeout: false }), r = f.run(); assert.equal(r.status, 78); assert.match(r.stderr, /GNU coreutils/);
-  assert.equal(f.calls().filter(c => c.kind !== "dialog").length, 0);
-  const help = f.run("--audiobook-sandbox-help"); assert.equal(help.status, 0); assert.match(help.stdout, /fixture recovery guide/);
-});
-for (const flag of sandbox.UNSAFE_SWITCHES) test(`rejects --${flag} and =value before probe`, t => {
-  const f = fixture(t); for (const arg of [`--${flag}`, `--${flag}=false`]) { assert.equal(f.run(arg).status, 78); assert.match(sandbox.disabledReason({ hasSwitch: name => name === flag }), /unsupported/); }
-  assert.equal(f.calls().filter(c => c.kind !== "dialog").length, 0);
+for (const flag of sandbox.UNSAFE_SWITCHES) test(`--${flag} is the user's choice: no probe, a warning, arguments as given`, t => {
+  for (const arg of [`--${flag}`, `--${flag}=false`]) {
+    const f = fixture(t), r = f.run("first", arg); assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /Not recommended/); assert.deepEqual(f.calls().map(c => [c.kind, c.args]), [["app", ["first", arg]]]);
+  }
+  assert.deepEqual(sandbox.disabledFlags({ hasSwitch: name => name === flag }), [flag]);
 });
 test("failed scratch-profile allocation never removes an inherited path", t => {
   const f = fixture(t, { dialog: null });
@@ -67,18 +68,19 @@ test("failed scratch-profile allocation never removes an inherited path", t => {
   assert.deepEqual(f.logs(), []);
   assert.deepEqual(f.calls(), []);
 });
-test("real timeout enforces a bound without fallback", t => {
+test("a hung probe is bounded, then the app asks", t => {
   const f = fixture(t, { dialog: null }), text = fs.readFileSync(path.join(f.dir, "AppRun"), "utf8"); assert.match(text, /timeout --kill-after=2s 20s/);
   fs.writeFileSync(path.join(f.dir, "AppRun"), text.replace("--kill-after=2s 20s", "--kill-after=0.1s 0.1s"));
-  fs.writeFileSync(path.join(f.dir, "audiobook-studio"), `#!${process.execPath}\nsetInterval(() => {}, 1000);\n`);
-  const r = f.run(); assert.equal(r.status, 78); assert.match(r.stderr, /exit 124/); assert.deepEqual(f.logs(), []);
+  fs.writeFileSync(path.join(f.dir, "audiobook-studio"), `#!${process.execPath}\nif (process.argv.includes("--audiobook-sandbox-probe")) setInterval(() => {}, 1000);\nelse require("node:fs").writeFileSync(process.env.CALLS, JSON.stringify(process.argv.slice(2)));\n`);
+  const r = f.run(); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /exit 124/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.env.CALLS, "utf8")), BLOCKED); assert.deepEqual(f.logs(), []);
 });
-function mainContext(t, flags = [], probeFailure = false, profileValue = null) {
+function mainContext(t, flags = [], probeFailure = false, profileValue = null, { ready = false, choice = "quit" } = {}) {
   const dir = temp(t), calls = [], handlers = new Map();
-  const app = { isPackaged: true, commandLine: { hasSwitch: name => flags.includes(name), getSwitchValue: () => profileValue === null ? dir : profileValue }, enableSandbox: () => calls.push("enableSandbox"), requestSingleInstanceLock: () => { calls.push("lock"); return true; }, getPath: () => dir, setPath: () => {}, exit: code => calls.push(`exit:${code}`), on: () => {}, whenReady: () => flags.includes(sandbox.PROBE_SWITCH) ? Promise.resolve() : new Promise(() => {}) };
+  const app = { isPackaged: true, commandLine: { hasSwitch: name => flags.includes(name), getSwitchValue: () => profileValue === null ? dir : profileValue }, enableSandbox: () => calls.push("enableSandbox"), requestSingleInstanceLock: () => { calls.push("lock"); return true; }, getPath: () => dir, setPath: () => {}, exit: code => calls.push(`exit:${code}`), relaunch: opts => calls.push(`relaunch:${JSON.stringify(opts.args)}`), on: () => {}, whenReady: () => (ready || flags.includes(sandbox.PROBE_SWITCH)) ? Promise.resolve() : new Promise(() => {}) };
   const electron = { app, ipcMain: { handle: (name, fn) => handlers.set(name, fn) } };
-  const context = vm.createContext({ __dirname: path.resolve(__dirname, "../src"), console: { log() {}, error() {} }, process: { env: {}, pid: 999999, execPath: process.execPath, versions: {} }, setImmediate, URL,
-    require: name => { if (name === "electron") return electron; if (name === "./sandbox") return { ...sandbox, runProbe: async () => { calls.push("probe"); if (probeFailure) throw new Error("fixture denied"); } }; if (name === "./backend") return { HOST: "127.0.0.1", PORT: 8000 }; if (name.startsWith("./")) return {}; return require(name); } });
+  const context = vm.createContext({ __dirname: path.resolve(__dirname, "../src"), console: { log() {}, error() {}, warn() {} }, process: { env: { APPIMAGE: "/fixture/Audiobook.AppImage" }, argv: ["/fixture/audiobook-studio", ...flags.map(f => `--${f}`), "a book.epub"], pid: 999999, execPath: process.execPath, versions: {} }, setImmediate, URL,
+    require: name => { if (name === "electron") return electron; if (name === "./sandbox") return { ...sandbox, confirmBlocked: async () => { calls.push(`ask:${choice}`); return choice; }, runProbe: async () => { calls.push("probe"); if (probeFailure) throw new Error("fixture denied"); } }; if (name === "./backend") return { HOST: "127.0.0.1", PORT: 8000 }; if (name.startsWith("./")) return {}; return require(name); } });
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../src/main.js"), "utf8"), context); return { context, calls, handlers, dir };
 }
 test("main probe never locks, writes state or registers application IPC", async t => {
@@ -106,8 +108,55 @@ test("dedicated probe preload exposes only sandbox facts", () => {
   assert.equal(exposed.facts.sandboxed, true);
   assert.equal(exposed.facts.isolated, true);
 });
-test("direct unsafe launch exits before locks, IPC, or writes", t => {
-  for (const flag of sandbox.UNSAFE_SWITCHES) { const f = mainContext(t, [flag]); assert.deepEqual(f.calls, ["exit:78"]); assert.equal(f.handlers.size, 0); assert.deepEqual(fs.readdirSync(f.dir), []); }
+test("a sandbox-disable flag is the user's choice: normal startup, no sandbox enabled, no question", t => {
+  for (const flag of sandbox.UNSAFE_SWITCHES) {
+    const f = mainContext(t, [flag]); assert.deepEqual(f.calls, ["lock"]); assert.ok(f.handlers.has("shell:action"));
+  }
+});
+test("blocked mode asks before any window or server; Quit and Check again leave nothing running", async t => {
+  const blocked = ["no-sandbox", sandbox.BLOCKED_SWITCH];
+  const quit = mainContext(t, blocked, false, null, { ready: true, choice: "quit" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(quit.calls, ["lock", "ask:quit", "exit:78"]);
+  const retry = mainContext(t, blocked, false, null, { ready: true, choice: "retry" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(retry.calls, ["lock", "ask:retry", 'relaunch:["a book.epub"]', "exit:0"], "relaunched through the AppImage, without our flags");
+});
+
+function fakeDialog(answers) {
+  const asked = [];
+  return { asked, showMessageBox: async options => { asked.push(options); return answers.shift(); } };
+}
+test("the question recommends fixing first, and 'Never ask me again' is remembered only with Continue", async t => {
+  const dir = temp(t), guide = [];
+  const continueOnce = fakeDialog([{ response: 0, checkboxChecked: true }, { response: 2, checkboxChecked: false }]);
+  assert.equal(await sandbox.confirmBlocked({ dialog: continueOnce, userData: dir, openGuide: () => guide.push(1), detail: "exit 1: denied" }), "continue");
+  assert.equal(guide.length, 1, "the guide opened, then the question came back");
+  const options = continueOnce.asked[0];
+  assert.equal(options.buttons[options.defaultId], "Show me how to fix it", "the safe answer is the default");
+  assert.equal(options.buttons[options.cancelId], "Quit");
+  assert.match(options.checkboxLabel, /Never ask me again/); assert.equal(options.checkboxChecked, false);
+  assert.match(options.detail, /never changes your system's security settings/); assert.match(options.detail, /exit 1: denied/);
+  assert.equal(sandbox.remembered(dir), false, "unticked: asked again next launch");
+
+  const remembering = fakeDialog([{ response: 2, checkboxChecked: true }]);
+  assert.equal(await sandbox.confirmBlocked({ dialog: remembering, userData: dir, openGuide() {} }), "continue");
+  assert.equal(sandbox.remembered(dir), true);
+  const silent = fakeDialog([]);
+  assert.equal(await sandbox.confirmBlocked({ dialog: silent, userData: dir, openGuide() {} }), "continue");
+  assert.equal(silent.asked.length, 0, "never asked again");
+  sandbox.forget(dir);
+  assert.equal(sandbox.remembered(dir), false, "About's 'Ask me about the sandbox again' undoes it");
+
+  const ticksThenQuits = fakeDialog([{ response: 3, checkboxChecked: true }]);
+  assert.equal(await sandbox.confirmBlocked({ dialog: ticksThenQuits, userData: dir, openGuide() {} }), "quit");
+  assert.equal(sandbox.remembered(dir), false, "the box only applies to continuing");
+  assert.equal(await sandbox.confirmBlocked({ dialog: fakeDialog([{ response: 1 }]), userData: dir, openGuide() {} }), "retry");
+});
+test("without a relaunchable AppImage there is no Check again", async t => {
+  const dialog = fakeDialog([{ response: 2, checkboxChecked: false }]);
+  assert.equal(await sandbox.confirmBlocked({ dialog, userData: temp(t), openGuide() {}, canRetry: false }), "quit");
+  assert.deepEqual(dialog.asked[0].buttons, ["Show me how to fix it", "Continue without the sandbox", "Quit"]);
 });
 test("normal startup preserves renderer settings, navigation and sender-checked IPC", async t => {
   const f = mainContext(t), prefs = vm.runInContext("windowOptions().webPreferences", f.context);

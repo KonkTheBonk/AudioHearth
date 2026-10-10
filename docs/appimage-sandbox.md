@@ -1,29 +1,39 @@
 # AppImage sandbox startup and recovery
 
-The AppImage must start with Chromium's sandbox enabled. Its project-owned `AppRun`
-first runs a hidden renderer using the **same packaged Electron executable**, with
-no server/controller startup, network probe, installer, or application IPC bridge.
-It checks renderer sandboxing, context isolation, and the absence of Node globals.
-Only a successful probe allows normal application startup. Each probe is limited to
-20 seconds, with a further two-second forced termination limit.
+Chromium's sandbox is **strongly recommended, never forced**: the app explains a
+blocked sandbox and recommends the fix, and you decide. It never changes your
+system's security settings or installs anything by itself.
 
-The launcher never adds `--no-sandbox`. Explicit `--no-sandbox`,
-`--disable-gpu-sandbox`, `--disable-seccomp-filter-sandbox`, and
-`--disable-namespace-sandbox` flags are rejected, including `=value` forms. The main
-process rejects them too, covering direct executable/development launches. There is
-no insecure diagnostic override. Normal windows retain sandboxing, context
-isolation, disabled Node integration, sender-checked IPC, navigation restrictions,
-and loopback Studio binding. The probe does not certify these application contracts
-by itself; focused fixture regressions and candidate session acceptance cover them.
+On every launch the project-owned `AppRun` first runs a hidden renderer using the
+**same packaged Electron executable**, with no server/controller startup, network
+probe, installer, or application IPC bridge. It checks renderer sandboxing, context
+isolation, and the absence of Node globals. Each probe is limited to 20 seconds, with
+a further two-second forced termination limit. When it passes, the app starts
+normally with the sandbox on and nothing is asked.
 
-## When startup fails
+The launcher adds `--no-sandbox` only after a failed check, to start the app in
+"sandbox blocked" mode, which asks you first (below). If you pass `--no-sandbox`,
+`--disable-gpu-sandbox`, `--disable-seccomp-filter-sandbox` or
+`--disable-namespace-sandbox` yourself (including `=value` forms), that is your
+choice: the check is skipped, a warning is printed, and About says the sandbox is
+off. Normal windows always keep context isolation, disabled Node integration,
+sender-checked IPC, navigation restrictions and loopback Studio binding; with the
+sandbox off, only the operating-system sandbox around the renderer is missing.
 
-A failed probe leaves services stopped **by this launch**. Any independently running
-installation stays running. The launcher prints the exact Electron error in the
-terminal and offers **Retry** / **Cancel** using host `zenity` or `kdialog`, when
-available. Retry repeats the same sandbox check; Cancel exits with status 78. Without
-a graphical dialog tool or working session, the error remains in stderr and the
-launcher exits. No choice changes system security settings or starts unsandboxed.
+## When the sandbox is blocked
+
+Nothing starts until you answer. The app shows what the check reported and offers:
+
+- **Show me how to fix it** (the default): opens this guide; the question comes back.
+- **Check again**: relaunches the AppImage, which repeats the check (for after a fix).
+- **Continue without the sandbox**: the app works normally, without the sandbox. Tick
+  **Never ask me again** to continue this way on later launches without the question.
+- **Quit**: exits with status 78; nothing was started.
+
+"Never ask me again" is stored as `sandbox-choice.json` in the app's settings folder
+(`~/.config/Audiobook Studio/`). The check still runs on every launch, so once the
+system allows the sandbox, the app uses it again by itself. To be asked again, use
+**Ask me about the sandbox again** in About, or delete that file.
 
 Run your downloaded file from a terminal to capture the error (substitute its real
 filename):
@@ -67,7 +77,7 @@ policy. Use the exact error to choose the recovery:
   `AppRun`. Extraction does not bypass the sandbox requirement. An extraction test
   is not evidence that mounted AppImage launch works on that host.
 
-After the prerequisite is corrected, use Retry or relaunch without sandbox-disable
+After the prerequisite is corrected, use Check again or relaunch without sandbox-disable
 flags. If it still fails, retain the error, distribution/kernel versions, app
 version/hash, and whether you used a mounted or extracted AppImage for support.
 
@@ -100,9 +110,11 @@ Electron/builder versions, mount/extraction route, and exact results for:
 
 1. Normal-user mounted launch on a host that allows the Chromium sandbox; setup and
    the Studio UI function with sandbox/isolation/IPC/navigation restrictions intact.
-2. Blocked-policy launch in a separately prepared lab; useful recovery, cancellation,
-   no service startup, and successful Retry after an explicitly approved scoped fix.
-3. Missing dependency/display and timeout paths; no insecure fallback or false pass.
+2. Blocked-policy launch in a separately prepared lab: the question appears before any
+   service starts; Quit leaves nothing running; Continue works unsandboxed and About
+   says so; "Never ask me again" skips the question next launch; Check again after an
+   explicitly approved scoped fix starts sandboxed.
+3. Missing dependency/display and timeout paths: the question, never a false pass.
 
 Do not alter the host policy merely to run automated fixtures. Candidate acceptance
 under allowed and blocked kernel/AppArmor policies remains a lab/session gate until
@@ -111,6 +123,17 @@ from the sandbox check.
 
 References: [Electron process sandboxing](https://www.electronjs.org/docs/latest/tutorial/sandbox)
 and [AppImage Electron sandbox prerequisites](https://docs.appimage.org/user-guide/troubleshooting/electron-sandboxing.html).
+
+## Strong recommendation instead of a block — 2026-10-10
+
+User decision: the app never installs anything without approval and offers as much
+choice as possible, so a blocked sandbox is a strong recommendation, not a refusal,
+with a "Never ask me again" checkbox on continuing. Taken over by Claude on
+`codex/appimage-sandbox`: the launcher no longer refuses (blocked mode instead, no
+host dialog tool needed), the question is a native Electron dialog
+(`src/sandbox.js` `confirmBlocked`), About shows the sandbox state and can undo
+"never ask". `node --test test/sandbox.test.js`: 19 passed; the full desktop suite
+is recorded on the PR. Packaged/session acceptance below is still pending.
 
 ## H6 worker evidence — 2026-10-10
 
