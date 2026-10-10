@@ -1,6 +1,6 @@
 # Installing Audiobook Studio
 
-This guide describes source behavior at baseline `4430895a022a5d90593dc47a0ab4831f9dd4ac60` (2026-10-10). It is preparation for a release candidate, not a completed clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md). Sibling hardening changes must be reconciled after integration.
+This guide describes `main` at `05491c28631f340b9626a3f8ada4034e4777c8c9` (2026-10-10). That commit includes the merged hardening work: H1 update recovery, H2 model integrity, H3 server lifecycle, H4 storage checks, H6 AppImage sandbox and H7 test gate. H5 (identity boundary) and the C0 voice-transfer follow-up are not merged. This guide prepares for a release candidate; it is not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
 
 ## Before starting
 
@@ -24,29 +24,42 @@ chmod +x "$candidate_appimage"
 "$candidate_appimage"
 ```
 
-Compare the hash to the supplied candidate hash before launching. AppImage runtime/FUSE and Chromium sandbox behavior depend on the host; the baseline has no verified universal recovery path. See [startup recovery](RECOVERY.md#startup-and-stopping). Do not add `--no-sandbox` as a routine installation step.
+Compare the hash to the supplied candidate hash before launching. On every launch, the AppImage first checks that Chromium's sandbox works on this host. When it does, the app starts with the sandbox on and asks nothing. When it is blocked, nothing starts until you choose:
+
+- **Show me how to fix it** (the default) opens the [sandbox guide](../appimage-sandbox.md).
+- **Check again** relaunches after a fix.
+- **Continue without the sandbox** starts the app without it. Tick **Never ask me again** to skip this question on later launches.
+- **Quit** exits.
+
+The app never changes system security settings itself. About shows whether the sandbox is on. Do not add `--no-sandbox` as a routine installation step. FUSE failures happen before this check; see [startup recovery](RECOVERY.md#startup-and-stopping).
 
 The repository and distribution images require access arrangements. The 2026-10-10 read-only audit found a private GitHub repository and prereleases; a GitHub release label alone does not mean it supplies an AppImage. See [visibility evidence](SUPPORT.md#distribution-visibility). If your maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
 
 ## Follow the wizard
 
 1. Choose **Make audiobooks here** for a Studio install. **Lend this computer's graphics cards** is a separate worker role; see the worker notes below.
-2. Review detected cards and choose the model kinds on each. The baseline requires an LLM and either Qwen3-TTS or Breeze; seed-vc goes with Qwen. A card may run several kinds sequentially. Do not treat the initially selected counts as measurements for your machine.
+2. Review detected cards and choose the model kinds on each. Setup requires an LLM and either Qwen3-TTS or Breeze; seed-vc goes with Qwen. A card may run several kinds sequentially. Do not treat the initially selected counts as measurements for your machine.
 3. Choose Podman or Docker. Use the prerequisite commands displayed for this host, then run **Check** until blockers are resolved. Read any warnings before continuing.
-4. Choose distinct, absolute **Install folder** and **Books folder** paths. Models and generated configuration go under Install; complete projects go under Books. The initial suggestions are `~/.local/share/audiobook-studio` and `~/Audiobooks`.
+4. Choose distinct, absolute **Install folder** and **Books folder** paths. Models and generated configuration go under Install; complete projects go under Books. The initial suggestions are `~/.local/share/audiobook-studio` and `~/Audiobooks`. **Check space** measures every disk involved without moving on. That includes the engine's image store, which can be on another disk; see [storage](#storage-and-persistent-data).
 5. Click **Install**. Setup writes Compose files, pulls pinned images, creates the shared network, starts selected model servers and checks health and GPU visibility. It may take time. A refused registry pull displays a login command; run it as yourself, without `sudo`, using the access provided by the maintainer, then click **I have logged in -- try again**. Do not paste a token into a support ticket.
-6. Read the model licences and accept those you intend to use, then click **Download**. Files come from pinned Hugging Face revisions and are checksum-checked; no manual Hugging Face file hunt is required for the listed models. **Pause** preserves resumable partial downloads. Network/access failures still need resolving before continuation.
-7. Run **Check**. This performs real short model jobs: it consumes GPU time. Proceed only when the selected checks pass, then click **Open Audiobook Studio**. The finished installation record is written at this point.
+6. Read the model licences and accept those you intend to use, then click **Download**. Files come from pinned Hugging Face revisions and are checksum-checked; no manual Hugging Face file hunt is required for the listed models. **Pause** preserves resumable partial downloads. Network/access failures still need resolving before continuation. **Verify and repair** hashes every selected model file, not only new ones, and downloads replacements for missing or corrupt files. It can take a while even when nothing needs downloading.
+7. Run **Check**. This performs real short model jobs: it consumes GPU time. Proceed only when the selected checks pass, then click **Open Audiobook Studio**. The finished installation record is written at this point. **Verify and repair models…** on this screen goes back to the model step.
 
-Setup progress is saved between launches. A retry reuses completed image/model downloads where possible. Re-entering **File → Set up this machine…** on a finished baseline install opens the Install step with prior choices and recreates containers. This is a consequential operation: finish jobs and take backups first. [Recovery](RECOVERY.md) distinguishes setup retries from unverified partial-update recovery.
+Setup progress is saved between launches. A retry reuses completed image/model downloads where possible. Re-entering **File → Set up this machine…** on a finished install first finishes any interrupted update, then opens the Install step with prior choices and recreates containers. This is a consequential operation: finish jobs and take backups first. [Recovery](RECOVERY.md) covers setup retries and interrupted updates.
 
 If this computer already runs Studio on port 8000, the desktop can attach to it. A desktop opened from a checkout can choose source mode automatically. Enter the wizard through **File → Set up this machine…** when that is the intended route; stop an independently started server yourself first. Avoid pointing a candidate acceptance run at an existing live installation.
 
 ## Storage and persistent data
 
-The model files and the engine's image store can be on different disks. Choosing an Install folder does **not** relocate Docker/Podman images. The baseline folder check incorrectly combines image and model requirements on the Install disk; H4's checks across the actual filesystems, including unknown capacity, are pending integration. Until verified, check free space on both disks and the Books disk. An inaccessible capacity measurement is unknown, not zero usage or a successful preflight.
+The model files and the engine's image store can be on different disks. Choosing an Install folder does **not** relocate Docker/Podman images. The space check measures each place separately: install settings and caches, models, books (or a worker's mirror), the engine's images, its download temp and its runtime storage. When several share a disk, their requirements are added together on that disk.
 
-For a normal, idle installation these are read-only inspection commands; use only the engine selected in setup:
+- **Enough space.** Setup continues.
+- **Not enough on a disk.** Setup stops before any container change or download and names the disk. Every update runs the same check first, and a shortage stops it with nothing changed.
+- **Unknown.** Some places can't be measured, for example an inaccessible Docker root, Docker's containerd image store, a remote engine, or a permission error. Setup and updates continue with a note that space is unconfirmed; check those disks yourself.
+
+Estimates include disclosed headroom: 10% on new downloads, room to unpack the largest image, a 5 GB starter allowance for books and a 1 GB engine-runtime allowance. They are not a prediction for a particular book.
+
+To check an unknown location yourself, these read-only commands work on a normal, idle installation; use only the engine selected in setup:
 
 ```bash
 podman info --format '{{.Store.GraphRoot}}'
@@ -60,7 +73,7 @@ Docker's store may require administrator inspection. Have an administrator check
 
 | Location | Contents and lifetime |
 |---|---|
-| Electron user data: normally `${XDG_CONFIG_HOME:-~/.config}/Audiobook Studio/` | `install.json` records selected engine, role and folders; `setup.json` saves wizard progress; `desktop.json` saves desktop choices; `server.json` tracks owned server state; `release.json` is a fetched manifest; `logs/server.log` and `.1` hold current/previous diagnostics. Exact path follows Electron's userData configuration. |
+| Electron user data: normally `${XDG_CONFIG_HOME:-~/.config}/Audiobook Studio/` | `install.json` records selected engine, role, folders and the last successfully verified release; `setup.json` saves wizard progress, the last space report and, during an update, its recovery record (`updatePending`); `desktop.json` saves desktop choices; `server.json` records the server this app started (a checkout's `run.sh` or the Studio container), so a later launch can find and stop it; `sandbox-choice.json` exists only after **Never ask me again**; `release.json` is a fetched manifest; `logs/server.log` and `.1` hold current/previous diagnostics. Exact path follows Electron's userData configuration. |
 | `<Install>/compose.studio.yaml`, `<Install>/compose.yaml` | Separate Studio/model Compose projects; worker role has no Studio Compose file. Generated files can be overwritten by setup/update. |
 | `<Install>/state/` | Mounted at `/state`: machine state, endpoints, card map, worker token where applicable, home/caches and server-written state. Back up the entire directory. |
 | `<Install>/llm/` | Generated presets, active links and user settings under `custom/`. |
@@ -69,7 +82,7 @@ Docker's store may require administrator inspection. Have an administrator check
 | `<Books>/<project>/` | `.absp` manifest plus all book data. Mounted under `/projects` in wizard containers. |
 | Engine image store | Container images/layers, managed by the chosen engine; outside the Books folder and often outside Install. |
 
-The baseline generator writes `<Install>/state/config.json`; the server's `web/config.py` actually resolves `<Install>/state/web/config.json` when `AUDIOBOOK_STATE_DIR=/state`. Preserve both files. This discrepancy requires coordinator reconciliation; do not move or edit files to hide it. `endpoints.json` and `cards.json` are directly under `state/`.
+The server keeps its settings (current project, projects root, vault) in `<Install>/state/web/config.json`. Setup and updates never write that file. Setup also writes `<Install>/state/config.json`, which an update merges rather than replaces, but the server does not read it: the Studio container gets its projects root from `AUDIOBOOK_PROJECTS_ROOT=/projects` instead. Back up both. `endpoints.json` and `cards.json` are directly under `state/`.
 
 Current projects use `Data/Source_Data`, `Data/LLM_Data`, `Data/TTS_Data/Qwen` and `Data/TTS_Data/Breeze2` (voices, clips, narration), `Data/Output/Qwen` and `Data/Output/Breeze2`, and `Data/Logs`. Earlier layouts can be migrated when loaded. Keep whole folders and their manifests; do not rename individual label-named chapter artifacts. Text/cast work is shared between backends; audio is separated.
 

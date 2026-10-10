@@ -52,7 +52,7 @@ The Linux desktop app includes a setup wizard for Podman or Docker, pinned serve
 
 Start with the **[installation guide](docs/release/INSTALLATION.md)** for AppImage and source routes, prerequisites, storage selection, and what the wizard automates. Check the **[support and evidence matrix](docs/release/SUPPORT.md)** before choosing hardware. Linux x86_64 is the candidate package target; Windows and macOS have no certified installation route.
 
-For existing installations, use **[recovery and diagnostics](docs/release/RECOVERY.md)** for backups, startup, update failures, interrupted downloads and model verification. Full graphical model Repair, reliable update retry after a partial failure, storage checks across separate disks, and AppImage sandbox acceptance remain pending candidate integration/validation as of the documented baseline. Do not infer that they shipped from this documentation PR.
+For existing installations, use **[recovery and diagnostics](docs/release/RECOVERY.md)** for backups, startup, update failures, interrupted downloads and model verification. Setup checks free space on each disk it writes to, and so does every update. Setup has a **Verify and repair** action for the model files. An interrupted update is retried to the same target, and it is not recorded as installed until its checks pass. A blocked AppImage sandbox is explained, and you choose whether to continue. These are covered by fixture tests. Their packaged and clean-machine acceptance is still pending; see [support](docs/release/SUPPORT.md).
 
 ### Run the web server from source
 
@@ -88,16 +88,17 @@ The generated installation keeps Studio and model servers in separate Compose pr
 
 ## Tests
 
-Python regressions are standalone scripts. Inspect their fixture isolation before running them: pin temporary machine state, projects and vault roots, and stub worker/model calls. Some historical tests need that preparation and an unrestricted loop over all files can touch inherited configuration.
+Python regressions are standalone scripts; each file runs directly and its docstring says what it covers. The desktop tests use fake engines, temporary folders and local fixture servers, on random ports and never 8000.
 
 ```bash
-.venv/bin/python tests/test_speaker_matching.py  # one inspected regression
-(cd desktop && npm test)                       # Node fixture suite
+.venv/bin/python tests/test_speaker_matching.py   # one file
+(cd desktop && npm test)                          # the desktop suite
+.venv/bin/python scripts/run_hardening_tests.py   # the release-hardening gate
 ```
 
-The baseline npm script uses `node --test test/`; on the H8 host that directory form failed with `MODULE_NOT_FOUND` under Node 24.21.0. The coordinator can use `(cd desktop && node --test test/*.test.js)` until the integrated H7 runner is available. See [the audit record](docs/release/SUPPORT.md#h8-documentation-audit) for actual results and the current test-execution restriction.
+The gate runs the selected Python fixtures and the desktop suite, each in its own temporary environment, and blocks real sockets and container engines. Any failure, timeout or skip fails it. See [docs/testing/hardening-gate.md](docs/testing/hardening-gate.md). Before looping over every `tests/test_*.py` by hand, run them with a clean environment: an exported `AUDIOBOOK_STATE_DIR` or `AUDIOBOOK_PROJECT` decides which real installation they touch.
 
-Trust exit codes. The desktop tests use fake engines, temporary folders and local fixture servers; they do not certify actual GPU inference, container engines or an AppImage. See the **[candidate acceptance report template](docs/release/CANDIDATE_ACCEPTANCE.md)** for the unperformed clean-machine, package and recovery checks. The aggregate regression gate is being implemented separately and must be documented after integration.
+Trust exit codes. None of these certifies GPU inference, a real container engine or an AppImage. The **[candidate acceptance report template](docs/release/CANDIDATE_ACCEPTANCE.md)** lists the clean-machine, package and recovery checks.
 
 ## Documentation
 
@@ -106,6 +107,7 @@ Trust exit codes. The desktop tests use fake engines, temporary folders and loca
 - **[Recovery](docs/release/RECOVERY.md)**: backup, retry and diagnostic procedures.
 - **[Support](docs/release/SUPPORT.md)**: implemented paths, evidence and unknowns.
 - **[Candidate acceptance](docs/release/CANDIDATE_ACCEPTANCE.md)**: a report to complete for one exact candidate.
+- **[AppImage sandbox](docs/appimage-sandbox.md)**: what the launcher checks and what to do when the sandbox is blocked.
 - **[Model servers and licences](servers/README.md)** and **[NOTICE](servers/NOTICE.md)**.
 - Every UI step has a "What happens in this step?" panel.
 
@@ -113,4 +115,4 @@ Trust exit codes. The desktop tests use fake engines, temporary folders and loca
 
 This is a personal project developed around specific hardware and reading preferences. The end-to-end book results above demonstrate the pipeline on that installation; they do not establish support for every driver, GPU or Linux distribution. `AI Prompts/` contains the pipeline prompts.
 
-A local run has access controls disabled by default. The app implements password and secret-link access, plus read-only sharing. For remote sharing, configure `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, `AUDIOBOOK_READ_ONLY=1`, and the public hostname/HTTPS deployment described in [`web/access.py`](web/access.py). Browser-origin checks are not authentication. The protected identity/discovery boundary is still undergoing candidate hardening; remote sharing acceptance must be recorded separately. Keep ordinary installations on loopback.
+A local run has access controls disabled by default. The app implements password and secret-link access, plus read-only sharing. For remote sharing, configure `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, `AUDIOBOOK_READ_ONLY=1`, and the public hostname/HTTPS deployment described in [`web/access.py`](web/access.py). Browser-origin checks are not authentication. The protected identity/discovery boundary (H5) is not done yet, so record remote-sharing acceptance separately. Keep ordinary installations on loopback.

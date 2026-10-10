@@ -1,6 +1,6 @@
 # Candidate acceptance report template
 
-Copy this template into a report for **one exact integrated candidate**. This file is a checklist, not a pass report. H8's documentation baseline is `4430895a022a5d90593dc47a0ab4831f9dd4ac60` (2026-10-10); sibling changes and hardware/package acceptance are pending. Leave unperformed checks as **NOT RUN**, never inferred PASS. Link evidence for each result; record BLOCKED/FAIL and the exact reason when applicable.
+Copy this template into a report for **one exact integrated candidate**. This file is a checklist, not a pass report. The docs describe `main` at `05491c28631f340b9626a3f8ada4034e4777c8c9` (2026-10-10); H5, the C0 follow-up and all hardware/package acceptance are pending. See [hardening status](SUPPORT.md#hardening-status). Leave unperformed checks as **NOT RUN**, never inferred PASS. Link evidence for each result; record BLOCKED/FAIL and the exact reason when applicable.
 
 ## Candidate and lab record
 
@@ -25,7 +25,7 @@ Copy this template into a report for **one exact integrated candidate**. This fi
 | Logs/screenshots/listening evidence (redacted) | NOT RECORDED |
 | Backups and restore evidence | NOT RECORDED |
 
-**Execution owner:** under the human's updated rule, only the coordinator may trigger tests, including fixture-only checks. Workers may write tests and inspect source but must not execute these steps. H8's pre-rule results are in [the audit record](SUPPORT.md#h8-documentation-audit).
+**Execution owner:** the maintainer, or whoever they assign to the lab. Fixture results so far are in [test evidence](SUPPORT.md#test-evidence).
 
 Use a dedicated disposable host/VM or suitable spare machine, isolated state/data and original short TXT/EPUB fixtures. Ordinary tests must stub model/worker HTTP and use fake engines; run real container/GPU checks only in the explicit lab stage. Never borrow production book data, modify the live installation, prune engine-wide data or stop unrelated services. Generated Compose uses fixed project/container/network names; separate folders alone do not isolate two installations on one engine. Reserve the candidate's UI port 8000 on the lab host.
 
@@ -37,9 +37,9 @@ Record actual command/actions, exit status, expected/observed behavior and log p
 
 | ID | Exact acceptance action and expected evidence | Result |
 |---|---|---|
-| A1 | Run the integrated H7 isolated regression gate using its reviewed command and environment. Record candidate SHA, command, test counts/exits and skipped tests; inspect isolation before running historical scripts. | NOT RUN |
+| A1 | Run `scripts/run_hardening_tests.py` (see [hardening-gate.md](../testing/hardening-gate.md)) at the candidate SHA. Record candidate SHA, command, test counts/exits and skipped tests; inspect isolation before running historical scripts. | NOT RUN |
 | A2 | Exercise fake-engine/download/process failure fixtures for update after Compose write, unknown stop inspection, leader-exit descendants, model corruption/range/cancel and capacity unknown states. Include C0 fresh-registry pending transfer and active-transfer busy cases. No real engine/model calls. | NOT RUN |
-| A3 | Verify merged files/behavior match the reviewed heads; inspect integration of H1/H3/H4/H5/H6 and the full Repair action. Resolve state/config.json versus state/web/config.json preservation with source and fixture evidence. Reconcile docs with final UI labels and commands. | NOT RUN |
+| A3 | Verify merged files/behavior match the reviewed heads; inspect integration of H1/H3/H4/H5/H6 and the full Repair action. Confirm that `state/web/config.json` (server settings) survives setup re-run and update. Reconcile docs with final UI labels and commands. | NOT RUN |
 | B1 | On the disposable host, inspect engine/Compose versions, GPU toolkit/CDI/groups and engine image-store path; confirm unrelated services/state before testing. Select exact claimed Docker/Podman paths. | NOT RUN |
 | B2 | With that engine and isolated synthetic data, perform container startup/health, stop, detach/adopt, engine unavailable/unknown inspect, retry, leader-exit cleanup and unrelated-container/process preservation. Record before/after state. | NOT RUN |
 | B3 | Test Studio health/discovery and protected password/link read-only access: unauthenticated identity has only intended discovery data; no paths/PID/jobs leak; desktop adoption/job awareness and container health still work. Spoofed proxy headers do not grant privilege. | NOT RUN |
