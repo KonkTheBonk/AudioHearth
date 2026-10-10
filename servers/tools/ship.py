@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Ship a release in one command: test, build and push the container images
 that changed, build the AppImage when the desktop app changed, publish the
-channel installed machines check, then commit, tag and push.
+channel installed machines check, then commit, tag, push and make the GitHub
+release (a pre-release, its notes from servers/releases/<release>.md when that
+file exists, the AppImage attached when it is a new one).
 
     python servers/tools/ship.py --notes "what changed"            the next patch release
     python servers/tools/ship.py 0.5.0 --notes "what changed"      a release number of your own
@@ -13,6 +15,10 @@ Options:
     --no-app       keep the current AppImage even though desktop/ changed
     --images ID..  images to rebuild (default: every one whose build inputs
                    changed since the tag images.json records; see images.py)
+    --notes-file F the GitHub release's notes, Markdown (default:
+                   servers/releases/<release>.md if it exists, else --notes).
+                   Kept under servers/ on purpose: docs/ is a studio image
+                   input, so a notes file there would make the image stale.
     --skip-tests   do not run scripts/run_hardening_tests.py first
     --yes          do not ask before starting
 
@@ -26,7 +32,9 @@ Installed machines see the release once the channel is published (step
 Every step can be re-run: an interrupted run is resumed by running the same
 command again with the same release number (images already pushed keep their
 tag, a commit with nothing to commit is skipped, the AppImage is pushed only
-once per version -- servers/channel.json).
+once per version -- servers/channel.json, a GitHub release that exists is left
+alone). A release shipped before the GitHub step existed gets its page the
+same way: run it again with its own number.
 """
 import argparse
 import json
@@ -35,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,6 +51,7 @@ import images as im  # noqa: E402
 
 REPO_ROOT = im.REPO_ROOT
 PACKAGE_JSON = REPO_ROOT / "desktop" / "package.json"
+RELEASE_NOTES = REPO_ROOT / "servers" / "releases"
 # What the AppImage is built from. Tests, docs and the server images are not in it
 # (images.json is, but a newer one reaches machines through the channel anyway).
 APP_INPUTS = ["desktop", ":!desktop/test", ":!desktop/README.md"]
@@ -126,7 +136,7 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
                         "Pass --images or --app to ship anyway.")
     if problems:
         sys.exit("Cannot ship:\n- " + "\n- ".join(problems))
-    steps = [("preflight", "podman, node and npm present; podman logged in to docker.io")]
+    steps = [("preflight", "podman, node, npm and gh present; podman logged in to docker.io, gh to GitHub")]
     if not skip_tests:
         steps.append(("tests", "scripts/run_hardening_tests.py (Python fixtures + the desktop suite)"))
     if bump:
@@ -141,7 +151,8 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
         steps.append(("appimage", f"cd desktop && npm ci (if needed) && npm run dist -- --publish never -> Audiobook-Studio-{app}-x86_64.AppImage (verified by the build)"))
     steps += [("publish", f"images.py release: {'push the AppImage ' + app + ', then ' if new_app else ''}publish channel -> release {release}"),
               ("record", "git commit servers/channel.json (the AppImage pushed), if it changed"),
-              ("git-push", f"git tag v{release}; git push origin HEAD:main v{release}")]
+              ("git-push", f"git tag v{release}; git push origin HEAD:main v{release}"),
+              ("github", f"gh release create v{release} --prerelease (the AppImage attached if no release has it yet)")]
     return {"release": release, "app": app, "new_app": new_app, "images": wanted, "resuming": resuming, "steps": steps}
 
 
@@ -162,20 +173,33 @@ def commit_message(p, notes):
     return f"Release {p['release']}: {notes} ({', '.join(what)})"
 
 
+def release_body(p, notes, notes_text, with_app):
+    """The GitHub release's text, in the shape of the earlier releases'."""
+    header = (f"App {p['app']} and containers. Update with Check for updates: the app replaces itself, then updates "
+              "the containers." if with_app else f"Containers-only release (app stays {p['app']}); update with Check for updates.")
+    return f"{header}\n\n{(notes_text or '').strip() or '- ' + notes}\n"
+
+
+def appimage_of(p):
+    return REPO_ROOT / "desktop" / "dist" / f"Audiobook-Studio-{p['app']}-x86_64.AppImage"
+
+
 def sh(argv, cwd=REPO_ROOT, env=None):
     print(f"$ {' '.join(argv)}", flush=True)
     if subprocess.run(argv, cwd=cwd, env=env).returncode:
         sys.exit(f"Failed: {' '.join(argv)}")
 
 
-def execute(p, notes):
+def execute(p, notes, notes_text=None):
     sel = [i for i in im.IMAGES if i["id"] in p["images"]]
     for name, description in p["steps"]:
         print(f"\n==> {name}: {description}", flush=True)
         if name == "preflight":
-            missing = [t for t in ("podman", "node", "npm") if not shutil.which(t)]
+            missing = [t for t in ("podman", "node", "npm", "gh") if not shutil.which(t)]
             if missing:
                 sys.exit(f"Not installed: {', '.join(missing)}.")
+            if subprocess.run(["gh", "auth", "status"], cwd=REPO_ROOT, capture_output=True).returncode:
+                sys.exit("gh is not logged in to GitHub: gh auth login, then run this again.")
             if subprocess.run(["podman", "login", "--get-login", "docker.io"], cwd=REPO_ROOT, capture_output=True).returncode:
                 sys.exit("podman is not logged in to docker.io: podman login docker.io (as yourself), then run this again.")
         elif name == "tests":
@@ -207,7 +231,7 @@ def execute(p, notes):
             # From a VS Code terminal Electron would run as plain node (CLAUDE.md).
             env = {k: v for k, v in os.environ.items() if k != "ELECTRON_RUN_AS_NODE"}
             sh(["npm", "run", "dist", "--", "--publish", "never"], cwd=desktop, env=env)
-            artifact = desktop / "dist" / f"Audiobook-Studio-{p['app']}-x86_64.AppImage"
+            artifact = appimage_of(p)
             if not artifact.is_file():
                 sys.exit(f"The build did not produce {artifact.relative_to(REPO_ROOT)}.")
         elif name == "publish":
@@ -220,6 +244,24 @@ def execute(p, notes):
             if f"v{p['release']}" not in git("tag", "--list", f"v{p['release']}").split():
                 sh(["git", "tag", f"v{p['release']}"])
             sh(["git", "push", "origin", "HEAD:main", f"v{p['release']}"])
+        elif name == "github":
+            tag = f"v{p['release']}"
+            if subprocess.run(["gh", "release", "view", tag], cwd=REPO_ROOT, capture_output=True).returncode == 0:
+                print(f"GitHub release {tag} exists: left as it is")
+                continue
+            # Attach the AppImage the first time a release carries it: decided
+            # from GitHub, so a resumed run or a late release page gets it too.
+            r = subprocess.run(["gh", "api", "--paginate", "repos/{owner}/{repo}/releases", "--jq", ".[].assets[].name"],
+                               cwd=REPO_ROOT, text=True, capture_output=True)
+            if r.returncode:
+                sys.exit(f"Could not list the GitHub releases:\n{r.stderr.strip()}")
+            artifact = appimage_of(p)
+            with_app = artifact.is_file() and artifact.name not in r.stdout.split()
+            with tempfile.TemporaryDirectory() as tmp:
+                body = Path(tmp) / "notes.md"
+                body.write_text(release_body(p, notes, notes_text, with_app))
+                sh(["gh", "release", "create", tag, "--verify-tag", "--prerelease", "--title", p["release"],
+                    "--notes-file", str(body), *([str(artifact)] if with_app else [])])
     print(f"\nShipped release {p['release']} (app {p['app']}). Installed machines are offered it at their next launch "
           "or Check for updates.")
 
@@ -231,6 +273,7 @@ def main():
     parser.add_argument("--app", help="the AppImage's version (default: next patch if desktop/ changed)")
     parser.add_argument("--no-app", action="store_true", help="keep the current AppImage")
     parser.add_argument("--images", nargs="*", help="images to rebuild (default: those whose inputs changed)")
+    parser.add_argument("--notes-file", help="Markdown notes for the GitHub release (default: servers/releases/<release>.md)")
     parser.add_argument("--skip-tests", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print the plan and stop")
     parser.add_argument("--yes", action="store_true", help="do not ask before starting")
@@ -240,14 +283,20 @@ def main():
     print(f"Release {p['release']}{' (resuming)' if p['resuming'] else ''}: "
           f"{'new AppImage ' + p['app'] if p['new_app'] else 'AppImage stays ' + p['app']}; "
           f"images: {', '.join(p['images']) or 'none rebuilt'}")
-    print(f"Commit: {commit_message(p, args.notes)}")
+    print("Commit: already made by the earlier run (skipped unless images.json changes)" if p["resuming"]
+          else f"Commit: {commit_message(p, args.notes)}")
+    notes_file = Path(args.notes_file) if args.notes_file else RELEASE_NOTES / f"{p['release']}.md"
+    if args.notes_file and not notes_file.is_file():
+        sys.exit(f"No notes file {notes_file}.")
+    notes_text = notes_file.read_text() if notes_file.is_file() else None
+    print(f"GitHub release notes: {notes_file if notes_text is not None else 'the --notes line'}")
     for i, (name, description) in enumerate(p["steps"], 1):
         print(f"  {i:2}. {name:9} {description}")
     if args.dry_run:
         return
     if not args.yes and input("\nShip it? [y/N] ").strip().lower() not in ("y", "yes"):
         sys.exit("Not shipped.")
-    execute(p, args.notes)
+    execute(p, args.notes, notes_text)
 
 
 if __name__ == "__main__":

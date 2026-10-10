@@ -40,14 +40,14 @@ def refused(f, **kw):
 def test_a_containers_only_release_keeps_the_appimage():
     p = ship.plan(facts())
     assert (p["release"], p["app"], p["new_app"], p["images"]) == ("0.4.2", "0.3.5", False, ["studio"]), p
-    assert names(p) == ["preflight", "tests", "build", "check", "push", "write", "commit", "publish", "record", "git-push"], names(p)
+    assert names(p) == ["preflight", "tests", "build", "check", "push", "write", "commit", "publish", "record", "git-push", "github"], names(p)
 
 
 def test_a_desktop_change_bumps_and_builds_the_appimage_before_the_channel():
     p = ship.plan(facts(app_changed=["desktop/src/main.js"]))
     assert (p["app"], p["new_app"]) == ("0.3.6", True), p
     n = names(p)
-    assert n.index("version") < n.index("write") < n.index("commit") < n.index("appimage") < n.index("publish") < n.index("git-push"), n
+    assert n.index("version") < n.index("write") < n.index("commit") < n.index("appimage") < n.index("publish") < n.index("git-push") < n.index("github"), n
     assert n.index("push") < n.index("publish"), "images are pushed before machines are told about them"
 
 
@@ -97,6 +97,23 @@ def test_the_commit_message_follows_the_release_convention():
         assert ship.commit_message(p, "role each launch") == "Release 0.4.2: role each launch (app 0.3.6)"
     finally:
         ship.im.remote_tag = saved
+
+
+def test_the_github_release_reads_like_the_earlier_ones():
+    p = ship.plan(facts())
+    assert ship.release_body(p, "scene breaks are pauses", None, False) == \
+        "Containers-only release (app stays 0.3.5); update with Check for updates.\n\n- scene breaks are pauses\n"
+    app = ship.plan(facts(app_changed=["desktop/src/main.js"]))
+    body = ship.release_body(app, "one line", "- Each launch asks the role.\n- Setup checks space.\n", True)
+    assert body.startswith("App 0.3.6 and containers. Update with Check for updates") and "- Setup checks space." in body, body
+    assert "one line" not in body, "a notes file replaces the one-line --notes"
+
+
+def test_a_release_shipped_before_the_github_step_gets_its_page_by_resuming():
+    # 0.4.2 itself: everything published, only the GitHub page missing.
+    p = ship.plan(facts(release_now="0.4.2", app_now="0.3.6", app_pushed="0.3.6", stale_images=[]), release="0.4.2")
+    assert p["resuming"] and not p["new_app"] and not p["images"], p
+    assert names(p)[-1] == "github" and "appimage" not in names(p) and "build" not in names(p), names(p)
 
 
 if __name__ == "__main__":
