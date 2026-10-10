@@ -1,0 +1,67 @@
+# Codex project memory — Audiobook Studio
+
+Updated: 2026-10-10. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
+convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
+
+## User preferences and role
+
+- Keep Codex and Claude workflows separate. Codex reads `AGENTS.md` and this file. Claude owns `CLAUDE.md`.
+- Codex's main role in release hardening is reviewer/coordinator. Authorized implementation workers get separate
+  GPT-6.1 Sol chats, high reasoning effort, isolated worktrees, bounded tasks, and individual PRs.
+- The coordinator reviews/tests exact heads, gives feedback to the same workers, and merges when authorized.
+  Workers never self-merge or publish releases. Preserve existing work on Claude's branch.
+- The single-worker proof of concept completed. On 2026-10-10 the user authorized committing/pushing this setup and
+  launching all eight remaining assignments (C0 follow-up, H1/H3/H4/H5/H6/H7/H8) together, with review only after all
+  workers finish. Track callbacks/status during execution; hold PR review/approval/merge until the batch barrier.
+  Integrate in dependency order afterwards. This supersedes the earlier three-worker scheduling preference.
+
+## Workflow evidence
+
+Detailed plan and reusable dispatch/review protocol: [Release hardening](../specs/2026-10-release-hardening.md).
+
+- Coordinator chat: `01a105d5-acbf-7cb1-8bbe-aa76f7bc5d3f`.
+- H2 worker chat: `01a125eb-6725-7f42-801c-31fed4d02721`, title **H2 — Model integrity proof of concept**.
+- Worker managed worktree: `/home/alex/.codex/worktrees/42ca/ai-audiobook`; branch `codex/model-integrity`.
+- The first dispatch omitted a completion callback, so the worker's final answer did not notify this chat.
+  An explicit `send_message_to_thread` handoff was then authorized, sent, and received during an active coordinator
+  turn. Future dispatches must include this callback contract and verifiable human authorization. Avoid reply loops.
+- `wait_threads` supports active coordination; an ended turn is not a persistent subscription. Idle wake-up has not
+  been independently tested. No heartbeat monitoring was configured. Do not claim autonomous follow-up beyond this.
+- On an interrupted launch, check existing chats before creating another. Resolve the real thread ID after setup;
+  a pending `client-new-thread` ID is not a target for subsequent messaging.
+
+## Reviewed/merged baseline
+
+These are historical verification records; fetch current refs before assigning new work.
+
+- [PR #82](https://github.com/KonkTheBonk/Audiobook-Studio/pull/82), Claude pipeline changes: user merged as
+  `cada80796e010fb21dff860389c71d02bd563e8c`, including fixes at `b8925c3` for busy merge/fold mutation and zero-edit
+  rewrite acceptance. Coordinator independently ran nineteen isolated regression scripts successfully.
+- Remaining #82 follow-up: server exit during voice copying can strand a persisted `pending` transfer with no live
+  job; the UI only exposes Retry for `failed`. Reconcile or allow safe retry when idle, retaining job reservation.
+  Identified by code review; crash-injection acceptance remains to be added.
+- [PR #83](https://github.com/KonkTheBonk/Audiobook-Studio/pull/83), H2 model integrity: reviewed head
+  `38fe21b875dd3f6c2f9d6410ea2dc26c2d7447d1`; merged by coordinator as
+  `16070bc173534b319e38a19eb3004d72e3c5b1d7`. Independent desktop suite: 85 passed, zero failed/skipped, including
+  23 model tests. No blocking findings; merged model files matched the tested head.
+- H2 API: `models.download({...options, forceVerify: true})` verifies all selected bytes and repairs corruption.
+  Default calls retain a stronger metadata/provenance cache. Explicit graphical Repair integration remains outside
+  that PR; an action advertised as full verification must pass the flag. Serialize calls for a shared models directory.
+- Primary checkout was fast-forwarded to `16070bc` after the merge. No live service restart or release publication.
+
+## Remaining hardening work
+
+Consult the plan for acceptance criteria and dependency order:
+
+- H1: update retry must not falsely succeed after failed startup/checks overwrote Compose configuration.
+- H3: retain container ownership on unknown stop/inspect results; validate descendant-process cleanup.
+- H4: storage checks must cover the actual model and engine-image filesystems.
+- H5: minimize unauthenticated identity details while preserving desktop discovery/protected access.
+- H6: validate AppImage sandbox behavior and explicit recovery.
+- H7: repeatable isolated regression/CI gates.
+- H8: installation/recovery/support documentation based on measured acceptance.
+
+The implemented architecture has separate Studio/model Compose projects, Docker/Podman paths, multiple GPU support,
+and remote workers. Earlier ignored local deployment plans may describe a narrower or different design. Preserve
+working paths; distinguish implemented capabilities from clean-machine/GPU/package certification. The proposed
+Fedora laptop/Ubuntu GPU-passthrough lab has not been validated by these reviews.
