@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Project-owned AppImage entry point. The Chromium sandbox is strongly
+# recommended, never forced (user decision, 2026-10-10): when the check below
+# fails, the app starts in "sandbox blocked" mode and asks the user what to do
+# (src/sandbox.js). Nothing here changes system settings or installs anything.
+set -eu
+APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+export APPDIR
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS AUDIOBOOK_SANDBOX_DETAIL
+BIN="$APPDIR/audiobook-studio"
+GUIDE="$APPDIR/sandbox-recovery.txt"
+
+# Only Electron gets bundled libraries.
+electron_env() {
+  export PATH="$APPDIR:$APPDIR/usr/sbin${PATH:+:$PATH}"
+  export XDG_DATA_DIRS="$APPDIR/usr/share/${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}:/usr/local/share/:/usr/share/"
+  export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --audiobook-sandbox-help) cat "$GUIDE"; exit 0 ;;
+  esac
+done
+
+# The user's own sandbox-disable flag is their choice: no check, a warning, and
+# their arguments exactly as given.
+for arg in "$@"; do
+  case "$arg" in
+    --no-sandbox|--no-sandbox=*|--disable-gpu-sandbox|--disable-gpu-sandbox=*|--disable-seccomp-filter-sandbox|--disable-seccomp-filter-sandbox=*|--disable-namespace-sandbox|--disable-namespace-sandbox=*)
+      printf 'Starting without the Chromium sandbox (%s), as requested. Not recommended: run with --audiobook-sandbox-help for the fix.\n' "$arg" >&2
+      electron_env
+      exec "$BIN" "$@" ;;
+  esac
+done
+
+# The sandbox could not be verified: start the app in "blocked" mode, which asks
+# the user first (or follows their "never ask me again"). No services start
+# before that answer.
+blocked() {
+  local detail="$1"; shift
+  printf '%s\nNo services were started. The app will ask how to continue.\n' "$detail" >&2
+  # The last 1500 characters (a shorter offset than the text would give "").
+  [ "${#detail}" -le 1500 ] || detail="${detail: -1500}"
+  export AUDIOBOOK_SANDBOX_DETAIL="$detail"
+  electron_env
+  exec "$BIN" --no-sandbox --audiobook-sandbox-blocked "$@"
+}
+
+if ! command -v timeout >/dev/null 2>&1; then
+  blocked "The sandbox check needs the host 'timeout' command (GNU coreutils), so it could not run." "$@"
+fi
+
+LOG=$(mktemp "${TMPDIR:-/tmp}/audiobook-sandbox.XXXXXXXX")
+# Never let an inherited PROFILE become a cleanup target if mktemp fails.
+PROFILE=""
+trap 'rm -f "$LOG"; [ -z "${PROFILE:-}" ] || rm -rf "$PROFILE"' EXIT
+PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/audiobook-probe.XXXXXXXX")
+# Keep crash dumps out of the user's working directory.
+if (ulimit -c 0; electron_env; exec timeout --kill-after=2s 20s "$BIN" --audiobook-sandbox-probe "--audiobook-sandbox-profile=$PROFILE" "--user-data-dir=$PROFILE") >"$LOG" 2>&1; then
+  code=0
+else
+  code=$?
+fi
+REPORT=$(cat "$LOG")
+rm -f "$LOG"
+rm -rf "$PROFILE"
+trap - EXIT
+if [ "$code" -ne 0 ]; then
+  printf '%s\n' "$REPORT" >&2
+  blocked "Audiobook Studio could not verify a sandboxed renderer (exit $code).
+$REPORT" "$@"
+fi
+# No flag injection, and all arguments keep their original boundaries.
+electron_env
+exec "$BIN" "$@"

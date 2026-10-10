@@ -56,12 +56,21 @@ const TEST = !app.isPackaged ? {
 } : {};
 if (TEST.userData) app.setPath("userData", TEST.userData);
 
-// An AppImage cannot carry the setuid sandbox helper, and where unprivileged
-// user namespaces are blocked (Ubuntu 23.10+) its launcher falls back to
-// --no-sandbox. Said here and in About; the installer will add the AppArmor
-// profile that lets the sandbox run.
-const SANDBOX_OFF = app.commandLine.hasSwitch("no-sandbox");
-if (SANDBOX_OFF) console.warn("Running without the Chromium sandbox (--no-sandbox).");
+// The launcher probes the actual packaged renderer before normal startup. The
+// sandbox is strongly recommended, never forced (src/sandbox.js): blocked, the
+// launcher passes --no-sandbox + BLOCKED_SWITCH and the user is asked first; a
+// sandbox-disable flag the user passed is their choice, and is said in About.
+const sandbox = require("./sandbox");
+const SANDBOX_FLAGS = sandbox.disabledFlags(app.commandLine);
+const SANDBOX_OFF = SANDBOX_FLAGS.length > 0;
+const SANDBOX_BLOCKED = app.commandLine.hasSwitch(sandbox.BLOCKED_SWITCH);
+const SANDBOX_PROBE = app.commandLine.hasSwitch(sandbox.PROBE_SWITCH);
+if (SANDBOX_OFF) {
+  console.warn(`Running without the Chromium sandbox (${SANDBOX_FLAGS.map(f => `--${f}`).join(", ")}): `
+    + (SANDBOX_BLOCKED ? "this system blocks it." : "started with that flag."));
+} else {
+  app.enableSandbox();
+}
 
 let win = null;
 let server = null;          // OwnedServer while this app owns the server, else null
@@ -248,8 +257,9 @@ function lanAddresses() {
     .filter(a => a && a.family === "IPv4" && !a.internal).map(a => a.address);
 }
 
-async function startWorker(install) {
+async function startWorker(install, { forUpdate = false } = {}) {
   workerInstall = install;
+  workerStatus = null; // Readiness must come from this start, never the previous agent.
   showShell({ state: "starting", title: "Starting the worker…", detail: "Starting this computer's model servers and the worker agent." });
   try {
     // The agent changes this worker's containers for the main machine's setup
@@ -272,8 +282,14 @@ async function startWorker(install) {
     while (Date.now() < until && !(await workerFetchStatus())) await backend.sleep(2000);
     if (!workerStatus) throw new Error(`The worker agent did not answer on port ${install.agentPort}.`);
   } catch (err) {
+    if (forUpdate) throw err;
     return failed("The worker could not start", err.message, { canRetry: true });
   }
+  if (forUpdate) return;
+  openWorker();
+}
+
+function openWorker() {
   status = { state: "worker" };
   attached = false;
   buildMenu();
@@ -314,6 +330,7 @@ function getWizard() {
 // the earlier choices: installing again updates the images and keeps the
 // downloaded models -- how an install gets a new release.
 async function setupFromMenu() {
+  if (pendingUpdate()) return runUpdate(); // Finish the frozen update before changing setup choices.
   if (workerInstall) await stopWorker();         // setup recreates its containers anyway
   const s = server;
   if (!s && attached) {
@@ -349,6 +366,12 @@ async function setupFromMenu() {
 // and checked.
 const RELEASE_FILE = () => userPath("release.json");
 let updateChecking = null;
+let updateRunning = null;
+function pendingUpdate() {
+  try { return JSON.parse(fs.readFileSync(userPath("setup.json"), "utf8")).updatePending || null; }
+  catch { return null; }
+}
+
 const releaseName = images => (images && (images.release || images.app_version)) || "?";
 
 function checkForUpdates(opts = {}) {
@@ -362,6 +385,13 @@ async function doCheck({ quiet = false } = {}) {
     if (!quiet) await ask({ type: "info", title: "Check for updates", message: "This computer has no install to update yet.",
       detail: "Run setup first (File → Set up this machine…).", buttons: ["OK"], defaultId: 0 });
     return { state: "no-install" };
+  }
+  if (pendingUpdate()) {
+    const choice = await ask({ type: "question", title: "Finish the update", message: "This computer has an incomplete update.",
+      detail: "Retry finishes the saved release and repeats its required startup and checks. Books, voices, setups and models are kept.",
+      buttons: ["Retry update", "Later"], defaultId: 0, cancelId: 1 });
+    if (choice === 0) await runUpdate();
+    return { state: "incomplete" };
   }
   let fetched;
   try {
@@ -426,7 +456,32 @@ async function updateApp(release, install) {
 // Containers to the release this app installs (imagesFile): the web app is
 // stopped (a running job is asked about first), what changed is pulled and
 // recreated, then the app starts its server again.
-async function runUpdate() {
+function runUpdate() {
+  if (!updateRunning) updateRunning = doRunUpdate().finally(() => { updateRunning = null; });
+  return updateRunning;
+}
+
+// Use the same ownership/identity checks as ordinary startup, but propagate
+// failures to the update transaction instead of rendering an error and returning.
+async function startUpdatedStudio(install) {
+  const spec = { kind: "stack", file: install.studioCompose, models: install.compose,
+    project: install.project, studioProject: install.studioProject, engine: install.engine };
+  const s = newServer(spec);
+  server = s;
+  await ensureController(spec);
+  await s.start();
+  await s.waitReady();
+  const identity = await updates.waitEndpoint(async () => {
+    const r = await backend.probe(backend.PORT, 2500);
+    if (r.state !== "studio") throw new Error("Studio stopped answering during the update check.");
+    return r.identity;
+  }, id => id && id.busy !== "start the model servers", "Studio did not finish starting its model servers.",
+  { timeoutMs: 300000, sleep: backend.sleep });
+  if (identity.stack_error || identity.stack_warning) throw new Error(identity.stack_error || identity.stack_warning);
+  s.onExit = code => { if (server === s) serverLost(`The server stopped (exit code ${code}).`); };
+}
+
+async function doRunUpdate() {
   const install = readInstall();
   if (!install) return;
   const s = server;
@@ -455,17 +510,19 @@ async function runUpdate() {
   showShell({ state: "starting", title, detail: "Working out what changed." });
   let result;
   try {
-    result = await w.update({ onProgress: p => showShell({ state: "starting", title, detail: updateLine(p) }) });
+    if (install.role === "worker") await ensureController({ kind: "stack", models: install.compose, project: install.project, engine: install.engine });
+    result = await w.update({ onProgress: p => showShell({ state: "starting", title, detail: updateLine(p) }),
+      startStudio: () => startUpdatedStudio(install), startWorker: () => startWorker(install, { forUpdate: true }) });
     w.stamp();
   } catch (e) {
-    return failed("The update did not finish", `${e.message}\n\nNothing was lost. Retry starts the servers as they are; Check for updates tries again.`,
-      { canOpenLog: false });
+    return failed("The update did not finish", `${e.message}\n\nThe update is incomplete. Books, voices, setups and models are kept. Retry resumes the saved update and repeats the required checks; Check for updates also offers that retry.`,
+      { canOpenLog: false, retryUpdate: true });
   }
   // release.json stays: it is the release this computer runs now, and setup run
   // again must install it, not the older list bundled in this app (imagesFile
   // drops it once an app with a newer bundled release runs).
   const install2 = readInstall();
-  if (install2 && install2.role === "worker") await startWorker(install2);
+  if (install2 && install2.role === "worker") openWorker();
   else await connect();
   const what = [result.studio ? "the web app" : null, ...result.services].filter(Boolean);
   await ask({ type: "info", title: "Update", message: `This computer runs Audiobook Studio ${releaseName(w.images)} now.`,
@@ -498,10 +555,12 @@ async function afterOpen() {
 async function offerUpdate() {
   if (updateOffered || process.env.AUDIOBOOK_STUDIO_STACK || process.env.AUDIOBOOK_STUDIO_REPO) return;
   const install = readInstall();
-  if (!install || !updates.olderThan(install.app_version, app.getVersion())) return;
+  const pending = pendingUpdate();
+  if (!install || (!pending && !updates.olderThan(install.app_version, app.getVersion()))) return;
   updateOffered = true;
   const choice = await ask({ type: "question", title: "Update this computer",
-    message: `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
+    message: pending ? `The update to Audiobook Studio ${releaseName(pending.images)} did not finish.`
+      : `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
     detail: "Updating downloads the server images that changed and restarts those servers. Books, voices, setups and models are kept."
       + "\n\nLater: Check for updates (in the sidebar's Setup section, the File menu, or the right-click menu) does it.",
     buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 });
@@ -1072,13 +1131,43 @@ function openClassic() {
 }
 
 function about() {
+  const userData = app.getPath("userData");
+  const neverAsk = SANDBOX_BLOCKED && sandbox.remembered(userData);
+  const sandboxLine = !SANDBOX_OFF ? "Chromium sandbox: on."
+    : SANDBOX_BLOCKED ? `Chromium sandbox: OFF -- this system blocks it${neverAsk ? ", and you chose not to be asked again" : ""}. `
+      + "We strongly recommend fixing that: run the AppImage with --audiobook-sandbox-help for the guide."
+    : "Chromium sandbox: OFF -- started with a sandbox-disable flag. We strongly recommend starting without it.";
   dialog.showMessageBox(win, {
     type: "info", title: "About Audiobook Studio", message: `Audiobook Studio ${app.getVersion()}`,
     detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
       + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
-      + (SANDBOX_OFF ? "\n\nThe Chromium sandbox is off: this system blocks the user namespaces it needs." : ""),
-    noLink: true,
+      + `\n\n${sandboxLine}`,
+    buttons: neverAsk ? ["OK", "Ask me about the sandbox again"] : ["OK"], defaultId: 0, noLink: true,
+  }).then(r => { if (neverAsk && r.response === 1) sandbox.forget(userData); }).catch(() => {});
+}
+
+// The recovery guide: inside the AppImage, or the checkout's copy.
+function sandboxGuide() {
+  return process.env.APPDIR ? path.join(process.env.APPDIR, "sandbox-recovery.txt")
+    : path.resolve(__dirname, "../../docs/appimage-sandbox.md");
+}
+
+// Blocked mode: ask before anything starts. "Check again" relaunches the
+// AppImage, whose launcher probes the sandbox again.
+async function sandboxConfirmed() {
+  const choice = await sandbox.confirmBlocked({
+    dialog, userData: app.getPath("userData"), canRetry: !!process.env.APPIMAGE,
+    detail: process.env.AUDIOBOOK_SANDBOX_DETAIL || "",
+    openGuide: () => shell.openPath(sandboxGuide()),
   });
+  if (choice === "continue") return true;
+  if (choice === "retry") {
+    const ours = new Set(["--no-sandbox", `--${sandbox.BLOCKED_SWITCH}`]);
+    app.relaunch({ execPath: process.env.APPIMAGE, args: process.argv.slice(1).filter(a => !ours.has(a)) });
+  }
+  releaseInstance();
+  app.exit(choice === "retry" ? 0 : 78);
+  return false;
 }
 
 function createWindow() {
@@ -1169,6 +1258,7 @@ function registerIpc() {
   ipcMain.handle("shell:action", async (event, action) => {
     if (!fromShell(event)) return;
     if ((quitting || quitInProgress) && action !== "openLog") return;   // a quit decides the server's fate
+    if (action === "retry" && (status.retryUpdate || pendingUpdate())) return runUpdate();
     if (action === "retry" || action === "start" || action === "wait") return connect();
     if (action === "restart") return restartServer();
     if (action === "quit") return win && win.close();
@@ -1275,8 +1365,23 @@ function releaseInstance() {
 
 // The losing instance must not reach any of the startup below: Electron still
 // emits ready after an early quit, and connect() would start a second server.
-const electronLock = app.requestSingleInstanceLock();
-if (!electronLock || !claimInstance()) {
+const electronLock = !SANDBOX_PROBE && app.requestSingleInstanceLock();
+if (SANDBOX_PROBE) {
+  // No instance lock, settings, IPC handlers, network probes or services.
+  // AppRun owns this temporary profile and removes it even after a crash.
+  const profile = app.commandLine.getSwitchValue("audiobook-sandbox-profile");
+  if (!profile || !path.isAbsolute(profile)) {
+    console.error("The internal sandbox probe requires an absolute scratch profile.");
+    app.exit(78);
+  } else {
+    app.setPath("userData", profile);
+    app.setPath("sessionData", profile);
+    app.whenReady().then(() => sandbox.runProbe(BrowserWindow)).then(() => app.exit(0)).catch(err => {
+      console.error(`Sandbox startup check failed: ${err.message}`);
+      app.exit(78);
+    });
+  }
+} else if (!electronLock || !claimInstance()) {
   if (electronLock) console.error(`Another Audiobook Studio is running (${INSTANCE_LOCK()}).`);
   app.exit(0);
 } else {
@@ -1294,7 +1399,10 @@ if (!electronLock || !claimInstance()) {
 
   registerIpc();
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    // Before any window, server or controller: a blocked sandbox is the
+    // user's call (src/sandbox.js), and quitting there must leave nothing running.
+    if (SANDBOX_BLOCKED && !(await sandboxConfirmed())) return;
     const ses = session.defaultSession;
     // Nothing in the app needs a camera, microphone, location or notifications.
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));

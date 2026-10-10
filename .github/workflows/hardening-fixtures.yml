@@ -1,0 +1,48 @@
+name: Hardening fixtures
+
+on:
+  # Human instruction (2026-10-10): only the coordinator may trigger tests.
+  # No automatic PR/push execution; validation waits for the batch barrier.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hardening-fixtures-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated-fixtures:
+    name: Isolated CPU regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          # requirements.lock.txt was frozen on Python 3.14; no GPU packages.
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: deploy/studio/requirements.lock.txt
+      - uses: actions/setup-node@v4
+        with:
+          # Minimum required by desktop/package-lock.json.
+          node-version: '22.12.0'
+      - name: Install locked CPU dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r deploy/studio/requirements.lock.txt
+          .venv/bin/python -m pip install --no-deps -e .
+      - name: Run isolated hardening gate
+        run: .venv/bin/python scripts/run_hardening_tests.py --report-dir "$RUNNER_TEMP/hardening-report"
+      - name: Retain subprocess logs and aggregate results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hardening-fixture-results
+          path: ${{ runner.temp }}/hardening-report/
+          if-no-files-found: warn
+          retention-days: 14
