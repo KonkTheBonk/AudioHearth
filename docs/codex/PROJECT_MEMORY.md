@@ -5,6 +5,10 @@ convention, not a built-in automatic-memory filename. Do not store private book 
 
 ## User preferences and role
 
+- User update on 2026-10-10: only the coordinator may trigger tests. Workers must not run even fixture-only tests,
+  GPU probes, inference/model services, package launches, or smoke checks. They write tests and provide commands
+  for coordinator execution. This was broadcast to all eight batch chats; preserve pre-update test reports separately.
+
 - Keep Codex and Claude workflows separate. Codex reads `AGENTS.md` and this file. Claude owns `CLAUDE.md`.
 - Codex's main role in release hardening is reviewer/coordinator. Authorized implementation workers get separate
   GPT-6.1 Sol chats, high reasoning effort, isolated worktrees, bounded tasks, and individual PRs.
@@ -18,6 +22,17 @@ convention, not a built-in automatic-memory filename. Do not store private book 
 ## Workflow evidence
 
 Detailed plan and reusable dispatch/review protocol: [Release hardening](../specs/2026-10-release-hardening.md).
+
+The eight-worker batch is now launched. [Batch roster](BATCH_STATUS.md) records the real chat IDs and the mandatory
+all-workers-finished review barrier. All eight were confirmed active at the common base 4430895; refresh their status
+before deciding the barrier is satisfied. Do not begin PR review on the first completion callback.
+
+Batch handoff update: all eight initial handoffs are now accounted for. The coordinator retrieved C0/H1/H6 final
+answers after their callbacks were rejected by approval review for missing accepted direct worker-chat authorization.
+The review barrier is satisfied; implementation is not yet approved. Six PRs (#84–#89) plus local C0/H5 commits await
+review. H5 has a human keep-local instruction; do not publish it. C0 push was approval-blocked. Callback delivery is
+not reliable solely from relayed authorization: coordinator status inspection is the fallback, not a promise that
+every worker callback will be accepted. See BATCH_STATUS.md for heads and test limitations.
 
 - Coordinator chat: `01a105d5-acbf-7cb1-8bbe-aa76f7bc5d3f`.
 - H2 worker chat: `01a125eb-6725-7f42-801c-31fed4d02721`, title **H2 — Model integrity proof of concept**.

@@ -10,6 +10,13 @@ Implementation workers: one `gpt-6.1-sol` chat per assigned worktree, with high 
 
 ## 1. Purpose and operating model
 
+**Latest user override (2026-10-10): all test execution belongs to the coordinator.** Workers must not access GPUs
+or trigger any test run, including unit/fixture tests or package/smoke checks. They implement and write regressions,
+perform static inspection, and submit exact test commands for coordinator execution after the all-workers barrier.
+Any later sentence in this plan asking workers to run tests is superseded by this rule. Tests already run before
+the instruction remain historical evidence, clearly dated as such. Do not configure automatic PR/commit test triggers
+that would bypass the coordinator's control; H7 automation must be explicitly initiated by the coordinator.
+
 Harden the working Linux application without disrupting the existing Claude implementation or the live development installation. Each worker owns a bounded change, implements and tests it in a separate Git worktree, and submits a PR to `main`. The coordinator reviews the exact PR head, supplies actionable feedback, verifies corrections, and merges only when the acceptance criteria are met.
 
 This is a review-led implementation batch, not a rewrite of the installer. A working development installation is useful evidence, but is not equivalent to a repeatable clean-machine installation, successful recovery after failure, or a validated release.

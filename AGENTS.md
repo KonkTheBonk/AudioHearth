@@ -12,6 +12,13 @@ describes the pipeline. Verify architecture details against current code; histor
 
 ## Commands and test isolation
 
+**User rule (2026-10-10): only the coordinator triggers test runs.** Independent worker chats must not execute
+tests (including fixture/unit tests), access GPUs, probe GPU hardware, launch inference/model services, or run
+automated package/smoke checks. Workers may write tests and inspect code statically, then hand the exact commands
+and prerequisites to the coordinator. This supersedes earlier worker prompts that authorized running tests. Report
+any tests completed before the rule separately; do not claim unexecuted tests passed. Do not enable automatic test
+runs in a worker's PR/commit workflow. Coordinator testing remains isolated and respects the all-workers review barrier.
+
 - Python setup: `python -m venv .venv` then `.venv/bin/pip install -e .`. The project uses bare imports from `lib/`,
   not an installable application package. Entry points arrange `sys.path`.
 - Development server: `./run.sh`; `./run.sh --reload` for reload. Keep the UI port at 8000.
