@@ -3,19 +3,23 @@
 Updated: 2026-10-11. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
 
-## C0/H5 authorization and integration — 2026-10-11
+## C0/H5 completed — 2026-10-11
 
-User now explicitly authorizes C0 and H5 publication and merge after coordinator review, superseding the earlier
-H5 keep-local instruction and resolving C0 publication scope. Both are being integrated on `57a96f6` in
-`codex/c0-h5-integration`; consult the batch ledger for final merge/test evidence. H5 is a regression-only
-identity change. The owner reports having verified the new server/client functionality in 0.4.2; do not extend
-that statement to unreported clean-machine, sandbox, or failure-recovery scenarios.
+User explicitly authorized publishing and merging both local deliverables, superseding the earlier H5 keep-local
+instruction. [PR #93](https://github.com/KonkTheBonk/Audiobook-Studio/pull/93) merged as
+`44e34b873e856172cb4b5c58717e5f1b297210f3` from reviewed head `aee7b9f5b2738bf710eab752e651c8a1c439ae43`
+with an exact-head guard. Same-account coordinator review is posted on the PR. Primary main was fast-forwarded;
+the merge tree matched the reviewed head in full. All original batch deliverables are now integrated.
 
-Coordinator validation on 2026-10-11: `scripts/run_hardening_tests.py` passed **19/19 checks**, including
-**202 desktop tests**, **9 C0 recovery tests**, **7 H5 boundary tests**, and the fixture-listener revocation
-regression. Python 3.14 / Node 24.21.0; logs retained locally at `/tmp/c0-h5-gate` (not a durable artifact).
-No GPU, real model/worker, container engine, AppImage launch, or release publication was involved.
-Review found no remaining merge blockers; user-authorized PR publication/merge follows with an exact-head guard.
+Coordinator gate: **19/19 checks passed**, including **202 desktop tests**, **9 C0 recovery tests**, **7 H5 boundary
+tests**, and fixture-listener revocation. Python 3.14 / Node 24.21.0. No GPU, model/worker service, real container,
+AppImage launch or release publication. H5 confirms existing protection; it does not change production authentication.
+C0 exposes safe idle-pending retry and rechecks under book reservation/cast lock. H5 is selected by the gate and
+its ephemeral HTTP listener is narrowly allowed. Detailed evidence: [batch ledger](BATCH_STATUS.md).
+
+The owner reports verifying 0.4.2 server/client functionality. Do not extend that to unreported clean-machine,
+sandbox or failure-recovery scenarios. The later C0/H5 merge is not in the already-published 0.4.2 artifact.
+Historical local-only/pending statuses below are superseded by this completed record.
 
 ## Latest reconciliation — 2026-10-11
 

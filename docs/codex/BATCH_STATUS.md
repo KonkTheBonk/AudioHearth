@@ -1,6 +1,16 @@
 # Codex hardening batch — 2026-10-10
 
-## C0/H5 integration — 2026-10-11
+## C0/H5 merged — 2026-10-11
+
+[PR #93](https://github.com/KonkTheBonk/Audiobook-Studio/pull/93) merged as
+`44e34b873e856172cb4b5c58717e5f1b297210f3`, guarded against exact reviewed head
+`aee7b9f5b2738bf710eab752e651c8a1c439ae43`. The coordinator posted the same-account review on the PR;
+no independent-account approval or CI status was claimed. Primary main was fast-forwarded and its entire
+merge tree verified identical to the reviewed head. C0/H5 implementation and review are complete;
+all original hardening batch deliverables are integrated. Hardware/package acceptance remains separate.
+No service restart or release publication occurred. The v0.4.2 artifact does not include this later merge.
+
+### Integration evidence
 
 The user explicitly authorized reviewing, publishing and merging both local deliverables, superseding H5's
 keep-local choice and resolving C0's earlier publishing authorization. Coordinator integration branch
@@ -16,7 +26,7 @@ Coordinator validation on 2026-10-11: `scripts/run_hardening_tests.py` passed **
 **202 desktop tests**, **9 C0 recovery tests**, **7 H5 boundary tests**, and the fixture-listener revocation
 regression. Python 3.14 / Node 24.21.0; logs retained locally at `/tmp/c0-h5-gate` (not a durable artifact).
 No GPU, real model/worker, container engine, AppImage launch, or release publication was involved.
-Review found no remaining merge blockers; user-authorized PR publication/merge follows with an exact-head guard.
+Review found no remaining merge blockers; user-authorized publication/merge completed with the exact-head guard above.
 
 ## Current reconciliation — 2026-10-11
 

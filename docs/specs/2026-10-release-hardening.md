@@ -2,7 +2,7 @@
 
 Date: 2026-10-10
 
-Status (2026-10-11): H2 and H1/H3/H4/H6/H7/H8 are merged. All initial handoffs are complete. C0/H5 publication and merge are now user-authorized and under coordinator integration; hardware/package acceptance remains pending. See [current batch reconciliation](../codex/BATCH_STATUS.md) for verified state and the later role-switching/release-tool changes. Original assignment details below are historical where superseded.
+Status (2026-10-11): H2 and H1/H3/H4/H6/H7/H8 are merged. All initial handoffs are complete. C0/H5 are reviewed, tested and merged in PR #93 (`44e34b8`); all original batch deliverables are integrated; hardware/package acceptance remains pending. See [current batch reconciliation](../codex/BATCH_STATUS.md) for verified state and the later role-switching/release-tool changes. Original assignment details below are historical where superseded.
 
 Coordinator: the current Codex review/administration chat.
 
