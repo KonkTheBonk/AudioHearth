@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Only fixture commands: never dispatch to an installed engine.
+if [ "$1" = compose ]; then shift; exec "$(dirname "$0")/podman-compose" "$@"; fi
+exec "$(dirname "$0")/podman" "$@"
