@@ -117,6 +117,38 @@ function imagesOf(rendered, rel, names) {
   return [...new Set(names.map(n => (/^\s+image: "([^"]+)"/m.exec(blocks[n] || "") || [])[1]).filter(Boolean))];
 }
 
+// Worker agents persist explicit off names; Studio persists disabled local
+// endpoints. Remote endpoints remain owned by their worker and are untouched.
+function disabledServices(installDir, rendered) {
+  const read = rel => {
+    try { return JSON.parse(fs.readFileSync(path.join(installDir, rel), "utf8")); }
+    catch (e) { if (e.code === "ENOENT") return {}; throw new UpdateError(`Could not read ${rel}: ${e.message}`); }
+  };
+  const off = new Set(read("state/services.json").off || []);
+  const endpoints = read("state/endpoints.json");
+  for (const c of JSON.parse(rendered.files["state/cards.json"]).services) {
+    const entries = Object.values(endpoints).flatMap(e => e.backends || []).filter(b => {
+      try { return new URL(b.base_url).hostname === c.service; } catch { return false; }
+    });
+    if (entries.length && entries.every(b => b.enabled === false)) off.add(c.service);
+  }
+  // The agent is operational infrastructure, not a selectable model backend.
+  off.delete("worker-agent");
+  return [...off];
+}
+
+// A bounded readiness check shared by Studio orchestration and worker updates.
+async function waitEndpoint(probe, ready, message, { timeoutMs = 120000, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  const until = Date.now() + timeoutMs;
+  do {
+    const result = await probe();
+    if (ready(result)) return result;
+    if (Date.now() >= until) break;
+    await sleep(Math.min(2000, Math.max(0, until - Date.now())));
+  } while (Date.now() < until);
+  throw new UpdateError(message);
+}
+
 async function sha256(file) {
   const h = crypto.createHash("sha256");
   await new Promise((resolve, reject) => fs.createReadStream(file).on("data", d => h.update(d)).on("end", resolve).on("error", reject));
@@ -149,4 +181,4 @@ async function downloadAppImage(engine, appimage, target, onProgress = () => {})
   return next;
 }
 
-module.exports = { CHANNEL, REPO, UpdateError, olderThan, extract, fetchRelease, serviceBlocks, changes, imagesOf, sha256, downloadAppImage };
+module.exports = { CHANNEL, REPO, UpdateError, olderThan, extract, fetchRelease, serviceBlocks, changes, imagesOf, disabledServices, waitEndpoint, sha256, downloadAppImage };

@@ -19,6 +19,7 @@ const deploy = require("./deploy");
 const models = require("./models");
 const smoke = require("./smoke");
 const updates = require("./update");
+const storage = require("./storage");
 const { defaultSocketPath } = require("../controller");
 
 const STEPS = ["role", "hardware", "engine", "folders", "install", "models", "check", "done"];
@@ -29,7 +30,10 @@ class Wizard {
   constructor({ images, progressFile, installFile, appVersion, emit = () => {} }) {
     Object.assign(this, { images, progressFile, installFile, appVersion, emit });
     this.state = this.load();
+    // A retry finishes the attempted release, even if the channel moved meanwhile.
+    if (this.state.updatePending && this.state.updatePending.version === 1) this.images = this.state.updatePending.images;
     this.abort = null;
+    this.updateVerified = false;
   }
 
   load() {
@@ -133,7 +137,7 @@ class Wizard {
     return this.save({ step: "folders" });
   }
 
-  folders({ installDir, booksDir }) {
+  async folders({ installDir, booksDir, advance = true }) {
     // A worker has no books: its servers serve a mirror the agent fills.
     if (this.worker && installDir && path.isAbsolute(installDir)) booksDir = path.join(installDir, "mirror");
     for (const [label, dir] of [["install", installDir], ["books", booksDir]]) {
@@ -142,14 +146,18 @@ class Wizard {
     if (path.resolve(installDir) === path.resolve(booksDir)) throw new Error("Use two different folders.");
     fs.mkdirSync(installDir, { recursive: true });
     fs.mkdirSync(booksDir, { recursive: true });
-    const sizes = this.sizes();
-    const free = fs.statfsSync(installDir);
-    const freeBytes = free.bavail * free.bsize;
-    const need = sizes.models + sizes.images;
-    if (freeBytes < need) {
-      throw new Error(`The install folder's disk has ${(freeBytes / 1e9).toFixed(0)} GB free; the models and images need about ${(need / 1e9).toFixed(0)} GB.`);
-    }
-    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), step: "install" });
+    const capacity = await this.storagePreflight({ installDir, booksDir });
+    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), storage: capacity,
+      foldersError: capacity.messages.join("\n") || null, step: advance && capacity.status !== "insufficient" ? "install" : "folders" });
+  }
+
+  // Public to update orchestration too: H1 owns update() and can call this
+  // before its first mutation. Always refresh, rather than trust saved capacity.
+  async storagePreflight({ installDir = this.state.installDir, booksDir = this.state.booksDir } = {}) {
+    const refs = new Set(this.refs());
+    return storage.preflight({ engine: this.state.engine, installDir, booksDir, worker: this.worker,
+      images: (this.images.images || []).filter(i => refs.has(i.ref)),
+      files: models.files({ models: this.images.models }, this.kinds(), path.join(installDir, "models")) });
   }
 
   // A worker's token: kept across re-runs (a main machine that added this
@@ -174,6 +182,9 @@ class Wizard {
   // pull leaves `needsLogin` set (the page shows the login command).
   async install() {
     const { engine, installDir } = this.state;
+    const capacity = await this.storagePreflight();
+    this.save({ storage: capacity });
+    if (capacity.status === "insufficient") return this.save({ installError: capacity.messages.join("\n"), needsLogin: null });
     const rendered = compose.render(this.plan());
     const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
     // Installing again (an update): a web-app container left from before
@@ -238,11 +249,17 @@ class Wizard {
     return [...new Set([studio, ...rest])];
   }
 
-  async downloadModels() {
+  async downloadModels({ forceVerify = false } = {}) {
+    if (this.abort) throw new Error("A model download or repair is already running.");
     this.abort = new AbortController();
     try {
+      const capacity = await this.storagePreflight();
+      this.save({ storage: capacity });
+      if (capacity.status === "insufficient") return this.save({ modelsError: capacity.messages.join("\n"), step: "models" });
+      this.abort.signal.throwIfAborted();
       const r = await models.download({ lock: { models: this.images.models }, kinds: this.kinds(),
         modelsDir: path.join(this.state.installDir, "models"), signal: this.abort.signal,
+        forceVerify: forceVerify === true,
         onProgress: p => this.emit("setup:progress", { phase: "models", ...p }) });
       return this.save({ modelsError: r.ok ? null : r.failed.join("\n"), step: r.ok ? "check" : "models" });
     } finally {
@@ -259,42 +276,88 @@ class Wizard {
     return this.save({ checkResults: r.results, step: r.ok ? "done" : "check" });
   }
 
-  // An update in place (update.js): this install's own choices rendered with
-  // this.images -- the release being installed. Only what changed is pulled,
-  // recreated and checked; a model is downloaded only if the release changed
-  // one. The caller has stopped the web app (it restarts it on the new image).
-  // Returns {services, studio, files, results}; throws with `needsLogin` set
-  // when the registry refuses a pull.
-  async update({ onProgress = () => {} } = {}) {
+  // Keep the attempted configuration separate from install.json's successful
+  // release. The journal is saved before pulls or file writes; retries use its
+  // frozen target and affected services, never a diff against overwritten files.
+  // startStudio must start/check through the desktop's ownership-aware lifecycle
+  // and reject on startup/health errors. It runs before stamp() is allowed.
+  async update({ onProgress = () => {}, startStudio, startWorker } = {}) {
+    this.updateVerified = false;
     if (!this.state.rendered || !this.state.installDir || !this.state.engine) throw new Error("This computer has no finished setup to update.");
     const { engine, installDir } = this.state;
-    const rendered = compose.render(this.plan());
-    const diff = updates.changes(rendered, installDir);
-    const services = [...(diff.services["compose.yaml"] || [])];
-    // A starting preset that changed reaches its LLM only through a recreate --
-    // unless the LLM Setup points the card at its own copy.
-    for (const rel of diff.files.filter(f => /^llm\/presets-[a-z0-9]+\.ini$/.test(f))) {
-      const id = rel.slice("llm/presets-".length, -".ini".length);
-      let active = null;
-      try { active = fs.readlinkSync(path.join(installDir, "llm", `active-${id}.ini`)); } catch { /* none */ }
-      if ((!active || active === `presets-${id}.ini`) && !services.includes(`llm-${id}`)) services.push(`llm-${id}`);
+    let pending = this.state.updatePending;
+    if (pending && pending.version !== 1) throw new Error("This update's recovery record is not supported by this app.");
+    // Space first, before the journal or any pull: an update that cannot fit
+    // fails with nothing changed. The same check as setup (storage.js), on the
+    // release being installed; capacity it cannot measure lets it continue, as
+    // setup does, and says so.
+    const capacity = await this.storagePreflight();
+    this.save({ storage: capacity });
+    if (capacity.status === "insufficient") {
+      throw Object.assign(new Error(`Not enough disk space for this update.\n${capacity.messages.join("\n")}`), { storage: capacity });
     }
-    const studio = (diff.services["compose.studio.yaml"] || []).length > 0;
+    if (capacity.status === "unknown") {
+      onProgress({ phase: "storage", message: "Some storage capacity could not be measured; continuing without that check." });
+    }
+    if (!pending) {
+      const rendered = compose.render(this.plan());
+      const diff = updates.changes(rendered, installDir);
+      const services = [...(diff.services["compose.yaml"] || [])];
+      for (const rel of diff.files.filter(f => /^llm\/presets-[a-z0-9]+\.ini$/.test(f))) {
+        const id = rel.slice("llm/presets-".length, -".ini".length);
+        let active = null;
+        try { active = fs.readlinkSync(path.join(installDir, "llm", `active-${id}.ini`)); } catch { /* none */ }
+        if ((!active || active === `presets-${id}.ini`) && !services.includes(`llm-${id}`)) services.push(`llm-${id}`);
+      }
+      // A model can change without an image or Compose definition changing.
+      // Restart/check the backends that consume changed pinned model entries.
+      if (this.state.appliedImages) {
+        const before = new Map((this.state.appliedImages.models || []).map(m => [m.id, m]));
+        const backend = { llm: "llm", tts: "qwen", seed_vc: "seed-vc", breeze: "breeze" };
+        const changedBackends = new Set((this.images.models || []).filter(m => JSON.stringify(before.get(m.id)) !== JSON.stringify(m)).flatMap(m => m.backends));
+        for (const c of JSON.parse(rendered.files["state/cards.json"]).services) {
+          if (changedBackends.has(backend[c.kind]) && !services.includes(c.service)) services.push(c.service);
+        }
+      }
+      let studio = (diff.services["compose.studio.yaml"] || []).length > 0;
+      // Before journals existed, a failed update could already have overwritten
+      // every file. When the recorded release lags but no diff remains, recover
+      // conservatively once rather than accepting an unverified old attempt.
+      const installed = JSON.parse(fs.readFileSync(this.installFile, "utf8"));
+      if (!this.state.appliedImages && (installed.release || installed.app_version) !== (this.images.release || this.images.app_version)
+          && !services.length && !studio && !diff.files.length) {
+        services.push(...Object.keys(updates.serviceBlocks(rendered.files["compose.yaml"])));
+        studio = !!rendered.studioProject;
+      }
+      pending = { version: 1, images: this.images, appVersion: this.appVersion, rendered,
+        services, studio, files: diff.files, stage: "planned", verified: false };
+      this.save({ updatePending: pending });
+    }
+    const rendered = pending.rendered;
+    const stage = name => { pending.stage = name; pending.verified = false; this.save({ updatePending: pending }); };
+    // Re-read on each attempt: a failed update must not revive disabled servers.
+    const off = updates.disabledServices(installDir, rendered);
+    const services = pending.services.filter(s => !off.includes(s));
+    const studio = pending.studio;
     const refs = [...new Set([...(studio ? updates.imagesOf(rendered, "compose.studio.yaml", ["studio"]) : []),
       ...updates.imagesOf(rendered, "compose.yaml", services)])];
     const sizeOf = ref => (this.images.images.find(i => i.ref === ref) || {}).size || null;
+    stage("pull");
     for (const [i, ref] of refs.entries()) {
       onProgress({ phase: "pull", message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref, expected: sizeOf(ref) });
       const r = await deploy.pull(engine, ref, p => onProgress({ phase: "pull", ...p, index: i, count: refs.length, expected: sizeOf(ref) }));
       if (r.denied) throw Object.assign(new Error(`The registry refused ${ref}. Log in again with:\n${deploy.loginCommand(engine, ref)}`), { needsLogin: true });
       if (!r.ok) throw new Error(`Could not download ${ref}:\n${r.output.trim().split("\n").slice(-8).join("\n")}`);
     }
+    stage("models");
     const m = await models.download({ lock: { models: this.images.models }, kinds: this.kinds(),
       modelsDir: path.join(installDir, "models"), onProgress: p => onProgress({ phase: "models", ...p }) });
     if (!m.ok) throw new Error(`Could not download the models:\n${m.failed.join("\n")}`);
+    stage("files");
     if (studio && fs.existsSync(path.join(installDir, "compose.studio.yaml"))) {
       onProgress({ phase: "files", message: "Removing the previous web-app container" });
-      await deploy.composeDown(engine, rendered.studioProject, path.join(installDir, "compose.studio.yaml"));
+      const down = await deploy.composeDown(engine, rendered.studioProject, path.join(installDir, "compose.studio.yaml"));
+      if (down.code !== 0) throw new Error(`Could not remove the previous web-app container:\n${down.out}`);
     }
     onProgress({ phase: "files", message: "Writing the install folder" });
     deploy.writeInstall(installDir, rendered);
@@ -302,22 +365,49 @@ class Wizard {
     const cards = JSON.parse(rendered.files["state/cards.json"]).services;
     let results = [];
     if (services.length) {
+      stage("start");
       onProgress({ phase: "start", message: `Restarting ${services.join(", ")}` });
       await deploy.composeUp(engine, rendered.project, path.join(installDir, "compose.yaml"), services);
+      stage("health");
       const ports = Object.fromEntries(Object.entries(rendered.ports).filter(([s]) => services.includes(s)));
       const health = await deploy.waitHealthy(ports, { onStatus: st => onProgress({ phase: "health", ...st }) });
       if (!health.ok) throw new Error(`These servers did not answer after the update: ${health.unhealthy.join(", ")}.`);
-      const changed = cards.filter(c => services.includes(c.service));
+      if (services.includes("worker-agent")) {
+        await updates.waitEndpoint(() => deploy.getJson(`http://127.0.0.1:${rendered.agentPort}/ping`, 3000),
+          r => r && r.status === 200, "The worker agent did not answer after the update.");
+      }
+      let changed = cards.filter(c => services.includes(c.service));
+      // seed-vc's smoke job needs a reference produced by the Qwen check.
+      if (changed.some(c => c.kind === "seed_vc") && !changed.some(c => c.kind === "tts")) {
+        changed = [...changed, ...cards.filter(c => c.kind === "tts" && !off.includes(c.service))];
+      }
       if (changed.length) {
+        stage("smoke");
         const r = await smoke.run({ booksDir: this.state.booksDir, services: changed, ports: rendered.ports,
           onStatus: st => onProgress({ phase: "check", ...st }) });
         results = r.results;
         if (!r.ok) throw Object.assign(new Error(`The check failed after the update: ${r.results.filter(x => !x.ok).map(x => `${x.service}: ${x.detail}`).join("; ")}`), { results });
       }
     }
+    // Studio is stopped by the caller even for a models-only update. Its
+    // required restart/health check is part of the transaction, not post-stamp.
+    if (rendered.studioProject) {
+      stage("studio");
+      if (!startStudio) throw new Error("The update needs the desktop to start and check Studio before it can finish.");
+      await startStudio();
+    }
+    if (rendered.role === "worker") {
+      stage("worker");
+      if (!startWorker) throw new Error("The update needs the desktop to start and check the worker before it can finish.");
+      await startWorker();
+    }
+    pending.stage = "verified";
+    pending.verified = true;
     this.save({ rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services: cards,
-      role: rendered.role, agentPort: rendered.agentPort }, checkResults: results.length ? results : this.state.checkResults });
-    return { services, studio, files: diff.files, results };
+      role: rendered.role, agentPort: rendered.agentPort }, checkResults: results.length ? results : this.state.checkResults,
+      updatePending: pending });
+    this.updateVerified = true;
+    return { services, studio, files: pending.files, results };
   }
 
   // The install, for main.js's production mode.
@@ -332,16 +422,22 @@ class Wizard {
       project: rendered.project, studioProject: rendered.studioProject };
     fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
     fs.renameSync(`${this.installFile}.tmp`, this.installFile);
+    this.save({ appliedImages: this.images });
     return install;
   }
 
   // install.json after an update: the app and the release this computer runs now.
   stamp() {
+    const pending = this.state.updatePending;
+    if (!pending || !pending.verified || !this.updateVerified) throw new Error("The update has not passed its startup and verification checks.");
     const install = JSON.parse(fs.readFileSync(this.installFile, "utf8"));
     Object.assign(install, { app_version: this.appVersion, release: this.images.release || this.images.app_version,
       updated: new Date().toISOString() });
     fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
     fs.renameSync(`${this.installFile}.tmp`, this.installFile);
+    // Commit the success record first. A crash before clearing the journal is
+    // safe: retry verifies the same target again instead of dropping work.
+    this.save({ updatePending: null, appliedImages: this.images });
     return install;
   }
 

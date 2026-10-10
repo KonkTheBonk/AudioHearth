@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { run, sleep } = require("../backend");
+const { storageLocations } = require("./engine");
 
 // render()'s output into the install folder. Files are replaced whole (temp +
 // rename); folders the user's data lives in -- models/, llm/custom/, cache/,
@@ -103,14 +104,24 @@ function parsePullLine(raw) {
 // Bytes used on the filesystem holding the engine's images: the measure of
 // progress when the engine prints none (Podman's pulls print no bytes).
 async function storageDir(engine) {
-  const r = await run(engine, ["info", "--format", engine === "docker" ? "{{.DockerRootDir}}" : "{{.Store.GraphRoot}}"], { timeoutMs: 30000 });
-  return r.code === 0 ? r.stdout.trim() : null;
+  return (await storageLocations(engine)).images;
 }
 function usedBytes(dir) {
-  for (let d = dir; d && d !== path.dirname(d); d = path.dirname(d)) {
-    try { const s = fs.statfsSync(d); return (s.blocks - s.bfree) * s.bsize; } catch { /* not readable (Docker's root): its parent */ }
+  try { const s = fs.statfsSync(dir); return (s.blocks - s.bfree) * s.bsize; } catch { return null; }
+}
+
+// Exact digest reuse only; an unavailable inspect earns no capacity credit.
+// This query has no pull, prune or other container mutation side effects.
+async function cachedImages(engine, refs, command = run) {
+  const present = [];
+  for (const ref of new Set(refs)) {
+    if (!/@sha256:[a-f0-9]{64}$/.test(ref)) continue;
+    try {
+      const r = await command(engine, ["image", "inspect", "--format", "{{.Id}}", ref], { timeoutMs: 20000 });
+      if (r.code === 0 && r.stdout.trim()) present.push(ref);
+    } catch { /* Unknown cache: use the full estimate. */ }
   }
-  return null;
+  return present;
 }
 
 // Pull one image by digest. onProgress({ref, bytes, total, layers, layersDone,
@@ -248,4 +259,4 @@ async function seesGpu(engine, service, kind, vendor = "nvidia") {
   return { ok: r.code === 0 && name !== "no GPU", detail: name };
 }
 
-module.exports = { writeInstall, mergeEndpoints, ensureNetwork, pull, parsePullLine, loginCommand, loginStatus, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED };
+module.exports = { writeInstall, mergeEndpoints, ensureNetwork, pull, parsePullLine, loginCommand, loginStatus, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED, cachedImages };

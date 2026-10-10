@@ -10,7 +10,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "start": "env -u ELECTRON_RUN_AS_NODE electron .",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "dist": "electron-builder --linux AppImage"
   },
   "devDependencies": {
@@ -43,6 +43,8 @@
     "appImage": {
       "executableArgs": []
     },
+    "afterPack": "build/after-pack.cjs",
+    "afterAllArtifactBuild": "build/verify-appimage.cjs",
     "extraResources": [
       {
         "from": "../servers/images.json",
