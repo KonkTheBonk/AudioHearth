@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Project-owned AppImage entry point. Never retry with --no-sandbox.
+set -eu
+APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+export APPDIR
+unset ELECTRON_RUN_AS_NODE NODE_OPTIONS
+BIN="$APPDIR/audiobook-studio"
+GUIDE="$APPDIR/sandbox-recovery.txt"
+
+explain() {
+  printf '%s\n' "$1" >&2
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --no-markup --title="Audiobook Studio startup" --text="$1" 2>/dev/null || true
+  elif command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "Audiobook Studio startup" --error "$1" 2>/dev/null || true
+  fi
+}
+for arg in "$@"; do
+  case "$arg" in
+    --audiobook-sandbox-help) cat "$GUIDE"; exit 0 ;;
+    --no-sandbox|--no-sandbox=*|--disable-gpu-sandbox|--disable-gpu-sandbox=*|--disable-seccomp-filter-sandbox|--disable-seccomp-filter-sandbox=*|--disable-namespace-sandbox|--disable-namespace-sandbox=*)
+      explain "Sandbox-disable flags are unsupported. Remove $arg and launch again. Run the AppImage with --audiobook-sandbox-help for recovery guidance."
+      exit 78 ;;
+  esac
+done
+if ! command -v timeout >/dev/null 2>&1; then
+  explain "The startup sandbox check needs the host timeout command (GNU coreutils). Install it through your distribution's normal package tools, then retry. No services were started."
+  exit 78
+fi
+
+# Only Electron gets bundled libraries; recovery dialogs use the host environment.
+electron_env() {
+  export PATH="$APPDIR:$APPDIR/usr/sbin${PATH:+:$PATH}"
+  export XDG_DATA_DIRS="$APPDIR/usr/share/${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}:/usr/local/share/:/usr/share/"
+  export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+}
+LOG=$(mktemp "${TMPDIR:-/tmp}/audiobook-sandbox.XXXXXXXX")
+# Never let an inherited PROFILE become a cleanup target if mktemp fails.
+PROFILE=""
+trap 'rm -f "$LOG"; [ -z "${PROFILE:-}" ] || rm -rf "$PROFILE"' EXIT
+PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/audiobook-probe.XXXXXXXX")
+# Keep crash dumps out of the user's working directory.
+while true; do
+  if (ulimit -c 0; electron_env; exec timeout --kill-after=2s 20s "$BIN" --audiobook-sandbox-probe "--audiobook-sandbox-profile=$PROFILE" "--user-data-dir=$PROFILE") >"$LOG" 2>&1; then
+    break
+  else
+    code=$?
+  fi
+  cat "$LOG" >&2
+  MESSAGE="Audiobook Studio could not verify a sandboxed renderer (exit $code). No services were started and the sandbox has not been disabled.
+
+The host may block user namespaces through kernel or AppArmor policy. Missing display/session libraries can also fail this check. Run the AppImage from a terminal for the exact error, or use --audiobook-sandbox-help for recovery guidance.
+
+Retry after correcting the reported prerequisite, or Cancel to leave everything stopped. Do not disable AppArmor or user-namespace policy globally."
+  printf '%s\n' "$MESSAGE" >&2
+  if command -v zenity >/dev/null 2>&1; then
+    if zenity --question --no-markup --title="Audiobook Studio sandbox check" --text="$MESSAGE" --ok-label="Retry" --cancel-label="Cancel" 2>/dev/null; then continue; fi
+  elif command -v kdialog >/dev/null 2>&1; then
+    if kdialog --title "Audiobook Studio sandbox check" --yesno "$MESSAGE" --yes-label "Retry" --no-label "Cancel" 2>/dev/null; then continue; fi
+  fi
+  exit 78
+done
+rm -f "$LOG"
+rm -rf "$PROFILE"
+trap - EXIT
+# No flag injection, and all arguments keep their original boundaries.
+electron_env
+exec "$BIN" "$@"

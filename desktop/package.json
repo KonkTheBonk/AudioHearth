@@ -43,6 +43,8 @@
     "appImage": {
       "executableArgs": []
     },
+    "afterPack": "build/after-pack.cjs",
+    "afterAllArtifactBuild": "build/verify-appimage.cjs",
     "extraResources": [
       {
         "from": "../servers/images.json",

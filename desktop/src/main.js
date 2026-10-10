@@ -56,12 +56,13 @@ const TEST = !app.isPackaged ? {
 } : {};
 if (TEST.userData) app.setPath("userData", TEST.userData);
 
-// An AppImage cannot carry the setuid sandbox helper, and where unprivileged
-// user namespaces are blocked (Ubuntu 23.10+) its launcher falls back to
-// --no-sandbox. Said here and in About; the installer will add the AppArmor
-// profile that lets the sandbox run.
-const SANDBOX_OFF = app.commandLine.hasSwitch("no-sandbox");
-if (SANDBOX_OFF) console.warn("Running without the Chromium sandbox (--no-sandbox).");
+// The launcher probes the actual packaged renderer before normal startup.
+// Direct executable/development launches also reject sandbox-disable flags.
+const sandbox = require("./sandbox");
+const SANDBOX_ERROR = sandbox.disabledReason(app.commandLine);
+const SANDBOX_PROBE = app.commandLine.hasSwitch(sandbox.PROBE_SWITCH);
+if (SANDBOX_ERROR) console.error(SANDBOX_ERROR);
+else app.enableSandbox();
 
 let win = null;
 let server = null;          // OwnedServer while this app owns the server, else null
@@ -1076,7 +1077,7 @@ function about() {
     type: "info", title: "About Audiobook Studio", message: `Audiobook Studio ${app.getVersion()}`,
     detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
       + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
-      + (SANDBOX_OFF ? "\n\nThe Chromium sandbox is off: this system blocks the user namespaces it needs." : ""),
+      + "\n\nChromium sandbox enabled. Sandbox-disable launch flags are unsupported.",
     noLink: true,
   });
 }
@@ -1275,8 +1276,25 @@ function releaseInstance() {
 
 // The losing instance must not reach any of the startup below: Electron still
 // emits ready after an early quit, and connect() would start a second server.
-const electronLock = app.requestSingleInstanceLock();
-if (!electronLock || !claimInstance()) {
+const electronLock = !SANDBOX_ERROR && !SANDBOX_PROBE && app.requestSingleInstanceLock();
+if (SANDBOX_ERROR) {
+  app.exit(78);
+} else if (SANDBOX_PROBE) {
+  // No instance lock, settings, IPC handlers, network probes or services.
+  // AppRun owns this temporary profile and removes it even after a crash.
+  const profile = app.commandLine.getSwitchValue("audiobook-sandbox-profile");
+  if (!profile || !path.isAbsolute(profile)) {
+    console.error("The internal sandbox probe requires an absolute scratch profile.");
+    app.exit(78);
+  } else {
+    app.setPath("userData", profile);
+    app.setPath("sessionData", profile);
+    app.whenReady().then(() => sandbox.runProbe(BrowserWindow)).then(() => app.exit(0)).catch(err => {
+      console.error(`Sandbox startup check failed: ${err.message}`);
+      app.exit(78);
+    });
+  }
+} else if (!electronLock || !claimInstance()) {
   if (electronLock) console.error(`Another Audiobook Studio is running (${INSTANCE_LOCK()}).`);
   app.exit(0);
 } else {
