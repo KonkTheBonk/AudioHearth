@@ -10,7 +10,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 
 const HOST = "127.0.0.1";
 // The server's origin guard accepts browser writes on port 8000 only
@@ -138,6 +138,36 @@ function ownedGroup(owner) {
   } catch { return null; }
 }
 
+// One engine's answer about a container: true running, false absent or stopped,
+// null unknown (timeout, engine error, a "no such" about something else).
+function containerState({ code, stdout, out, timedOut }, container) {
+  const answer = (stdout || "").trim();
+  if (code === 0 && (answer === "true" || answer === "false")) return answer === "true";
+  if (code !== null && !timedOut && /no such (object|container)/i.test(out || "") && (out || "").includes(container)) return false;
+  return null;
+}
+
+// The installed setup and a checkout share one ownership record (server.json).
+// A record left by the OTHER mode is checked, never trusted or refused blindly:
+// with H3's first version, a stack-mode record whose container was gone (a
+// reboot, `podman rm`) refused every dev-mode start, and a dead run.sh record
+// every stack start, until someone deleted the file by hand.
+// Synchronous for OwnedServer.start(), which callers use synchronously; it runs
+// only when such a record exists, bounded like inspect().
+function foreignContainerSync(saved) {
+  const engine = saved.engine || "podman", container = saved.container || "audiobook-studio";
+  const r = spawnSync(engine, ["inspect", "-f", "{{.State.Running}}", container],
+    { env: hostEnv(process.env), encoding: "utf8", timeout: 10000 });
+  // No such engine on this machine: it cannot be running that container.
+  if (r.error && r.error.code === "ENOENT") return { engine, container, state: false };
+  const out = `${r.stdout || ""}${r.stderr || ""}${r.error ? r.error.message : ""}`;
+  return { engine, container, state: containerState({ code: r.status, stdout: r.stdout, out, timedOut: r.error?.code === "ETIMEDOUT" }, container) };
+}
+
+function foreignMessage(what, state, stop) {
+  return `${what} is ${state === true ? "still running" : "in a state that could not be checked"}. ${stop} Then start again.`;
+}
+
 // Run a command to completion: {code, out, stdout} -- `out` is stdout and
 // stderr together, for logs; `stdout` alone is the answer to parse (podman
 // prints warnings such as "Error descending into path /dev/vboxusb" on stderr).
@@ -208,8 +238,18 @@ class OwnedServer {
 
   start() {
     if (this.stopping) throw new Error("The previous server is still stopping. Wait for shutdown before starting another.");
-    const saved = this.recall();
+    let saved = this.recall();
     if (this.pid && ownedGroup(this)?.length === 0) { this.forget(); this.pid = null; }
+    if (!this.pid && saved?.mode === "compose") {
+      // The installed setup's record: clear it only once its container is gone.
+      const other = foreignContainerSync(saved);
+      if (other.state !== false) {
+        throw new Error(foreignMessage(`The installed setup's Studio container (${other.container})`, other.state,
+          `Open the installed app and quit it, or stop the container with: ${other.engine} stop ${other.container}.`));
+      }
+      saved = null;
+      try { fs.unlinkSync(this.stateFile); } catch { /* best effort */ }
+    }
     if (this.pid || (saved && saved.mode !== "run.sh") || (saved?.mode === "run.sh" && ownedGroup(saved)?.length !== 0)) {
       throw new Error("The previous server is still owned or its process state is unknown. Adopt or stop it before starting another.");
     }
@@ -434,7 +474,28 @@ class ComposeServer {
   }
 
   async _start() {
-    const saved = this.recall();
+    let saved = this.recall();
+    if (saved && saved.mode === "run.sh") {
+      // A checkout's dev-server record: clear it only once its processes are gone.
+      const members = ownedGroup(saved);
+      if (members === null || members.length) {
+        throw new Error(foreignMessage(`A development server started from ${saved.repo || "a checkout"} (pid ${saved.pid})`,
+          members === null ? null : true, "Quit the app that started it, or stop that process."));
+      }
+      try { fs.unlinkSync(this.stateFile); } catch { /* best effort */ }
+      saved = null;
+    } else if (saved && saved.mode === "compose" && (saved.compose !== this.composeFile || saved.project !== this.project
+      || (saved.container && saved.container !== this.container) || (saved.engine && saved.engine !== this.engine))) {
+      // Another installation's record: clear it only once its container is gone.
+      const engine = saved.engine || this.engine, container = saved.container || this.container;
+      const state = containerState(await run(engine, ["inspect", "-f", "{{.State.Running}}", container], { timeoutMs: 10000 }), container);
+      if (state !== false) {
+        throw new Error(foreignMessage(`Another installation's Studio container (${container})`, state,
+          `Quit the app running it, or stop the container with: ${engine} stop ${container}.`));
+      }
+      try { fs.unlinkSync(this.stateFile); } catch { /* best effort */ }
+      saved = null;
+    }
     if (saved) {
       if (saved.mode !== "compose" || saved.compose !== this.composeFile || saved.port !== this.port
         || (saved.engine && saved.engine !== this.engine) || (saved.container && saved.container !== this.container)
@@ -477,11 +538,9 @@ class ComposeServer {
   // slow answer must not read as "the server died".
   async inspect() {
     const r = await run(this.engine, ["inspect", "-f", "{{.State.Running}}", this.container], { timeoutMs: 10000 });
-    const answer = r.stdout.trim();
-    if (r.code === 0 && (answer === "true" || answer === "false")) return answer === "true";
-    if (r.code !== null && !r.timedOut && /no such (object|container)/i.test(r.out) && r.out.includes(this.container)) return false;
-    this._inspectError = r.out.trim().slice(-1000);
-    return null;
+    const state = containerState(r, this.container);
+    if (state === null) this._inspectError = r.out.trim().slice(-1000);
+    return state;
   }
 
   async readContainerId() {

@@ -105,3 +105,23 @@ real books, a GPU model, or inherited worker configuration.
   Compose object's saved ownership. Package/UI behavior still requires coordinator acceptance.
 - H7: use the explicit test-file glob on runtimes where the baseline directory argument fails, and include the
   additional backend regressions after integration. H8 can cite behavior only after final-head review/validation.
+
+## Cross-mode records — 2026-10-10 (taken over by Claude)
+
+The installed setup (`ComposeServer`) and a checkout (`OwnedServer`) share one ownership record,
+`userData/server.json`. As first submitted, a record left by the *other* mode was refused outright,
+with no way to clear it but deleting the file: a stack record whose container was gone (reboot,
+`podman rm`) blocked every dev start, and a dead `run.sh` record blocked every stack start.
+
+Now the other mode's record is checked, never trusted or refused blindly:
+
+- a `compose` record seen by `OwnedServer.start()`: `<engine> inspect` of its container (bounded,
+  synchronous because callers use `start()` synchronously). Absent/stopped, or no such engine on
+  this machine: the record is cleared and the dev server starts. Running or unknown: refused, naming
+  the container and `<engine> stop <container>`.
+- a `run.sh` record seen by `ComposeServer.start()`: the same process-group census as H3's own
+  checks. Gone: cleared. Live or unknown: refused, naming the checkout and pid.
+- another installation's `compose` record (different compose file/project/container/engine):
+  inspected the same way.
+
+Regressions in `desktop/test/backend.test.js` (the last four tests); each fails on the original head.

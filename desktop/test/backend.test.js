@@ -661,3 +661,71 @@ test("a stale process object cannot overwrite a newer ownership record", async (
     assert.equal(second.isAlive(), true);
   } finally { await second.stop(1000); }
 });
+
+// The installed setup and a checkout share server.json. A record left by the
+// other mode was refused outright, so a stack record whose container was gone
+// (a reboot, `podman rm`) blocked every dev start until the file was deleted by
+// hand, and a dead run.sh record blocked every stack start. Now it is checked.
+function devServer(stateFile, port) {
+  const dir = tmp();
+  return new backend.OwnedServer({ repo: dir, logFile: path.join(dir, "logs", "server.log"), stateFile, port,
+    command: process.execPath, args: [FAKE, String(port)] });
+}
+const stackRecord = (stateFile, port) => fs.writeFileSync(stateFile, JSON.stringify({ mode: "compose", instance: "gone",
+  compose: "/elsewhere/compose.studio.yaml", port, engine: "podman", container: "audiobook-studio", containerId: null,
+  project: "audiobook-studio", stopPending: false }));
+
+test("a stack record whose container is gone does not block a dev-server start", async () => {
+  await withFakeStack(async ({ dir }) => {
+    const stateFile = path.join(dir, "server.json"), port = await freePort();
+    stackRecord(stateFile, port);
+    const dev = devServer(stateFile, port);
+    try {
+      dev.start();
+      await dev.waitReady(10000);
+      assert.equal(dev.recall().mode, "run.sh", "the dev server's own record replaced the stale one");
+    } finally { await dev.stop(1000); }
+    assert.equal(dev.recall(), null);
+  });
+});
+
+test("a stack record whose container runs, or cannot be checked, still blocks -- saying how to stop it", async () => {
+  await withFakeStack(async ({ dir, port, stack }) => {
+    const s = stack();
+    await s.start();
+    const stateFile = path.join(dir, "server.json");
+    try {
+      assert.throws(() => devServer(stateFile, port).start(), /container \(audiobook-studio\) is still running[\s\S]*podman stop audiobook-studio/);
+      assert.equal(s.recall().mode, "compose", "the running container's record is kept");
+    } finally { await s.stop(); }
+    stackRecord(stateFile, port);
+    process.env.FAKE_UNAVAILABLE = "1";
+    try {
+      assert.throws(() => devServer(stateFile, port).start(), /could not be checked/);
+      assert.equal(JSON.parse(fs.readFileSync(stateFile, "utf8")).mode, "compose");
+    } finally { delete process.env.FAKE_UNAVAILABLE; }
+  });
+});
+
+test("a dead dev-server record does not block the installed app", async () => {
+  await withFakeStack(async ({ dir, port, stack }) => {
+    const stateFile = path.join(dir, "server.json");
+    fs.writeFileSync(stateFile, JSON.stringify({ mode: "run.sh", pid: 2 ** 22 + 12345, instance: null, repo: "/old/checkout", port }));
+    const s = stack();
+    await s.start();
+    try { assert.equal(s.recall().mode, "compose"); } finally { await s.stop(); }
+  });
+});
+
+test("a live dev server blocks the installed app, and keeps its record", async () => {
+  await withFakeStack(async ({ dir, stack }) => {
+    const stateFile = path.join(dir, "server.json");
+    const dev = devServer(stateFile, await freePort());
+    dev.start();
+    await dev.waitReady(10000);
+    try {
+      await assert.rejects(stack().start(), /development server started from .* is still running/);
+      assert.equal(dev.recall().pid, dev.pid);
+    } finally { await dev.stop(1000); }
+  });
+});
