@@ -77,6 +77,33 @@ def test_skip_is_visible_and_cannot_pass_required_gate():
     assert runner.skipped("# todo 1\n")
     assert runner.skipped("ℹ skipped 1\n")
     assert not runner.skipped("ℹ skipped 0\n")
+    assert not runner.skipped("# todo 0\n"), "node prints this on every run"
+    assert runner.skipped("not ok 2 - case # TODO later\n")
+    assert not runner.skipped("  Skipping 3 chapters marked finished\n"), "ordinary log text"
+
+
+def _node_check(source, root):
+    """A real `node --test` run through run_check, in the runner's own isolation."""
+    test = root / "fixture.test.js"
+    test.write_text(source)
+    (root / "env").mkdir()
+    env = runner.isolated_env(root / "env", sys.executable)
+    with redirect_stdout(io.StringIO()):
+        return runner.run_check("desktop-like", ["node", "--test", str(test)], root, env, 30, root)
+
+
+def test_a_passing_node_suite_passes_and_real_node_skips_are_seen():
+    """The gate's desktop step is node --test output, whose summary always
+    carries "# todo 0" / "# skipped 0". A green suite must read as passed --
+    it read as skipped, so the gate could never go green."""
+    cases = {"": "passed",
+             'test("later", { skip: "no fixture" }, () => {});\n': "skipped",
+             'test("later", { todo: true }, () => {});\n': "skipped"}
+    for extra, expected in cases.items():
+        with tempfile.TemporaryDirectory() as directory:
+            source = 'const test = require("node:test");\ntest("passes", () => {});\n' + extra
+            result = _node_check(source, Path(directory))
+            assert result["status"] == expected, (extra, result, Path(result["log"]).read_text())
 
 
 def test_missing_dependency_blocks_checks_and_fails():

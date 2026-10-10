@@ -15,6 +15,13 @@ The final H7 edits to npm config isolation, skip/todo reporting and missing-prer
 were made after the control update and await coordinator execution. Earlier successful results do
 not certify those later edits.
 
+Review validation (2026-10-10, taken over by Claude at the user's request): the first skip detector
+matched node's always-present `# todo 0` summary, so a fully passing desktop suite reported "skipped" and
+the gate could never go green. Fixed, with a regression that runs real `node --test` output through
+`run_check`. On this branch alone the desktop step is red for a real reason: `main`'s `backend.test.js`
+"stop reaches its children" fails there, and H3 (`codex/lifecycle-recovery`) fixes it. With H3 merged in,
+the full gate passed 16/16, exit 0 (Python 3.13, Node 22.22). Merge H3 first, or expect a red desktop step.
+
 ## Run locally
 
 Use Python 3.14 for the frozen Studio dependency set in `deploy/studio/requirements.lock.txt`.
@@ -50,8 +57,9 @@ All selected checks are required: any nonzero exit, timeout, missing tool/module
 or isolation violation makes the aggregate exit 1. Logs are scanned only for conventional skip
 records, not for the word "failure". Standalone scripts must exit nonzero on their own failures.
 Python scripts keep their executable `__main__` / globals-based `test_*` discovery. The runner does
-not replace that discovery with pytest or suppress assertions. Python `SKIP` lines, TAP `# SKIP`/`# TODO`,
-and positive TAP/spec/unittest skipped or todo counts are recognized. New custom skip formats must be added to
+not replace that discovery with pytest or suppress assertions. Python `SKIP` lines (upper case, at line start),
+TAP `# SKIP`/`# TODO` directives on an `ok`/`not ok` result line, and non-zero TAP/spec/unittest skipped or
+todo counts are recognized; node's `# skipped 0` / `# todo 0` summary is not a skip. New custom skip formats must be added to
 the runner alongside a fixture regression; a silent early return cannot be inferred as a skip.
 
 The terminal prints each check's result and time. `summary.json` and one log per subprocess are

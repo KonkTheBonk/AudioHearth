@@ -86,9 +86,21 @@ def isolated_env(directory: Path, python: str, node=None):
     return env
 
 
+# What counts as a skipped check. node --test always ends with "# skipped 0" and
+# "# todo 0": a directive only counts on a test result line, a summary only when
+# non-zero -- the first version matched "# todo 0" on every node run, so a fully
+# passing desktop suite reported "skipped" and the gate could never go green.
+SKIP_MARKERS = (
+    re.compile(r"^\s*SKIP\b", re.M),                                    # a standalone script's own SKIP line
+    re.compile(r"^\s*(?:not )?ok\b.*?#\s*(?:SKIP|TODO)\b", re.M | re.I),  # TAP directive on a result line
+    re.compile(r"^# (?:skipped|todo) [1-9]\d*\b", re.M),                # node --test TAP summary
+    re.compile(r"^\s*ℹ (?:skipped|todo) [1-9]\d*\b", re.M),             # node --test spec summary
+    re.compile(r"^OK \(skipped=[1-9]", re.M),                           # unittest
+)
+
+
 def skipped(output):
-    return bool(re.search(r"(?im)^\s*SKIP\b|^.*#\s*(?:SKIP|TODO)\b|^# (?:skipped|todo) [1-9]\d*\b|"
-                          r"^\s*ℹ (?:skipped|todo) [1-9]\d*\b|^OK \(skipped=[1-9]", output))
+    return any(marker.search(output) for marker in SKIP_MARKERS)
 
 
 def run_check(name, command, cwd, env, timeout, logs):
