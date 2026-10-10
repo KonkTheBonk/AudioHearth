@@ -1,0 +1,114 @@
+"""The one-command release (servers/tools/ship.py): what it plans to do.
+
+    .venv/bin/python tests/test_ship.py
+
+plan() is pure: it reads a facts dict, so every case here is a synthetic repo
+state -- no git, podman, npm or registry is touched. The order is the point:
+machines are offered a release the moment the channel is published, so the
+channel must come after every image push and the AppImage build, and nothing
+may run from a dirty or stale checkout.
+"""
+# hardening-gate: isolated
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "servers" / "tools"))
+
+import ship  # noqa: E402
+
+
+def facts(**over):
+    base = {"branch": "main", "dirty": "", "behind": False, "release_now": "0.4.1", "app_now": "0.3.5",
+            "app_pushed": "0.3.5", "app_changed": [], "stale_images": ["studio"], "tags": ["v0.4.1"]}
+    base.update(over)
+    return base
+
+
+def names(p):
+    return [name for name, _ in p["steps"]]
+
+
+def refused(f, **kw):
+    try:
+        ship.plan(f, **kw)
+    except SystemExit as e:
+        return str(e)
+    raise AssertionError("plan() should have refused")
+
+
+def test_a_containers_only_release_keeps_the_appimage():
+    p = ship.plan(facts())
+    assert (p["release"], p["app"], p["new_app"], p["images"]) == ("0.4.2", "0.3.5", False, ["studio"]), p
+    assert names(p) == ["preflight", "tests", "build", "check", "push", "write", "commit", "publish", "record", "git-push"], names(p)
+
+
+def test_a_desktop_change_bumps_and_builds_the_appimage_before_the_channel():
+    p = ship.plan(facts(app_changed=["desktop/src/main.js"]))
+    assert (p["app"], p["new_app"]) == ("0.3.6", True), p
+    n = names(p)
+    assert n.index("version") < n.index("write") < n.index("commit") < n.index("appimage") < n.index("publish") < n.index("git-push"), n
+    assert n.index("push") < n.index("publish"), "images are pushed before machines are told about them"
+
+
+def test_a_run_stopped_after_the_version_commit_still_builds_the_appimage():
+    # The bump is committed (no desktop change since it), but 0.3.6 was never pushed.
+    p = ship.plan(facts(release_now="0.4.2", app_now="0.3.6", app_pushed="0.3.5", stale_images=[]), release="0.4.2")
+    assert p["resuming"] and p["new_app"] and p["app"] == "0.3.6", p
+    assert "version" not in names(p) and "appimage" in names(p), names(p)
+
+
+def test_explicit_versions_and_no_app():
+    assert ship.plan(facts(), release="0.5.0", app="0.4.0")["app"] == "0.4.0"
+    kept = ship.plan(facts(app_changed=["desktop/src/main.js"]), no_app=True)
+    assert (kept["app"], kept["new_app"]) == ("0.3.5", False), kept
+    assert "older" in refused(facts(), release="0.4.0")
+    assert "older" in refused(facts(), app="0.3.4")
+    assert "contradict" in refused(facts(), app="0.3.6", no_app=True)
+
+
+def test_nothing_ships_from_a_wrong_dirty_or_stale_checkout():
+    why = refused(facts(branch="claude", dirty=" M lib/llm.py", behind=True))
+    assert "ship from main" in why and "Uncommitted" in why and "pull first" in why, why
+
+
+def test_nothing_changed_is_refused_unless_resuming_or_asked():
+    assert "Nothing changed" in refused(facts(stale_images=[]))
+    assert ship.plan(facts(stale_images=[]), release="0.4.1")["resuming"]
+    assert ship.plan(facts(stale_images=[]), images=["studio"])["images"] == ["studio"]
+    assert "Unknown image" in refused(facts(), images=["nope"])
+
+
+def test_skip_tests_and_version_helpers():
+    assert "tests" not in names(ship.plan(facts(), skip_tests=True))
+    assert ship.next_patch("0.4.9") == "0.4.10" and ship.version_key("0.4.10") > ship.version_key("0.4.9")
+    text = '{\n  "name": "audiobook-studio",\n  "version": "0.3.5",\n  "dependencies": {\n    "version": "x"\n  }\n}\n'
+    assert ship.set_app_version(text, "0.3.6") == text.replace('"version": "0.3.5"', '"version": "0.3.6"')
+
+
+def test_the_commit_message_follows_the_release_convention():
+    saved = ship.im.remote_tag
+    ship.im.remote_tag = lambda image: "docker.io/x/audiobook-studio:studio-abc1234"
+    try:
+        p = ship.plan(facts())
+        assert ship.commit_message(p, "scene breaks are pauses") == \
+            "Release 0.4.2: scene breaks are pauses (studio-abc1234, containers only, app stays 0.3.5)"
+        p = ship.plan(facts(app_changed=["desktop/src/main.js"], stale_images=[]))
+        assert ship.commit_message(p, "role each launch") == "Release 0.4.2: role each launch (app 0.3.6)"
+    finally:
+        ship.im.remote_tag = saved
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_"):
+            continue
+        try:
+            fn()
+            print(f"  PASS {name}")
+        except AssertionError as e:
+            failures += 1
+            print(f"  FAIL {name}: {e}")
+    print(f"\n{'FAILED' if failures else 'OK'} -- {failures} failure(s)")
+    sys.exit(1 if failures else 0)

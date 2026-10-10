@@ -100,7 +100,10 @@ after reading several modules.
   verify_bound skips a worker's server (its mirror is a cache). Remote keys never go through cards.carry_over.
   UPDATES (same branch, `desktop/src/install/update.js`): the GitHub repo is private, so releases go through Docker Hub:
   `<repo>:channel` (scratch image, /release/images.json + `appimage`) and `<repo>:appimage-<v>`; `images.py release`
-  publishes (servers/channel.json remembers the last AppImage pushed). images.json `release` (number) vs `app_version`
+  publishes (servers/channel.json remembers the last AppImage pushed). ONE COMMAND: `servers/tools/ship.py --notes "..."` (2026-10-10):
+  tests, build/check/push the images whose inputs changed, bump + build the AppImage when desktop/ changed since the last
+  version commit, write, commit, `release` (channel LAST but before git push), record channel.json, tag + push; `--dry-run`
+  prints the plan; resumable with the same release number (builds the AppImage while channel.json lacks that version). images.json `release` (number) vs `app_version`
   (the AppImage it needs): a container-only release keeps app_version, so machines update without a new AppImage.
   Check for updates (sidebar via `window.desktop.checkUpdates`, File menu, right-click, worker screen, quietly once per
   launch): newer app -> download + sha256 + rename over $APPIMAGE + relaunch; then `Wizard.update` pulls/recreates ONLY

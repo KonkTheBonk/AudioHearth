@@ -37,6 +37,7 @@ AppImage version, and `release` reuses the AppImage already pushed for it
 (servers/channel.json), so machines update their containers without
 downloading the app. Order: push the images, `write --release X`, commit,
 build the AppImage (it bundles images.json), then `release`.
+servers/tools/ship.py runs that whole order in one command, with the checks around it.
 """
 import argparse
 import json
