@@ -1,0 +1,252 @@
+"""An established character survives re-extraction: name, voice and identity.
+
+    .venv/bin/python tests/test_frozen_cast.py
+
+Phase B used to recompute the cast from the notes on every run, keeping the
+existing one only through after-the-fact guards. Both failed live:
+
+  * Brightblade: "Jack Sanguis" became "Jax Sanguis".
+  * Reluctantly Isekai'd (2026-10-10): a duplicate "Yula Frostweaver" (aliases:
+    Yula) existed beside the voiced "Yula" (Breeze seed 1003). Re-clustering
+    put all of Yula's notes under "Yula Frostweaver", "Yula" was dropped, her
+    seed and design were not carried, and her voice folder was orphaned.
+
+Every character in characters.json is now frozen (character_modeling
+assign_to_frozen / freeze_merge); what a run would have changed instead is a
+proposal (lib/cast_proposals.py). B1 and B2 are stubbed; temp dirs only.
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "lib"))
+# has_voice looks for clips in the loaded project's voices tree otherwise.
+os.environ["AUDIOBOOK_PROJECT"] = tempfile.mkdtemp()
+
+import breeze_casting  # noqa: E402
+import cast_proposals  # noqa: E402
+import character_modeling as cm  # noqa: E402
+
+cm.llm.parallel_slots = lambda *a, **k: 2   # never the live servers
+
+
+def _book(notes: dict, cast: list) -> Path:
+    """`notes` = {chapter label: [(name, aliases, extra frontmatter)]}."""
+    v = Path(tempfile.mkdtemp())
+    for label, entries in notes.items():
+        d = v / "book" / f"Chapter {label}"
+        d.mkdir(parents=True)
+        for name, aliases, extra in entries:
+            fields = {"character": name, "aliases": aliases, "age": "unknown", "sex": "female",
+                      "voice_description": f"{name}'s voice", **extra}
+            body = "\n".join(f"{k}: {json.dumps(val)}" for k, val in fields.items())
+            (d / f"{cm._safe_filename(name)}.md").write_text(f"---\n{body}\n---\nThey spoke.\n", encoding="utf-8")
+    (v / "book" / "characters.json").write_text(json.dumps(cast), encoding="utf-8")
+    return v
+
+
+class Stubs:
+    """B1 and B2 without a model. B2 answers with the first note's name (as a
+    model renaming the character would) and the notes' own age/sex."""
+
+    def __init__(self, clusters=None, profile=None):
+        self.b1_calls, self.b2_calls = [], []
+        self.clusters, self.profile = clusters, profile or {}
+
+    def cluster(self, notes, *a, **k):
+        self.b1_calls.append([n["character"] for n in notes])
+        if self.clusters is not None:
+            return self.clusters(notes)
+        return cm.default_clusters(notes)
+
+    def consolidate(self, member_notes, *a, **k):
+        self.b2_calls.append(sorted(n["character"] for n in member_notes))
+        first = member_notes[0]
+        return {"name": first["character"], "aliases": sorted({a for n in member_notes for a in n.get("aliases") or []}),
+                "age": first.get("age"), "sex": first.get("sex"), "voice_description": "consolidated",
+                "character_arc": "arc", **self.profile}
+
+    def run(self, v):
+        saved = cm.cluster_aliases, cm.consolidate_character, cm.resource_monitor.ensure_tts_not_loaded
+        cm.cluster_aliases, cm.consolidate_character = self.cluster, self.consolidate
+        cm.resource_monitor.ensure_tts_not_loaded = lambda *a, **k: None
+        events = []
+        try:
+            cm.run_phase_b(v, "book", progress_callback=events.append, skip_existing=True)
+        finally:
+            cm.cluster_aliases, cm.consolidate_character, cm.resource_monitor.ensure_tts_not_loaded = saved
+        return {c["name"]: c for c in json.loads((v / "book" / "characters.json").read_text())}, events
+
+
+YULA = {"name": "Yula", "aliases": [], "sex": "female", "age": "young adult", "voice_mode": "main",
+        "breeze": {"seed": 1003, "design": "A young woman, bright and quick."}, "vocal_trait": "breathy"}
+FROSTWEAVER = {"name": "Yula Frostweaver", "aliases": ["Yula"], "sex": "female", "age": "young adult",
+               "voice_mode": "supporting"}
+
+
+def test_the_yula_reproduction():
+    v = _book({"1": [("Yula", [], {})], "2": [("Yula Frostweaver", ["Yula"], {})]}, [YULA, FROSTWEAVER])
+    stubs = Stubs()
+    cast, _ = stubs.run(v)
+    assert set(cast) == {"Yula", "Yula Frostweaver"}, sorted(cast)
+    assert cast["Yula"]["breeze"] == YULA["breeze"], "Yula's seed and design must survive"
+    assert cast["Yula"]["voice_mode"] == "main" and cast["Yula"]["vocal_trait"] == "breathy"
+    assert stubs.b1_calls == [], f"every note belongs to an established character: {stubs.b1_calls}"
+    open_ = cast_proposals.open_ones(v, "book")
+    assert [(p["kind"], p["names"]) for p in open_] == [("duplicate", ["Yula", "Yula Frostweaver"])], open_
+
+    # A second run finds the same thing and does not propose it twice.
+    stubs.run(v)
+    assert len(cast_proposals.read(v, "book")) == 1
+
+
+def test_a_merge_keeping_the_unvoiced_character_adopts_the_voice():
+    kept = dict(FROSTWEAVER)
+    donor = cm.adopt_voice(kept, [YULA, FROSTWEAVER])
+    assert donor == "Yula"
+    assert kept["breeze"] == YULA["breeze"] and kept["breeze"] is not YULA["breeze"]
+    assert kept["voice_mode"] == "main"
+
+    kept_voiced = dict(YULA)
+    assert cm.adopt_voice(kept_voiced, [YULA, FROSTWEAVER]) is None, "a voiced character keeps its own"
+    assert kept_voiced == YULA
+
+
+def test_a_merge_closes_the_proposal():
+    v = _book({"1": [("Yula", [], {})], "2": [("Yula Frostweaver", ["Yula"], {})]}, [YULA, FROSTWEAVER])
+    Stubs().run(v)
+    assert cast_proposals.resolve_merged(v, "book", ["Yula", "Yula Frostweaver"]) == 1
+    assert cast_proposals.open_ones(v, "book") == []
+
+
+def test_jack_stays_jack_and_gains_the_new_name_as_an_alias():
+    jack = {"name": "Jack Sanguis", "aliases": ["Jack"], "sex": "male", "age": "adult", "voice_seed": 4242}
+    v = _book({"1": [("Jack Sanguis", ["Jack"], {"sex": "male", "age": "adult"})],
+               "2": [("Jax Sanguis", ["Jack"], {"sex": "male", "age": "adult"})]}, [jack])
+    stubs = Stubs(profile={"name": "Jax Sanguis"})
+    cast, events = stubs.run(v)
+    assert list(cast) == ["Jack Sanguis"], list(cast)
+    assert "Jax Sanguis" in cast["Jack Sanguis"]["aliases"], cast["Jack Sanguis"]["aliases"]
+    assert cast["Jack Sanguis"]["voice_seed"] == 4242
+    assert stubs.b1_calls == []
+    page = (v / "book" / "Characters" / "Jack Sanguis.md")
+    assert page.is_file() and not (v / "book" / "Characters" / "Jax Sanguis.md").exists()
+
+
+def test_a_different_age_is_proposed_and_does_not_recast():
+    character = {"name": "Mira", "aliases": [], "sex": "female", "age": "child",
+                 "breeze": {"seed": 7, "design": "A small girl.", "design_version": breeze_casting.CURRENT_VERSION,
+                            "profile": {"cast_from": {"age": "child", "sex": "female"}}}}
+    v = _book({"1": [("Mira", [], {"age": "young adult"})]}, [character])
+    cast, _ = Stubs().run(v)
+    assert cast["Mira"]["age"] == "child", "the frozen age is kept"
+    assert breeze_casting.needs_cast(cast["Mira"]) is False
+    open_ = cast_proposals.open_ones(v, "book")
+    assert [(p["kind"], p["field"], p["current"], p["proposed"]) for p in open_] == \
+        [("identity", "age", "child", "young adult")], open_
+    applied = {**cast["Mira"], "age": open_[0]["proposed"]}
+    assert breeze_casting.needs_cast(applied) is True, "applying it is what re-casts the voice"
+
+
+def test_a_missing_value_is_filled_while_there_is_no_voice_yet():
+    v = _book({"1": [("Ode", [], {"age": "elderly"})]}, [{"name": "Ode", "aliases": [], "sex": "female", "age": "unknown"}])
+    cast, _ = Stubs().run(v)
+    assert cast["Ode"]["age"] == "elderly" and cast_proposals.open_ones(v, "book") == []
+
+
+def test_a_frozen_character_with_no_notes_is_kept_untouched():
+    ghost = {"name": "Ghost", "aliases": ["the shade"], "sex": "male", "age": "adult", "voice_seed": 9,
+             "chapters_present": ["1"], "voice_description": "hollow"}
+    v = _book({"1": [("Anna", [], {})]}, [ghost])
+    cast, _ = Stubs().run(v)
+    assert cast["Ghost"] == ghost, cast["Ghost"]
+    assert list(cast) == ["Ghost", "Anna"], "frozen first, in their order; new characters after"
+
+
+def test_rederive_unfreezes_for_exactly_one_run():
+    character = {"name": "Kell", "aliases": [], "sex": "male", "age": "child", "voice_seed": 3,
+                 cm.REDERIVE_KEY: True}
+    v = _book({"1": [("Kell", [], {"sex": "female", "age": "adult"})]}, [character])
+    cast, _ = Stubs().run(v)
+    assert (cast["Kell"]["sex"], cast["Kell"]["age"]) == ("female", "adult"), cast["Kell"]
+    assert cm.REDERIVE_KEY not in cast["Kell"], "the flag is spent"
+    assert cast["Kell"]["voice_seed"] == 3, "re-deriving the identity never touches the voice"
+    assert cast_proposals.open_ones(v, "book") == []
+
+    # The next run is frozen again: a changed note is a proposal, not a change.
+    note = v / "book" / "Chapter 1" / "Kell.md"
+    note.write_text(note.read_text().replace('"adult"', '"elderly"'))
+    cast, _ = Stubs().run(v)
+    assert cast["Kell"]["age"] == "adult"
+    assert [p["proposed"] for p in cast_proposals.open_ones(v, "book")] == ["elderly"]
+
+
+def test_only_leftover_notes_reach_b1_and_a_lookalike_is_a_link_proposal():
+    jack = {"name": "Jack Sanguis", "aliases": [], "sex": "male", "age": "adult", "voice_seed": 1}
+    v = _book({"1": [("Jack Sanguis", [], {}), ("Jax Sanguis", [], {}), ("Orin", [], {})]}, [jack])
+    stubs = Stubs()
+    cast, _ = stubs.run(v)
+    assert stubs.b1_calls == [["Jax Sanguis", "Orin"]], stubs.b1_calls
+    assert set(cast) == {"Jack Sanguis", "Jax Sanguis", "Orin"}, "never joined silently"
+    links = [(p["name"], p["candidate"]) for p in cast_proposals.open_ones(v, "book") if p["kind"] == "link"]
+    assert links == [("Jax Sanguis", "Jack Sanguis")], links
+
+    # Nothing new: B1 is not asked again, and the established pages are reused.
+    stubs = Stubs()
+    stubs.run(v)
+    assert stubs.b1_calls == [] and stubs.b2_calls == [], (stubs.b1_calls, stubs.b2_calls)
+
+
+def test_a_new_cluster_named_after_a_frozen_character_is_kept_apart():
+    jack = {"name": "Jack Sanguis", "aliases": [], "sex": "male", "voice_seed": 1}
+    v = _book({"1": [("Jack Sanguis", [], {}), ("the stranger", [], {})]}, [jack])
+    stubs = Stubs(clusters=lambda notes: [{"canonical_name": "Jack Sanguis", "members": list(range(len(notes)))}])
+    cast, _ = stubs.run(v)
+    assert set(cast) == {"Jack Sanguis", "the stranger"}, sorted(cast)
+    assert cast["Jack Sanguis"]["voice_seed"] == 1
+    assert any(p["kind"] == "link" and p["candidate"] == "Jack Sanguis" for p in cast_proposals.open_ones(v, "book"))
+
+
+def test_a_judgment_merge_in_the_last_clustering_is_kept():
+    """B1 once put "the old man" in Elder Marn's cluster by judgment. With no
+    page to say so, the still-valid checkpoint is the record of it."""
+    marn = {"name": "Elder Marn", "aliases": [], "sex": "male", "age": "elderly", "voice_seed": 8}
+    v = _book({"1": [("Elder Marn", [], {}), ("the old man", [], {})]}, [marn])
+    notes = cm.read_character_notes(v, "book")
+    cm._save_clusters_checkpoint(v, "book", notes, [{"canonical_name": "Elder Marn", "members": [0, 1]}],
+                                 cm.CLUSTERS_FROM_LLM)
+    stubs = Stubs()
+    cast, _ = stubs.run(v)
+    assert list(cast) == ["Elder Marn"], list(cast)
+    assert stubs.b1_calls == [] and stubs.b2_calls == [["Elder Marn", "the old man"]], stubs.b2_calls
+    assert "the old man" in cast["Elder Marn"]["aliases"]
+
+
+def test_a_dismissed_proposal_stays_dismissed():
+    v = _book({"1": [("Mira", [], {"age": "adult"})]},
+              [{"name": "Mira", "aliases": [], "sex": "female", "age": "child", "voice_seed": 5}])
+    Stubs().run(v)
+    proposal = cast_proposals.open_ones(v, "book")[0]
+    cast_proposals.set_status(v, "book", proposal["id"], "dismissed")
+    note = v / "book" / "Chapter 1" / "Mira.md"
+    note.write_text(note.read_text().replace("They spoke.", "They spoke again."))
+    Stubs().run(v)
+    assert cast_proposals.open_ones(v, "book") == []
+
+
+if __name__ == "__main__":
+    failures = 0
+    for name, fn in sorted(globals().items()):
+        if not name.startswith("test_"):
+            continue
+        try:
+            fn()
+            print(f"  PASS {name}")
+        except AssertionError as e:
+            failures += 1
+            print(f"  FAIL {name}: {e}")
+    print(f"\n{'FAILED' if failures else 'OK'} -- {failures} failure(s)")
+    sys.exit(1 if failures else 0)

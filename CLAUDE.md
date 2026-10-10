@@ -339,6 +339,21 @@ Consequences worth internalising before changing anything about chapters, volume
   historically double-counted tallies and dropped a main character. Any glob-based reader must take
   a `labels=` filter and be passed the live set.
 
+### The frozen cast (2026-10-10)
+
+Every character in characters.json is FROZEN for Phase B (`character_modeling.assign_to_frozen` / `freeze_merge`):
+notes go to a frozen character first (its page's "Appears in" links, then an exact name, an alias with one owner, a note
+alias with one owner; normalized_name, GENERIC_ALIASES ignored) and only the leftovers reach B1 (checkpoint
+`leftovers` = B1's answer keyed by the leftovers' hash; `clusters` keeps GLOBAL note indices, frozen ones marked
+`frozen`). A frozen character is never renamed, dropped or merged; aliases/chapters grow, description/arc/accent refresh
+from a fresh consolidation, sex/age only become a proposal (`lib/cast_proposals.py`, `<LLM data>/cast_proposals.json`:
+identity / duplicate / link, open|applied|dismissed, keyed so a dismissed one is not re-proposed) -- applying them is
+what re-casts a voice. A new cluster or profile never takes a frozen name (link proposal instead).
+`rederive_from_text` on a character = identity from the profile for one run, then cleared. characters.json order: frozen
+entries in place, then new ones. Merge keeps the voiced character by default; `adopt_voice` gives an unvoiced kept
+character the absorbed one's voice fields, `_adopt_voice_folder` its clips (import_pack job) -- a new voice name
+re-renders its lines. `stabilize_canonical_names` is gone (assign-first replaces it).
+
 ### Speaker resolution
 
 Script speaker labels are not canonical. `speaker_matching.match_speaker()` resolves them in tiers:

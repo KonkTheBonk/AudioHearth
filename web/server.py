@@ -40,6 +40,7 @@ import breeze_casting
 import breeze_extend
 import audio_setup
 import cards
+import cast_proposals
 import audio_qc
 import chapters
 import character_modeling
@@ -4763,13 +4764,38 @@ def merge_characters(req: MergeRequest):
                     if all_characters[i].get("name") and all_characters[i].get("name") != merged["name"]]
         aliases = list(merged.get("aliases") or [])
         merged["aliases"] = aliases + [n for n in absorbed if n not in aliases]
+        # A kept character with no voice takes an absorbed one's (seed, Breeze
+        # design); its clips follow below. Seen live: the voiced "Yula" merged
+        # away under an unvoiced duplicate lost her seed and her clips.
+        members = [all_characters[i] for i in sorted(indices)]
+        adopted_from = character_modeling.adopt_voice(merged, members, config.book_name())
         result = [merged] + [c for i, c in enumerate(all_characters) if i not in indices]
         _backup_characters(path)
         fileio.atomic_write_text(path, json.dumps(result, indent=2, ensure_ascii=False))
     # ...and where Phase B looks: their clusters join the kept one and their
     # pages are set aside, so the next extraction cannot bring them back.
     folded = character_modeling.fold_into(config.vault_path(), config.book_name(), merged["name"], absorbed)
-    return {"characters": result, "folded": folded}
+    cast_proposals.resolve_merged(config.vault_path(), config.book_name(), [merged["name"], *absorbed])
+    job_id = _adopt_voice_folder(config.book_name(), adopted_from, merged) if adopted_from else None
+    return {"characters": result, "folded": folded, "adopted_voice_from": adopted_from, "job_id": job_id}
+
+
+def _adopt_voice_folder(book: str, source_name: str, character: dict):
+    """Copy (and, for Qwen, re-register) `source_name`'s clips as
+    `character`'s voice, as a background job like any pack import; None
+    when there are no clips to adopt. Under the new name the clips are new
+    registry names, so the character's lines re-render."""
+    source = voice_paths.folder(book, voice_paths.MAIN_CHARACTERS, source_name)
+    if source_name == character.get("name") or not (source.is_dir() and any(source.glob("*.wav"))):
+        return None
+
+    def run(progress_callback, cancel_event):
+        return voice_packs.import_pack(
+            voice_paths.root(), book, voice_paths.MAIN_CHARACTERS, source_name,
+            book, voice_paths.MAIN_CHARACTERS, character["name"],
+            character=character, progress_callback=progress_callback,
+        )
+    return _start_job(run, book, kind="voice_import")
 
 
 class FoldPage(BaseModel):
@@ -4796,7 +4822,54 @@ def fold_page(req: FoldPage):
             target["aliases"] = list(target.get("aliases") or []) + [req.page]
         _backup_characters(path)
         fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
-    return character_modeling.fold_into(vault_path, name, req.into, [req.page])
+    result = character_modeling.fold_into(vault_path, name, req.into, [req.page])
+    # The page's character may have left clips behind under its name (a
+    # character a re-clustering dropped); a target with no voice adopts them.
+    job_id = None if character_modeling.has_voice(target, name) else \
+        _adopt_voice_folder(name, req.page, target)
+    cast_proposals.resolve_merged(vault_path, name, [req.into, req.page])
+    return {**result, "adopted_voice_from": req.page if job_id else None, "job_id": job_id}
+
+
+@app.get("/api/characters/proposals")
+def list_cast_proposals():
+    """What the last extraction would have changed about established
+    characters, had they not been frozen (lib/cast_proposals.py)."""
+    return {"proposals": cast_proposals.open_ones(config.vault_path(), config.book_name())}
+
+
+@app.post("/api/characters/proposals/{proposal_id}/dismiss")
+def dismiss_cast_proposal(proposal_id: str):
+    hit = cast_proposals.set_status(config.vault_path(), config.book_name(), proposal_id, "dismissed")
+    if hit is None:
+        raise HTTPException(404, "No such proposal.")
+    return hit
+
+
+@app.post("/api/characters/proposals/{proposal_id}/apply")
+def apply_cast_proposal(proposal_id: str):
+    """Apply an identity proposal: set the proposed sex or age. That is what
+    re-casts a voice (breeze_casting.needs_cast), which is why it is asked.
+    Duplicates and links are applied by merging the two (the Merge dialog),
+    which closes them."""
+    vault_path, name = config.vault_path(), config.book_name()
+    proposal = next((p for p in cast_proposals.open_ones(vault_path, name) if p.get("id") == proposal_id), None)
+    if proposal is None:
+        raise HTTPException(404, "No such open proposal.")
+    if proposal.get("kind") != "identity":
+        raise HTTPException(400, "Merge the two characters to apply this one.")
+    if jobs.active_for_book(name):
+        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
+    path = _characters_path(name)
+    with fileio.path_lock(path):
+        cast = json.loads(path.read_text(encoding="utf-8"))
+        target = next((c for c in cast if c.get("name") == proposal["name"]), None)
+        if target is None:
+            raise HTTPException(404, f"No character named {proposal['name']!r} any more.")
+        target[proposal["field"]] = proposal["proposed"]
+        _backup_characters(path)
+        fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
+    return {"proposal": cast_proposals.set_status(vault_path, name, proposal_id, "applied"), "character": target}
 
 
 @app.patch("/api/characters/{index}")

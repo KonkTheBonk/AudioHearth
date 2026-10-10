@@ -4,7 +4,7 @@
 // classic Step 2. Tabs not built yet say so and link to the classic UI.
 
 import { I, api, app, avatar, closeModal, confirmDialog, esc, log, on, openModal, thinkingDefault, tip, toast } from "../core.js";
-import { start } from "../jobs.js";
+import { attach, start } from "../jobs.js";
 import { confirmRechunk, showScript } from "../shared.js";
 import { loadSummary } from "../shell.js";
 
@@ -69,11 +69,13 @@ const cast = {
 };
 
 async function castRefresh() {
-  const [chars, book] = await Promise.all([
+  const [chars, book, proposals] = await Promise.all([
     api("/api/characters").catch(() => ({ characters: [], stats: null })),
     api("/api/book/status").catch(() => null),
+    api("/api/characters/proposals").catch(() => ({ proposals: [] })),
     loadReadiness(),
   ]);
+  cast.proposals = proposals.proposals || [];
   cast.characters = chars.characters || [];
   cast.stats = chars.stats;
   cast.book = book;
@@ -87,6 +89,29 @@ const enriched = c => c.pitch !== undefined && c.characteristics !== undefined;
 // A Breeze design of the current casting version (older ones are cast again).
 const hasBreeze = c => !!c.breeze?.design && (c.breeze.design_version || 1) >= (cast.stats?.breeze_design_version || 2);
 const disagree = c => c.age_disagreement || c.sex_disagreement;
+// Owns a voice (either backend's seed); clips alone are only known server-side.
+const voiced = c => c.voice_seed != null || c.breeze?.seed != null;
+
+// What the last extraction would have changed about established characters,
+// had they not been frozen (lib/cast_proposals.py): Apply, Merge or Dismiss.
+function proposalsCallout() {
+  const open = cast.proposals || [];
+  if (!open.length) return "";
+  const row = p => {
+    const text = p.kind === "identity"
+      ? `<b>${esc(p.name)}</b>: ${esc(p.field)} <span class="mono">${esc(p.current ?? "unknown")}</span> → <span class="mono">${esc(p.proposed)}</span>
+         <span class="small muted">${app.backend === "breeze" ? "applying it casts the Breeze voice again" : "applying it redoes the voice profile"}</span>`
+      : p.kind === "duplicate" ? `<b>${esc(p.names.join("</b> and <b>"))}</b> may be one person <span class="small muted">(${esc(p.evidence || "")})</span>`
+      : `New <b>${esc(p.name)}</b> looks like established <b>${esc(p.candidate)}</b> <span class="small muted">(${esc(p.evidence || "")})</span>`;
+    const action = p.kind === "identity" ? `<button class="btn sm" data-prop-apply="${esc(p.id)}">Apply</button>`
+      : `<button class="btn sm" data-prop-merge="${esc(p.id)}" title="Opens Merge with both selected; the voiced one is kept unless you pick the other">Merge…</button>`;
+    return `<div class="row" style="gap:8px;margin-top:6px;flex-wrap:nowrap"><div style="flex:1;min-width:0">${text}</div>${action}
+      <button class="btn sm ghost" data-prop-dismiss="${esc(p.id)}">Dismiss</button></div>`;
+  };
+  return `<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body"><b>${open.length} proposed change${open.length === 1 ? "" : "s"} to established characters.</b>
+    Re-extraction never renames, merges, drops or re-casts a character already in the cast; this is what it would have done.
+    ${open.map(row).join("")}</div></div>`;
+}
 
 function castDraw() {
   const b = cast.book, chars = cast.characters, st = cast.stats || {};
@@ -121,6 +146,7 @@ function castDraw() {
       <span class="small">Page <b>${esc(page)}</b> belongs to</span>
       <select class="input" data-fold-into="${esc(page)}" style="width:220px"><option value="">pick the character…</option>${chars.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("")}</select>
       <button class="btn sm" data-fold="${esc(page)}" title="Its name becomes an alias of that character, its notes join that character's cluster, and the page is set aside (Characters/.merged), so the next extraction cannot bring it back.">Fold in</button></div>`).join("")}</div></div>` : ""}
+  ${proposalsCallout()}
   ${st.low_words_per_character || st.thin >= 5 ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast looks suspicious.</b>
     ${st.low_words_per_character ? `Only ~${st.words_per_character} words per character (${(st.word_count || 0).toLocaleString()} words / ${st.total} characters) -- unusually many for this length. ` : ""}
     ${st.thin >= 5 ? `${st.thin} characters have almost no identifying information (no description, ≤1 alias, seen in ≤1 chapter).` : ""}</div>
@@ -235,6 +261,10 @@ function inspector(i) {
     <div class="insp-sec row"><button class="btn primary" id="insp-save" ${dirty ? "" : "disabled"}>Save changes</button>
       ${dirty ? `<button class="btn ghost" data-ro-ok id="insp-discard">Discard</button>` : ""}<span class="spacer"></span>
       ${isMain(c) ? `<button class="btn ghost" data-ro-ok data-goto="voices">Open voice →</button>` : ""}</div>
+    <div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
+        ? "The next extraction re-derives this character's age, sex and description from the text, once. The name and voice stay."
+        : "Frozen: extraction adds aliases and chapters but never changes the name, age, sex or voice."}</span>
+      <button class="btn sm" id="insp-rederive" title="Unfreeze for the next extraction only">${c.rederive_from_text ? "Keep frozen" : "Re-derive from text"}</button></div>
   </aside>`;
 }
 
@@ -355,14 +385,17 @@ function mergeModal() {
   const aliases = [...new Set(members.flatMap(m => m.aliases || []))];
   const chapters = [...new Set(members.flatMap(m => m.chapters_present || []))].sort();
   const used = MERGE_FIELDS.filter(([key]) => members.some(m => fmt(m[key], key === "name") !== null));
-  let parent = null;
+  // The voiced character is kept by default: merging it away used to lose
+  // its seed and clips (the Yula case). The user can pick another.
+  const withVoice = members.map((m, k) => (voiced(m) ? k : -1)).filter(k => k >= 0);
+  let parent = withVoice.length ? withVoice[0] : null;
   const picked = {};
   const el = openModal({
     title: `Merge ${members.length} characters`, wide: true,
     lede: "Either <b>adopt into one character</b> -- it survives exactly as it is, including its voice, and the others become its aliases -- or pick which value to keep per field; unpicked fields are dropped, never guessed. Aliases and chapters are combined either way.",
     body: `<div class="card-row" style="grid-template-columns:1fr"><div class="small"><b>Combined:</b> aliases ${esc(aliases.join(", ") || "(none)")} · chapters ${esc(chapters.join(", ") || "(none)")}</div></div>
       <div class="card-row" style="grid-template-columns:120px 1fr"><b>Adopt into</b><div class="row" style="gap:6px">${members.map((m, k) =>
-        `<button class="chip-val" data-parent="${k}">${esc(m.name || "(unnamed)")}</button>`).join("")}</div></div>
+        `<button class="chip-val ${k === parent ? "on" : ""}" data-parent="${k}">${esc(m.name || "(unnamed)")}${voiced(m) ? " 🔊" : ""}</button>`).join("")}</div></div>
       <div id="merge-fields">
         <div class="card-row" style="grid-template-columns:120px 1fr"><b>Or a new name</b><input class="input" id="merge-name" placeholder="Leave blank to pick a name below"></div>
         ${used.map(([key, label, type]) => {
@@ -385,15 +418,26 @@ function mergeModal() {
     for (const m of members) if (m !== p && m.name && m.name !== p.name && !out.includes(m.name)) out.push(m.name);
     return out.filter(a => a !== p.name);
   };
+  // A kept character with no voice takes the first voiced member's (server:
+  // character_modeling.adopt_voice). Under a new name it is a new voice to
+  // narration -- the name is part of every rendered line's identity.
+  const voiceNote = keptName => {
+    const kept = parent !== null ? members[parent] : null;
+    const donor = (!kept || !voiced(kept)) ? members.find(m => voiced(m) && m.name !== keptName) : null;
+    const lost = kept && voiced(kept) ? members.filter(m => m !== kept && voiced(m)).map(m => m.name) : [];
+    return (donor ? ` ${keptName || "The merged character"} takes ${donor.name}'s voice; their lines re-render, because a voice's name is part of every rendered line.` : "")
+      + (lost.length ? ` ${lost.join(", ")}'s voice is not kept.` : "");
+  };
   const update = () => {
     el.querySelector("#merge-fields").classList.toggle("hidden", parent !== null);
     if (parent !== null) {
       go.disabled = false; go.textContent = `Adopt into ${members[parent].name}`;
-      note.textContent = `${members[parent].name} is kept as it is. Becoming aliases: ${members.filter((m, k) => k !== parent).map(m => m.name).join(", ")}.`;
+      note.textContent = `${members[parent].name} is kept as it is. Becoming aliases: ${members.filter((m, k) => k !== parent).map(m => m.name).join(", ")}.`
+        + voiceNote(members[parent].name);
     } else {
       const named = nameIn.value.trim() || picked.name !== undefined;
       go.disabled = !named; go.textContent = nameIn.value.trim() ? `Merge as “${nameIn.value.trim()}”` : "Merge";
-      note.textContent = named ? "" : "Pick a name (or type a new one) to merge field by field.";
+      note.textContent = named ? voiceNote(nameIn.value.trim() || members[picked.name]?.name).trim() : "Pick a name (or type a new one) to merge field by field.";
     }
   };
   el.addEventListener("click", async e => {
@@ -435,9 +479,11 @@ function mergeModal() {
       }
       go.disabled = true;
       try {
-        await api("/api/characters/merge", { json: { indices, merged } });
+        const r = await api("/api/characters/merge", { json: { indices, merged } });
         closeModal();
-        log(`Merged ${members.map(m => m.name).join(", ")} into ${merged.name}.`, "ok");
+        log(`Merged ${members.map(m => m.name).join(", ")} into ${merged.name}.`
+          + (r.adopted_voice_from ? ` It takes ${r.adopted_voice_from}'s voice.` : ""), "ok");
+        if (r.job_id) attach(r.job_id, "voice_import", `Moving ${r.adopted_voice_from}'s voice to ${merged.name}`);
         cast.checked.clear(); cast.selected = null; cast.drafts = {};
         await castRefresh(); draw(); loadSummary();
       } catch (err) { note.textContent = err.message; go.disabled = false; }
@@ -469,6 +515,38 @@ async function castClick(e) {
   if ((b = hit("[data-check]"))) { const i = Number(b.dataset.check); b.checked ? cast.checked.add(i) : cast.checked.delete(i); draw(); return true; }
   if (hit("#check-clear")) { cast.checked.clear(); draw(); return true; }
   if (hit("#merge-open")) { mergeModal(); return true; }
+  if ((b = hit("[data-prop-apply]"))) {
+    const p = cast.proposals.find(x => x.id === b.dataset.propApply);
+    if (!(await confirmDialog({ title: `Change ${p.name}'s ${p.field}?`, confirm: "Apply",
+      text: `${p.field} becomes “${p.proposed}” (now “${p.current ?? "unknown"}”). ${app.backend === "breeze" ? "Enrich then casts the Breeze voice again, and the Voices step redoes it." : "Enrich then redoes the voice profile."}` }))) return true;
+    try { await api(`/api/characters/proposals/${encodeURIComponent(p.id)}/apply`, { method: "POST" }); log(`${p.name}: ${p.field} is now ${p.proposed}.`, "ok"); }
+    catch (err) { toast(err.message); }
+    await castRefresh(); draw(); loadSummary();
+    return true;
+  }
+  if ((b = hit("[data-prop-dismiss]"))) {
+    try { await api(`/api/characters/proposals/${encodeURIComponent(b.dataset.propDismiss)}/dismiss`, { method: "POST" }); } catch (err) { toast(err.message); }
+    await castRefresh(); draw();
+    return true;
+  }
+  if ((b = hit("[data-prop-merge]"))) {
+    const p = cast.proposals.find(x => x.id === b.dataset.propMerge);
+    const names = p.kind === "duplicate" ? p.names : [p.candidate, p.name];
+    const indices = names.map(n => cast.characters.findIndex(c => c.name === n));
+    if (indices.some(i => i < 0)) { toast("One of them is no longer in the cast -- dismiss this."); return true; }
+    cast.checked = new Set(indices);
+    mergeModal();
+    return true;
+  }
+  if ((b = hit("#insp-rederive"))) {
+    const i = cast.selected, c = cast.characters[i];
+    b.disabled = true;
+    try {
+      await api(`/api/characters/${i}`, { method: "PATCH", json: { rederive_from_text: !c.rederive_from_text } });
+      await castRefresh(); draw();
+    } catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
   if (hit("#agesex-open")) { ageSexModal(); return true; }
   if (hit("#insp-close")) { cast.selected = null; draw(); return true; }
   if (hit("#insp-discard")) { delete cast.drafts[cast.selected]; draw(); return true; }
@@ -1112,7 +1190,9 @@ document.addEventListener("click", async e => {
     b.disabled = true;
     try {
       const r = await api("/api/characters/fold-page", { json: { page, into } });
-      log(`${page} folded into ${into}: ${r.clusters_folded} cluster(s) joined, page${r.pages_set_aside.length === 1 ? "" : "s"} set aside.`, "ok");
+      log(`${page} folded into ${into}: ${r.clusters_folded} cluster(s) joined, page${r.pages_set_aside.length === 1 ? "" : "s"} set aside.`
+        + (r.adopted_voice_from ? ` ${into} takes the voice left under ${page}; its lines re-render.` : ""), "ok");
+      if (r.job_id) attach(r.job_id, "voice_import", `Moving ${page}'s voice to ${into}`);
       await castRefresh(); draw(); loadSummary();
     } catch (err) { toast(err.message); b.disabled = false; }
     return;

@@ -114,13 +114,19 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - A running index of everyone found so far goes into each call, so later units recognise earlier characters.
 - Units run in parallel across every LLM worker; a unit whose answer fails is retried rather than stalling the rest.
 
+**The established cast is frozen.** Every character already in the cast keeps its name, voice, sex and age through any re-extraction.
+- Its notes are assigned to it first, without the model: notes its page already lists, and notes whose name or alias is unambiguously its own.
+- A run only grows a frozen character: new names become aliases, and chapters and description are added. It is never renamed, merged or dropped.
+- What a run would have changed beyond that is a **proposal** on the Cast tab: a different sex or age (applying it re-casts the voice), two characters that look like one person, or a new character that looks like an existing one. Apply, Merge or Dismiss; a dismissed proposal stays dismissed.
+- "Re-derive from text" unfreezes one character's age, sex and description for the next extraction only.
+
 **Phase B1: one person, many names.**
-- A single call over every note clusters aliases: "the captain", "Torin" and "Torin 'Ek Thun" become one character.
+- A single call over the notes left over (every note, on a first run) clusters aliases: "the captain", "Torin" and "Torin 'Ek Thun" become one character.
 - It is the one step that needs the whole book in one context.
 
 **Phase B2: one profile per character.** Each cluster's notes are reconciled into one profile: sex, age, accent only where the text gives evidence, a voice description, and the chapters the character appears in.
 
-**Merging characters by hand.** The merged-away names become aliases of the result, and their clusters and pages are folded into it (pages set aside, not deleted), so the next extraction keeps them one person.
+**Merging characters by hand.** The merged-away names become aliases of the result, and their clusters and pages are folded into it (pages set aside, not deleted), so the next extraction keeps them one person. The voiced character is kept by default; a kept character with no voice takes a merged-away one's (seed, Breeze design and clips), which re-renders its lines.
 
 **Scene chunking: prose into a script.**
 - Each unit becomes a JSON list of lines. Each line carries the speaker, the text exactly as written, an overall emotion, per-sentence emotion tags, and a short **direction** describing delivery ("clipped and tense, softening at the end").
