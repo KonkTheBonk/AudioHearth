@@ -46,99 +46,71 @@ The backend is chosen per project, on the Import step. A project can hold work f
   - A separate noise check finds clips with faint background noise in their pauses. Optionally it silences those pauses, keeping the originals.
 - **Hardware setup.** The LLM, TTS and seed-vc servers can each run on several GPUs at once. The LLM Setup and TTS Setup panels set per card what runs and how much (workers, context size, batch size), and measure what it costs in VRAM.
 
-## Requirements
+## Installation
 
-- Linux, Python 3.11+, and `ffmpeg` on PATH.
-- An NVIDIA GPU. It was developed on a 16 GB RTX 4070 Ti SUPER, with an optional second card: an AMD Radeon AI PRO R9700 under ROCm. Batch sizes, worker counts and context sizes are **measurements from that machine, not recommendations**; size them against your own VRAM in the Setup panels.
-- Local model servers, each one addressed by URL in `endpoints.json`:
-  - an **OpenAI-compatible LLM server** (llama.cpp, ollama, vLLM, …). It was developed against Gemma 4 12B QAT, one copy per card.
-  - for the Qwen backend, a **Qwen3-TTS server** and a **seed-vc server**;
-  - for the Breeze backend, a **Breeze TTS 2 server**.
-- Optional: lightnovel-crawler (`pipx install lightnovel-crawler`, giving `lncrawl` on PATH) for importing by link.
+The Linux desktop app includes a setup wizard for Podman or Docker, pinned server images, model downloads, GPU checks and a short job on each chosen model server. Runtime installation and registry login still require terminal steps. General distribution is being hardened; a completed developer installation does not certify a clean installation on another machine.
 
-The TTS, seed-vc and Breeze servers are thin HTTP wrappers written for this project and **not published**. The routes this app expects are the ones called in [`lib/tts.py`](lib/tts.py), [`lib/seed_vc.py`](lib/seed_vc.py) and [`lib/breeze_tts.py`](lib/breeze_tts.py).
+Start with the **[installation guide](docs/release/INSTALLATION.md)** for AppImage and source routes, prerequisites, storage selection, and what the wizard automates. Check the **[support and evidence matrix](docs/release/SUPPORT.md)** before choosing hardware. Linux x86_64 is the candidate package target; Windows and macOS have no certified installation route.
 
-## Quickstart
+For existing installations, use **[recovery and diagnostics](docs/release/RECOVERY.md)** for backups, startup, update failures, interrupted downloads and model verification. Full graphical model Repair, reliable update retry after a partial failure, storage checks across separate disks, and AppImage sandbox acceptance remain pending candidate integration/validation as of the documented baseline. Do not infer that they shipped from this documentation PR.
+
+### Run the web server from source
+
+This route needs Linux, Python 3.11+, `ffmpeg` on PATH, and separately configured model servers. In a checkout:
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -e .
+python -m venv .venv
+.venv/bin/pip install -e .
 ./run.sh
 ```
 
-Open <http://localhost:8000> and click **New project** in the project menu at the top left. (The previous interface is still at <http://localhost:8000/v2>; both work on the same projects.) Projects go under `~/AudioBookProjects` unless you choose another folder there (or set `AUDIOBOOK_PROJECTS_ROOT`). Then drop a book on Step 1, or paste a serial's address, and work down the steps. Every step reports progress live and can be resumed after a restart; a long run is expected to be interrupted.
+Open <http://localhost:8000> and click **New project** in the project menu. The default interface is `web/static/v2/`; the classic interface remains at <http://localhost:8000/v2>. Source projects default to `~/AudioBookProjects` unless changed in the UI or with `AUDIOBOOK_PROJECTS_ROOT`. Wizard installs use the selected Books folder, initially `~/Audiobooks`.
 
-`run.sh` works from any directory and passes extra flags to uvicorn: `./run.sh --reload` while developing, `./run.sh --host 0.0.0.0` to reach it from another machine on the LAN. Keep the port at 8000, because the browser origin guard accepts that port only.
+`./run.sh --reload` enables development reload. Keep the UI port at 8000. Binding another address with `--host` changes who can reach the server; read the access guidance below before sharing it. This command starts the web server and does not install model servers. Configure their URLs in **Model servers**; source and pinned container manifests live in [`servers/`](servers/README.md). The audio API clients are [`lib/tts.py`](lib/tts.py), [`lib/seed_vc.py`](lib/seed_vc.py), and [`lib/breeze_tts.py`](lib/breeze_tts.py).
 
-There is also a CLI (`main.py`) covering steps 1–2, and thin per-step wrappers in `scripts/voice_pipeline/`.
+There is also a CLI (`main.py`) for steps 1–2 and per-step wrappers in `scripts/voice_pipeline/`.
 
-### Desktop app
+### Desktop development and local packaging
 
-`desktop/` is an Electron window around the same interface, the first step towards an installable app. It needs Node.js 22 or newer:
-
-```bash
-cd desktop && npm install
-npm start          # run it from this checkout
-npm run dist       # build dist/Audiobook-Studio-<version>-x86_64.AppImage
-```
-
-On a machine with nothing set up, it opens a **setup wizard**:
-1. It finds the graphics cards and says which model servers each one can run.
-2. It checks the container engine you pick (Podman or Docker), with the NVIDIA toolkit or the AMD groups as needed. When something is missing, it shows the commands for your distribution; you run them.
-3. It installs the server images listed in the release's `images.json`, starts them and checks each one.
-4. It downloads the models at their tested versions, after showing their licences.
-5. It runs one real job on every server.
-
-It records the finished install in `~/.config/Audiobook Studio/install.json` and starts it from then on.
-
-It uses a server already running on port 8000. Otherwise it starts one, in one of these ways:
-
-- **The install the setup wizard made.**
-- **The container stack** (a folder with `compose.studio.yaml`, from `$AUDIOBOOK_STUDIO_STACK` or picked once): `podman-compose up` of the server's container, which then starts the loaded project's model servers itself. Quitting stops both.
-- **A checkout's `./run.sh`** (`$AUDIOBOOK_STUDIO_REPO`, the checkout the app sits in, or one picked once), for development.
-
-Quitting stops only what the app started. If a job is still running, it asks whether to leave the server running in the background; opening the app again picks it back up.
-
-### The server as a container image
-
-`deploy/studio/Containerfile` packages the server and every tool it calls (ffmpeg, pandoc, poppler, Calibre, unrar, lightnovel-crawler):
+The desktop toolchain requires Node.js 22 or newer. From the repository root:
 
 ```bash
-podman build -f deploy/studio/Containerfile -t localhost/audiobook-studio:dev .
+cd desktop
+npm ci
+npm start
+# Optional local AppImage build, without publishing:
+npm run dist
 ```
 
-The model-server stack the app starts and stops with podman-compose is `tts_root` in `web/config.json` (or `AUDIOBOOK_TTS_ROOT`); with neither, the app manages no stack and only talks to the servers in `endpoints.json`. A project's audio is always read from the project's own folders.
+The AppImage is written under `desktop/dist/`, named `Audiobook-Studio-<version>-<arch>.AppImage`. Source desktop startup can find this checkout and launch `./run.sh`; use **File → Set up this machine…** to enter the wizard when working from a checkout. Keep any existing installation separate from acceptance testing.
 
-`AUDIOBOOK_STATE_DIR` names the folder holding what the server writes about the machine (`web/config.json`, `endpoints.json`, the local bad-seed lists, logs). It keeps a checkout's layout and defaults to the checkout. This first version runs as `./run.sh` does on the machine it was built for: host network and the host's folders at their own paths. It starts and stops the model servers through the desktop app's controller (`desktop/src/controller.js`), a unix socket that answers for the model servers' compose project only -- the container has no Podman socket and no container engine, and those operations need the desktop app running.
-
-### The model servers
-
-`servers/` holds the model servers the app talks to (Qwen3-TTS, seed-vc, Breeze TTS 2), each with a CUDA and a ROCm image, and the LLM presets for the upstream llama.cpp images. Base images, Python packages and the llama.cpp builds are pinned; `servers/models.lock.json` lists every model file with its source, revision and checksum. Licences: [servers/NOTICE.md](servers/NOTICE.md). Details: [servers/README.md](servers/README.md).
+The generated installation keeps Studio and model servers in separate Compose projects on a shared network. The host UI is published on loopback port 8000. The Studio container receives a restricted controller socket from the desktop app, rather than a general container-engine socket. Persistent books, models and settings live outside the replaceable images. See the installation guide for their exact locations and the recovery guide before changing folders.
 
 ## Tests
 
-There is no test framework or test dependency. Each file is self-contained and runs directly; its docstring says what it covers.
+Python regressions are standalone scripts. Inspect their fixture isolation before running them: pin temporary machine state, projects and vault roots, and stub worker/model calls. Some historical tests need that preparation and an unrestricted loop over all files can touch inherited configuration.
 
 ```bash
-.venv/bin/python tests/test_speaker_matching.py                               # one file
-for t in tests/test_*.py; do .venv/bin/python "$t" || echo "FAILED $t"; done  # all of them
-(cd desktop && npm test)                                                       # the desktop app (random ports, never 8000)
+.venv/bin/python tests/test_speaker_matching.py  # one inspected regression
+(cd desktop && npm test)                       # Node fixture suite
 ```
 
-Trust the exit code, not the output. Every test is built from a real label, route or reproduced failure from this project rather than a synthetic one, so a regression reads as a concrete story instead of an assertion number.
+The baseline npm script uses `node --test test/`; on the H8 host that directory form failed with `MODULE_NOT_FOUND` under Node 24.21.0. The coordinator can use `(cd desktop && node --test test/*.test.js)` until the integrated H7 runner is available. See [the audit record](docs/release/SUPPORT.md#h8-documentation-audit) for actual results and the current test-execution restriction.
+
+Trust exit codes. The desktop tests use fake engines, temporary folders and local fixture servers; they do not certify actual GPU inference, container engines or an AppImage. See the **[candidate acceptance report template](docs/release/CANDIDATE_ACCEPTANCE.md)** for the unperformed clean-machine, package and recovery checks. The aggregate regression gate is being implemented separately and must be documented after integration.
 
 ## Documentation
 
-- **[PIPELINE.md](PIPELINE.md)**: how the pipeline works, step by step, and the rules everything else depends on.
-- Every step in the UI has a "What happens in this step?" panel.
+- **[PIPELINE.md](PIPELINE.md)**: pipeline behavior and invariants.
+- **[Installation](docs/release/INSTALLATION.md)**: prerequisites, setup and persistent data.
+- **[Recovery](docs/release/RECOVERY.md)**: backup, retry and diagnostic procedures.
+- **[Support](docs/release/SUPPORT.md)**: implemented paths, evidence and unknowns.
+- **[Candidate acceptance](docs/release/CANDIDATE_ACCEPTANCE.md)**: a report to complete for one exact candidate.
+- **[Model servers and licences](servers/README.md)** and **[NOTICE](servers/NOTICE.md)**.
+- Every UI step has a "What happens in this step?" panel.
 
-## A note on scope
+## Scope and sharing
 
-This is a personal project, built around one person's hardware and reading taste. It is published because the approach may be useful, and it is **not** packaged for general use:
+This is a personal project developed around specific hardware and reading preferences. The end-to-end book results above demonstrate the pipeline on that installation; they do not establish support for every driver, GPU or Linux distribution. `AI Prompts/` contains the pipeline prompts.
 
-- paths assume a Linux layout;
-- the model servers are expected to already exist;
-- there is no installer.
-
-`AI Prompts/` holds the 14 prompts the pipeline sends; they are the most portable part of it.
-
-**It has no authentication of its own.** Do not expose it to the internet without a credential and read-only mode: `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, plus `AUDIOBOOK_READ_ONLY=1`. Each one is documented at the top of [`web/access.py`](web/access.py).
+A local run has access controls disabled by default. The app implements password and secret-link access, plus read-only sharing. For remote sharing, configure `AUDIOBOOK_PASSWORD` or `AUDIOBOOK_LINK_TOKEN`, `AUDIOBOOK_READ_ONLY=1`, and the public hostname/HTTPS deployment described in [`web/access.py`](web/access.py). Browser-origin checks are not authentication. The protected identity/discovery boundary is still undergoing candidate hardening; remote sharing acceptance must be recorded separately. Keep ordinary installations on loopback.
