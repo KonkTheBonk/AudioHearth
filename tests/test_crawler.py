@@ -360,6 +360,121 @@ def test_relabel_map_catches_a_trailing_unit_the_append_extends():
     assert before[1] == after[1] and before[1] not in mapping
 
 
+def _labels(chapters, text, **kwargs):
+    return [u["label"] for u in character_modeling.merge_short_chapters(chapters, text=text, **kwargs)]
+
+
+def _mark_done(vault_path, label, script=False):
+    book = Path(vault_path) / "Book"
+    if script:
+        (book / "script").mkdir(parents=True, exist_ok=True)
+        (book / "script" / f"Chapter {label}.json").write_text("[]")
+    else:
+        (book / f"Chapter {label}").mkdir(parents=True, exist_ok=True)
+        (book / f"Chapter {label}" / ".done.json").write_text("{}")
+
+
+def test_append_after_a_finished_unit_keeps_its_label():
+    """Seen live: one new 1,797-word chapter turned the finished "Book 1 43-44"
+    into "43-45", so chunking, extraction and narration redid the whole unit.
+    Once the last unit has work, the new chapter opens a unit of its own."""
+    minimum = character_modeling.MIN_EXTRACTION_WORDS
+    old_text, old_chapters = _fake_book([minimum + 1000, minimum // 2, minimum // 2])
+    before = _labels(old_chapters, old_text)
+    assert before == ["Book 1 1", "Book 1 2-3"], before
+    crawled_text, crawled = _fake_book([minimum + 1000, minimum // 2, minimum // 2, minimum - 200])
+
+    for script in (False, True):
+        with tempfile.TemporaryDirectory() as vault_path:
+            _mark_done(vault_path, "Book 1 2-3", script=script)
+            new_unit = crawler.last_unit_has_work(vault_path, "Book", old_text, old_chapters)
+            assert new_unit, "a Phase A marker or a script is work done"
+            combined, merged = crawler.extend_book(old_text, old_chapters, crawled_text, crawled[3:],
+                                                   new_unit=new_unit)
+            assert merged[3][character_modeling.UNIT_START_KEY] is True
+            assert not any(character_modeling.UNIT_START_KEY in c for c in merged[:3])
+            assert _labels(merged, combined) == ["Book 1 1", "Book 1 2-3", "Book 1 4"], \
+                "the short new chapter is its own unit, under the minimum or not"
+            assert crawler.relabel_map(old_text, old_chapters, combined, merged) == {}
+
+            # The next append groups the new chapters among themselves, and the
+            # finished unit still keeps its label.
+            more_text, more = _fake_book([minimum + 1000, minimum // 2, minimum // 2, minimum - 200, 300])
+            again = crawler.last_unit_has_work(vault_path, "Book", combined, merged)
+            assert not again, "Book 1 4 has no work yet"
+            text2, merged2 = crawler.extend_book(combined, merged, more_text, more[4:], new_unit=again)
+            assert _labels(merged2, text2) == ["Book 1 1", "Book 1 2-3", "Book 1 4-5"]
+
+
+def test_append_while_the_last_unit_has_no_work_merges_as_before():
+    """A book imported in batches must group exactly as if imported at once."""
+    minimum = character_modeling.MIN_EXTRACTION_WORDS
+    old_text, old_chapters = _fake_book([minimum + 1000, minimum // 2, minimum // 2])
+    crawled_text, crawled = _fake_book([minimum + 1000, minimum // 2, minimum // 2, minimum - 200])
+    with tempfile.TemporaryDirectory() as vault_path:
+        _mark_done(vault_path, "Book 1 1")   # work on an EARLIER unit does not count
+        new_unit = crawler.last_unit_has_work(vault_path, "Book", old_text, old_chapters)
+    assert new_unit is False
+    combined, merged = crawler.extend_book(old_text, old_chapters, crawled_text, crawled[3:],
+                                           new_unit=new_unit)
+    assert not any(character_modeling.UNIT_START_KEY in c for c in merged)
+    assert _labels(merged, combined) == _labels(crawled, crawled_text) == ["Book 1 1", "Book 1 2-4"]
+
+
+def test_work_on_a_kept_piece_of_a_skipped_tail_counts():
+    """Skipping cuts the last unit into kept pieces with their own labels; work
+    under one of those is work on the unit an append would reopen."""
+    minimum = character_modeling.MIN_EXTRACTION_WORDS
+    old_text, old_chapters = _fake_book([minimum + 1000, minimum // 2, minimum // 2])
+    old_chapters[2][character_modeling.SKIP_KEY] = True
+    assert _labels(old_chapters, old_text) == ["Book 1 1", "Book 1 2"]
+    with tempfile.TemporaryDirectory() as vault_path:
+        _mark_done(vault_path, "Book 1 2")
+        assert crawler.last_unit_has_work(vault_path, "Book", old_text, old_chapters)
+
+
+def test_unmarked_grouping_is_unchanged():
+    """No mark anywhere: the grouping every existing book was labelled with.
+    A mark on a volume's first chapter changes nothing either."""
+    minimum = character_modeling.MIN_EXTRACTION_WORDS
+    counts = [800, 800, 800, minimum + 500, 500, minimum - 100, 300, 100]
+    text, chapters = _fake_book(counts)
+    expected = ["Book 1 1-3", "Book 1 4", "Book 1 5-8"]
+    assert _labels(chapters, text) == expected, _labels(chapters, text)
+    bare = [{k: v for k, v in c.items() if k != "volume"} for c in chapters]
+    assert _labels(bare, text) == [label.removeprefix("Book 1 ") for label in expected]
+    chapters[0][character_modeling.UNIT_START_KEY] = True
+    assert _labels(chapters, text) == expected
+
+
+def test_a_mark_stops_a_backwards_merge_and_closes_the_group():
+    text, chapters = _fake_book([800, 800, 800, 900, 300])
+    assert _labels(chapters, text) == ["Book 1 1-5"], "the short tail merges backwards"
+    chapters[2][character_modeling.UNIT_START_KEY] = True
+    # 1-2 closes under the minimum before the mark; 3-5 groups on its own.
+    assert _labels(chapters, text) == ["Book 1 1-2", "Book 1 3-5"]
+    chapters[4][character_modeling.UNIT_START_KEY] = True
+    assert _labels(chapters, text) == ["Book 1 1-2", "Book 1 3-4", "Book 1 5"]
+
+
+def test_a_mark_survives_an_oversized_split_and_re_detection():
+    maximum = character_modeling.MAX_EXTRACTION_WORDS
+    text, chapters = _fake_book([3000, 10])
+    paragraph = " ".join(["word"] * 500)
+    text = text[:chapters[1]["start"]] + "\n\n".join([paragraph] * (maximum // 250))
+    chapters[1].update(end=len(text), word_count=len(text[chapters[1]["start"]:].split()))
+    chapters[1][character_modeling.UNIT_START_KEY] = True
+    pieces = character_modeling._split_oversized_chapter(chapters[1], text, maximum, paragraph_sep="\n\n")
+    assert len(pieces) > 1
+    assert [bool(p.get(character_modeling.UNIT_START_KEY)) for p in pieces] == [True] + [False] * (len(pieces) - 1)
+
+    redetected = [{k: v for k, v in c.items() if k != character_modeling.UNIT_START_KEY} for c in chapters]
+    carried = character_modeling.carry_skips(chapters, redetected)
+    assert carried[1][character_modeling.UNIT_START_KEY] is True
+    assert character_modeling.UNIT_START_KEY not in carried[0]
+    assert character_modeling.SKIP_KEY not in carried[1], "carrying a mark never skips the chapter"
+
+
 def test_replace_chapter_moves_later_chapters_without_changing_them():
     """An edit inside one chapter costs exactly one unit. Later chapters slide,
     but their TEXT is untouched -- and text content, not position, is what

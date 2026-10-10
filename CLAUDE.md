@@ -329,6 +329,11 @@ Consequences worth internalising before changing anything about chapters, volume
   grouped over ALL chapters and only then cut (`_without_skipped`), so skipping never relabels a unit that
   touches no skipped chapter; a mixed unit is cut to its kept runs, never bridged. Code that must reach hidden
   units' artifacts (renames, volume deletes) uses `include_skipped=True` -- `series_migration._every_unit`.
+- **`unit_start` marks** (chapters.json, 2026-10-10): a crawl append sets one on the first new chapter when the book's
+  last unit has a `.done.json` or a script (`crawler.last_unit_has_work`); `merge_short_chapters` closes the group
+  before it and never merges a trailing group back across it. No mark = the old grouping byte-for-byte. Re-detection
+  carries marks like skips (`carry_skips`). A relabel (`series_migration.apply_label_map`) moves every rewrite layer
+  (patches of both scopes, events, `_covered.json`, prompt spans) -- it used to leave them under the old label.
 - Readers split into two kinds. Some address artifacts by label (`Chapter {label}.json`); some
   **glob** (`Chapter *.json`). A glob reader cannot tell a stranded file from a live one, and has
   historically double-counted tallies and dropped a main character. Any glob-based reader must take

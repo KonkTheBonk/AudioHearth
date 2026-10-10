@@ -2817,12 +2817,16 @@ def _update_plan(name: str, crawled_text: str, records: list) -> dict:
     existing_text = _book_text_path(name).read_text(encoding="utf-8")
     existing = _require_chapter_addresses(name)
     change = crawler.diff(existing, records)
+    # New chapters open their own unit once the last one has work done, so
+    # an append never reopens (and relabels) a finished unit.
+    new_unit = crawler.last_unit_has_work(config.vault_path(), name, existing_text, existing)
     combined, merged, relabel = None, None, {}
     if change["new"] and not change["reordered"]:
-        combined, merged = crawler.extend_book(existing_text, existing, crawled_text, change["new"])
+        combined, merged = crawler.extend_book(existing_text, existing, crawled_text, change["new"],
+                                               new_unit=new_unit)
         relabel = crawler.relabel_map(existing_text, existing, combined, merged)
     return {"change": change, "relabel": relabel, "combined": combined, "merged": merged,
-            "existing_text": existing_text, "existing": existing}
+            "existing_text": existing_text, "existing": existing, "new_unit": new_unit}
 
 
 def _summarize(change: dict, relabel: dict) -> dict:
@@ -2987,7 +2991,8 @@ def crawl_apply(req: CrawlApplyRequest):
             fresh = [r for r in records if r.get("source_url") not in known]
             if not fresh:
                 return {"applied": 0, "message": "Nothing new to append."}
-            combined, merged = crawler.extend_book(plan["existing_text"], plan["existing"], text, fresh)
+            combined, merged = crawler.extend_book(plan["existing_text"], plan["existing"], text, fresh,
+                                                   new_unit=plan["new_unit"])
             relabel = crawler.relabel_map(plan["existing_text"], plan["existing"], combined, merged)
         else:
             if not change["new"]:

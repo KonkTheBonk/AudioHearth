@@ -62,6 +62,7 @@ from urllib.parse import urlsplit, urlunsplit
 from bs4 import BeautifulSoup, Comment, NavigableString
 
 import character_modeling
+import vault
 
 BINARY_NAMES = ("lncrawl", "lightnovel-crawler")
 FALLBACK_BIN_DIR = Path.home() / ".local" / "bin"
@@ -732,8 +733,12 @@ def diff(existing: list, records: list) -> dict:
 
 
 def extend_book(existing_text: str, existing_chapters: list, crawled_text: str,
-                 new_records: list) -> tuple:
+                 new_records: list, new_unit: bool = False) -> tuple:
     """(combined_text, merged_chapters) for chapters appended to the SAME book.
+
+    `new_unit` marks the first appended chapter as opening a new extraction
+    unit (character_modeling.UNIT_START_KEY), so the book's last unit keeps its
+    label instead of absorbing a short new chapter -- see last_unit_has_work.
 
     Existing chapters are copied through untouched -- not one offset moves --
     which is the whole point: every `.done.json`, script `.hash` and narration
@@ -774,6 +779,8 @@ def extend_book(existing_text: str, existing_chapters: list, crawled_text: str,
         chapter.update(index=next_index + position, start=len(combined), end=len(combined) + len(piece))
         if tagged:
             chapter["volume"] = volume
+        if new_unit and position == 0:
+            chapter[character_modeling.UNIT_START_KEY] = True
         combined += piece
         appended.append(chapter)
     return combined, existing_chapters + appended
@@ -797,6 +804,34 @@ def relabel_map(old_text: str, old_chapters: list, new_text: str, new_chapters: 
     before, after = by_start(old_chapters, old_text), by_start(new_chapters, new_text)
     return {label: after[start] for start, label in before.items()
             if start in after and after[start] != label}
+
+
+def last_unit_has_work(vault_path: Path, book_name: str, text: str, chapters: list) -> bool:
+    """Whether the book's last extraction unit has a Phase A marker or a script.
+
+    That unit is the one an append would reopen (a short trailing group merges
+    backwards), and once any work is done under its label, reopening it redoes
+    chunking, extraction and narration for chapters that did not change. A unit
+    with no work yet may still grow, so a book imported in batches groups
+    exactly as if it had been imported at once.
+
+    Checked over the grouping with skipped chapters included (the one that
+    decides the merge) and every kept piece of it, since skipping cuts a unit
+    into pieces that carry their own labels.
+    """
+    everything = character_modeling.merge_short_chapters(chapters, text=text, include_skipped=True)
+    if not everything:
+        return False
+    last = everything[-1]
+    span = set(last["chapter_indices"])
+    labels = {last["label"]} | {
+        unit["label"] for unit in character_modeling.merge_short_chapters(chapters, text=text)
+        if span & set(unit["chapter_indices"])
+    }
+    book = vault.book_dir(vault_path, book_name)
+    return any((book / f"Chapter {label}" / ".done.json").is_file()
+               or (book / "script" / f"Chapter {label}.json").is_file()
+               for label in labels)
 
 
 def replace_chapter(text: str, chapters: list, index: int, crawled_text: str,

@@ -52,7 +52,7 @@ These rules apply across every step. Most of the behaviour that looks odd from t
 - Labels are recomputed from the chapter list every time. Anything that changes how chapters group therefore renames units, and leaves behind every file named after the old labels.
 - So the code that groups chapters is deliberately stable:
   - a series groups each book on its own;
-  - appending chapters relabels only the tail;
+  - appending chapters never reopens a unit that already has work: new chapters start a unit of their own, even one under ~2,000 words. Only a tail with no work yet still grows;
   - skipping chapters only re-cuts the units that contain a skipped chapter.
 
 **Every model answer is checked for meaning, not just shape.** Each LLM step validates its output against what the answer has to mean: a speaker who exists in the chapter, a direction that describes delivery rather than identity, a voice description that names one fixed sound. A failed answer is retried; one that keeps failing is reported. Where a wrong answer would be silent, the step declines rather than guesses:
@@ -104,7 +104,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
   - Work done on a unit before it was hidden stays on disk and returns when the chapter is ticked again.
 - **Series and serials.**
   - A series adds each book to the same project. Units never span two books.
-  - A serial's "Check for updates" appends new chapters, and refreshes chapters the author edited one at a time. Earlier offsets never move, so finished work stays valid.
+  - A serial's "Check for updates" appends new chapters, and refreshes chapters the author edited one at a time. Earlier offsets never move, so finished work stays valid. When a unit is relabelled anyway (an edited chapter crosses the minimum), every file named after it moves with it, accepted rewrites and vocal events included.
 - **The audio backend** (Qwen or Breeze) is chosen here and decides which tree steps 3–6 work in.
 
 ## 2. Text processing

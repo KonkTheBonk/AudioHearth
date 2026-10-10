@@ -228,6 +228,8 @@ def _split_oversized_chapter(chapter: dict, text: str, max_words: int,
             piece["volume"] = chapter["volume"]
         if chapter.get(SKIP_KEY):
             piece[SKIP_KEY] = True
+        if i == 0 and chapter.get(UNIT_START_KEY):
+            piece[UNIT_START_KEY] = True
         pieces.append(piece)
     return pieces
 
@@ -261,6 +263,13 @@ def _chapter_volume(chapter: dict) -> int:
 # `"skip": true` in chapters.json (set on the Import step) and is left out of
 # every later step -- which all build their work from merge_short_chapters.
 SKIP_KEY = "skip"
+
+# A chapter that must open a new extraction unit (chapters.json, set by the
+# crawl's append when the book's last unit already has work done). Without it
+# a trailing group under min_words merges BACKWARDS, so one new web-serial
+# chapter turned the finished "Book 1 43-44" into "43-45" and every artifact of
+# that unit -- notes, script, narration, rewrites -- had to be redone.
+UNIT_START_KEY = "unit_start"
 
 
 def merge_short_chapters(
@@ -341,58 +350,12 @@ def merge_short_chapters(
 
     units = []
     for volume, run in groupby(chapters, key=_chapter_volume):
-        run = list(run)
-        current = None
         run_units = []
-        for chapter in run:
-            # Never carry a unit past max_words. The loop below emits
-            # as soon as it reaches min_words, so a piece just under the cap
-            # merged with a small neighbour lands over it -- measured as 41 of
-            # 95 units, worst 1.49x, after the split itself was fixed. Closing
-            # a unit slightly under min_words costs some LLM efficiency;
-            # exceeding max_words cost unrecoverable Phase A failures, so the
-            # cap wins when the two conflict.
-            if (current is not None
-                    and current["word_count"] + chapter["word_count"] > max_words):
-                run_units.append(current)
-                current = None
-            if current is None:
-                current = {
-                    "start": chapter["start"],
-                    "end": chapter["end"],
-                    "heading": chapter["heading"],
-                    "word_count": chapter["word_count"],
-                    "chapter_indices": [chapter["index"]],
-                    "_members": [chapter],
-                }
-            else:
-                current["end"] = chapter["end"]
-                current["heading"] += f" + {chapter['heading']}"
-                current["word_count"] += chapter["word_count"]
-                current["chapter_indices"].append(chapter["index"])
-                current["_members"].append(chapter)
-
-            if current["word_count"] >= min_words:
-                run_units.append(current)
-                current = None
-
-        if current is not None:
-            over_cap = (run_units
-                        and run_units[-1]["word_count"] + current["word_count"] > max_words)
-            if run_units and not over_cap:
-                prev = run_units[-1]
-                prev["end"] = current["end"]
-                prev["heading"] += f" + {current['heading']}"
-                prev["word_count"] += current["word_count"]
-                prev["chapter_indices"].extend(current["chapter_indices"])
-                prev["_members"].extend(current["_members"])
-            else:
-                # A volume too short to reach min_words on its own stays its
-                # own undersized unit rather than being absorbed backwards --
-                # absorbing it would merge two books into one unit. A trailing
-                # group that would push the previous unit over max_words is
-                # kept separate for the same reason.
-                run_units.append(current)
+        # A UNIT_START_KEY mark cuts the volume into segments grouped on their
+        # own, like volumes are: a trailing group never merges backwards across
+        # a mark. With no mark this is one segment, byte-for-byte as before.
+        for segment in _unit_segments(list(run)):
+            run_units.extend(_group_segment(segment, min_words, max_words))
 
         # The label is stamped here and nowhere else: this is the only place
         # that sees every chapter at once, so it is the only place that can
@@ -408,6 +371,74 @@ def merge_short_chapters(
         units.extend(run_units)
 
     return units
+
+
+def _unit_segments(run: list) -> list:
+    """`run` cut before every chapter marked UNIT_START_KEY (a mark on the
+    first chapter changes nothing)."""
+    segments = []
+    for chapter in run:
+        if not segments or chapter.get(UNIT_START_KEY):
+            segments.append([])
+        segments[-1].append(chapter)
+    return segments
+
+
+def _group_segment(run: list, min_words: int, max_words: int) -> list:
+    """merge_short_chapters' grouping of one volume segment, unlabelled."""
+    current = None
+    run_units = []
+    for chapter in run:
+        # Never carry a unit past max_words. The loop below emits
+        # as soon as it reaches min_words, so a piece just under the cap
+        # merged with a small neighbour lands over it -- measured as 41 of
+        # 95 units, worst 1.49x, after the split itself was fixed. Closing
+        # a unit slightly under min_words costs some LLM efficiency;
+        # exceeding max_words cost unrecoverable Phase A failures, so the
+        # cap wins when the two conflict.
+        if (current is not None
+                and current["word_count"] + chapter["word_count"] > max_words):
+            run_units.append(current)
+            current = None
+        if current is None:
+            current = {
+                "start": chapter["start"],
+                "end": chapter["end"],
+                "heading": chapter["heading"],
+                "word_count": chapter["word_count"],
+                "chapter_indices": [chapter["index"]],
+                "_members": [chapter],
+            }
+        else:
+            current["end"] = chapter["end"]
+            current["heading"] += f" + {chapter['heading']}"
+            current["word_count"] += chapter["word_count"]
+            current["chapter_indices"].append(chapter["index"])
+            current["_members"].append(chapter)
+
+        if current["word_count"] >= min_words:
+            run_units.append(current)
+            current = None
+
+    if current is not None:
+        over_cap = (run_units
+                    and run_units[-1]["word_count"] + current["word_count"] > max_words)
+        if run_units and not over_cap:
+            prev = run_units[-1]
+            prev["end"] = current["end"]
+            prev["heading"] += f" + {current['heading']}"
+            prev["word_count"] += current["word_count"]
+            prev["chapter_indices"].extend(current["chapter_indices"])
+            prev["_members"].extend(current["_members"])
+        else:
+            # A volume (or a segment after a unit_start mark) too short to
+            # reach min_words on its own stays its own undersized unit rather
+            # than being absorbed backwards -- absorbing it would merge two
+            # books into one unit, or reopen a finished one. A trailing
+            # group that would push the previous unit over max_words is
+            # kept separate for the same reason.
+            run_units.append(current)
+    return run_units
 
 
 def _without_skipped(unit: dict) -> list:
@@ -457,10 +488,17 @@ def with_skipped(chapters: list, keys) -> list:
 
 
 def carry_skips(old: list, new: list) -> list:
-    """Re-detection writes a fresh chapter list: keep the reader's skips on
-    the chapters that are still there -- same book, number and heading."""
-    same = {(*_chapter_key(c), c.get("heading")) for c in old if is_skipped(c)}
-    return [{**c, SKIP_KEY: True} if (*_chapter_key(c), c.get("heading")) in same else c for c in new]
+    """Re-detection writes a fresh chapter list: keep the reader's skips, and
+    the UNIT_START_KEY marks that hold finished units' labels, on the chapters
+    that are still there -- same book, number and heading."""
+    def key(c):
+        return (*_chapter_key(c), c.get("heading"))
+    flags = {}
+    for c in old:
+        for flag in (SKIP_KEY, UNIT_START_KEY):
+            if c.get(flag):
+                flags.setdefault(key(c), {})[flag] = True
+    return [{**c, **flags[key(c)]} if key(c) in flags else c for c in new]
 
 
 def units_by_volume(units: list) -> dict:

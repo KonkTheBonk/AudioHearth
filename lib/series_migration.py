@@ -33,6 +33,7 @@ from pathlib import Path
 import audio_backend
 import character_modeling
 import fileio
+import script_enhancement
 import vault
 
 # Must resolve to exactly narration._OUTPUT_ROOT: a rename here that lands
@@ -114,12 +115,80 @@ def _stage_renames(vault_path: Path, book_name: str, label_map: dict) -> tuple:
         stage(book_dir / f"Chapter {old}", book_dir / f"Chapter {new}")
         stage(book_dir / "script" / f"Chapter {old}.json", book_dir / "script" / f"Chapter {new}.json")
         stage(book_dir / "script" / f"Chapter {old}.json.hash", book_dir / "script" / f"Chapter {new}.json.hash")
+        for layer in _rewrite_layer_dirs(vault_path, book_name):
+            stage(layer / f"Chapter {old}.json", layer / f"Chapter {new}.json")
         for narration, clips in _audio_trees(vault_path, book_name):
             stage(narration / f"Chapter {old}.manifest.json", narration / f"Chapter {new}.manifest.json")
             stage(narration / f"Chapter {old}.wav", narration / f"Chapter {new}.wav")
             stage(clips / old, clips / new)
 
     return renames, conflicts
+
+
+def _rewrite_layer_dirs(vault_path: Path, book_name: str) -> list:
+    """Every folder of per-chapter rewrite files (`Chapter <label>.json`):
+    accepted and pending patches of each scope, the vocal-events layer and the
+    old enhanced scripts. A relabel that missed them left a unit's accepted
+    rewrites under a label nothing computes any more -- the edits silently
+    stopped reaching narration."""
+    dirs = [script_enhancement.patch_dir(vault_path, book_name, state, scope)
+            for scope in script_enhancement.SCOPES for state in ("accepted", "pending")]
+    dirs.append(script_enhancement.events_layer_file(vault_path, book_name, "x").parent)
+    dirs.append(script_enhancement.enhanced_dir(vault_path, book_name))
+    return dirs
+
+
+def _relabel_rewrite_layers(vault_path: Path, book_name: str, label_map: dict) -> int:
+    """After the renames: the labels written INSIDE the rewrite layers -- each
+    patch file's own "label", the pending run's `_covered.json` lists, and the
+    chapter span of every prompt. Returns how many files changed."""
+    changed = 0
+
+    def rewrite(path: Path, edit) -> None:
+        nonlocal changed
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if edit(data):
+            fileio.atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
+            changed += 1
+
+    def own_label(data):
+        if isinstance(data, dict) and data.get("label") in label_map:
+            data["label"] = label_map[data["label"]]
+            return True
+        return False
+
+    def label_list(data):
+        if not isinstance(data, list) or not any(label in label_map for label in data):
+            return False
+        data[:] = [label_map.get(label, label) for label in data]
+        return True
+
+    def spans(data):
+        hit = False
+        for prompt in data if isinstance(data, list) else []:
+            span = prompt.get("span") if isinstance(prompt, dict) else None
+            for end in ("from", "to"):
+                if isinstance(span, dict) and span.get(end) in label_map:
+                    span[end] = label_map[span[end]]
+                    hit = True
+        return hit
+
+    for layer in _rewrite_layer_dirs(vault_path, book_name):
+        for new in set(label_map.values()):
+            path = layer / f"Chapter {new}.json"
+            if path.is_file():
+                rewrite(path, own_label)
+    for scope in script_enhancement.SCOPES:
+        path = script_enhancement._covered_path(vault_path, book_name, scope)
+        if path.is_file():
+            rewrite(path, label_list)
+    path = script_enhancement.prompts_path(vault_path, book_name)
+    if path.is_file():
+        rewrite(path, spans)
+    return changed
 
 
 def plan_migration(vault_path: Path, book_name: str, text: str, chapters: list) -> dict:
@@ -287,6 +356,7 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
     for note in sorted((book_dir / "Characters").glob("*.md")):
         fileio.atomic_write_text(note, _rewrite_labels_in_text(note.read_text(encoding="utf-8"), label_map))
         rewritten += 1
+    rewritten += _relabel_rewrite_layers(vault_path, book_name, label_map)
 
     refreshed = _refresh_reuse_hashes(vault_path, book_name)
     if progress_callback:
