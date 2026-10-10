@@ -3,11 +3,13 @@
 # "the container", `down` stops it (unless FAKE_STUCK=1: a container that will
 # not go).
 state="$FAKE_STATE"
+echo "compose $*" >> "${FAKE_STATE}.calls"
+if [ "$FAKE_UNAVAILABLE" = 1 ]; then echo 'Error: permission denied accessing engine' >&2; exit 125; fi
 case " $* " in
   *" up "*)
     FAKE_CONTAINER=1 FAKE_INSTANCE="c$RANDOM" setsid node "$(dirname "$0")/../fake-server.js" "$FAKE_PORT" >/dev/null 2>&1 &
-    echo $! > "$state"; echo "audiobook-studio" ;;
+    echo $! > "$state"; printf '%064x\n' "$RANDOM" > "${state}.id"; echo "audiobook-studio" ;;
   *" down "*)
-    if [ "$FAKE_STUCK" = 1 ]; then echo "Error: container is stuck" >&2; exit 125; fi
-    [ -f "$state" ] && kill "$(cat "$state")" 2>/dev/null; rm -f "$state"; echo "down" ;;
+    if [ "$FAKE_STUCK" = 1 ] || [ "$FAKE_DOWN_FAILED" = 1 ]; then echo "Error: container is stuck" >&2; exit 125; fi
+    [ -f "$state" ] && kill -- "-$(cat "$state")" 2>/dev/null; rm -f "$state"; echo "down" ;;
 esac

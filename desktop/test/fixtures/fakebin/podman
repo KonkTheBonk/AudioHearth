@@ -3,13 +3,17 @@
 # the stderr noise the real one prints on this machine. FAKE_INSPECT=garbage:
 # an answer that is neither true nor false (a podman too busy to say).
 echo 'level=warning msg="Error descending into path /dev/vboxusb"' >&2
+echo "$*" >> "${FAKE_STATE}.calls"
+if [ "$FAKE_UNAVAILABLE" = 1 ]; then echo 'Error: permission denied accessing engine' >&2; exit 125; fi
 case "$1" in
   inspect)
+    if [ "$3" = '{{.Id}}' ] && [ -f "$FAKE_STATE" ]; then cat "${FAKE_STATE}.id"; exit 0; fi
     if [ "$FAKE_INSPECT" = garbage ]; then echo "Error: something odd" >&2; exit 125; fi
+    if [ "$FAKE_INSPECT" = false ]; then echo false; exit 0; fi
     if [ -f "$FAKE_STATE" ] && kill -0 "$(cat "$FAKE_STATE")" 2>/dev/null; then echo true
     else echo "Error: no such object: \"audiobook-studio\"" >&2; exit 125; fi ;;
   logs) echo "fake container log" ;;
-  rm) [ "$FAKE_STUCK" = 1 ] && exit 125; [ -f "$FAKE_STATE" ] && kill "$(cat "$FAKE_STATE")" 2>/dev/null; rm -f "$FAKE_STATE" ;;
-  ps) [ -n "$FAKE_MODEL_IDS" ] && echo "$FAKE_MODEL_IDS"; echo "$*" >> "${FAKE_STATE}.calls" ;;
-  stop) echo "$*" >> "${FAKE_STATE}.calls" ;;
+  rm) [ "$FAKE_STUCK" = 1 ] && exit 125; [ -f "$FAKE_STATE" ] && kill -- "-$(cat "$FAKE_STATE")" 2>/dev/null; rm -f "$FAKE_STATE" ;;
+  ps) [ -n "$FAKE_MODEL_IDS" ] && echo "$FAKE_MODEL_IDS"; [ "$FAKE_LIST_FAILED" = 1 ] && exit 125; exit 0 ;;
+  stop) exit 0 ;;
 esac
