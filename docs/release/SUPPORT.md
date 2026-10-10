@@ -1,0 +1,66 @@
+# Support paths and release evidence
+
+Evidence date: **2026-10-10**. Code: `main` at `05491c28631f340b9626a3f8ada4034e4777c8c9`. That includes pipeline PR #82, H2 model integrity (#83), H7 test gate (#85), H6 AppImage sandbox (#87), H3 lifecycle (#88), H1 update recovery (#84) and H4 storage checks (#89). No release candidate is selected by this document. A source path, historical developer run, and fixture test are different kinds of evidence; none substitutes for the [candidate acceptance report](CANDIDATE_ACCEPTANCE.md).
+
+## Support matrix
+
+**Verified release targets: none certified yet.** Linux x86_64/NVIDIA is the intended first clean-machine/AppImage acceptance target. This statement concerns release acceptance, not whether the existing developer installation works.
+
+| Path | Evidence available | Status and missing acceptance |
+|---|---|---|
+| Linux x86_64, NVIDIA, Qwen + seed-vc | Existing README records end-to-end books on a 16 GB RTX 4070 Ti SUPER; `servers/README.md` records developer checks. CUDA manifests, card filtering, Compose/setup and fixtures exist. | Implemented/developer-used; clean install, candidate drivers, packaged sandbox, restart/update and export/listening acceptance not performed. |
+| Linux x86_64, NVIDIA, Breeze | README records a developer serial rendered with Breeze; pinned model/image path and fixtures exist. | Implemented/developer-used; same package/clean-machine gaps. Licence applies to generated outputs; see [NOTICE](../../servers/NOTICE.md). |
+| Linux AMD/ROCm (`gfx1201`) | `servers/README.md` records R9700 developer checks. Manifest/hardware tests select the exact target. | Implemented for listed images; clean-machine/package certification pending. Other gfx targets are not implied. |
+| Multiple cards and mixed NVIDIA/AMD | Compose renders services per card; desktop fixtures cover card filtering and layout. Historical developer evidence uses two cards. | Implemented; exact candidate scheduling/VRAM/workload acceptance pending. No blanket GPU-family support. |
+| Docker + Compose plugin | Wizard runtime/CDI/group checks and generated configuration are fixture-covered. | Implemented; real daemon permissions, GPU access, storage-root measurement and recovery on candidate hosts pending. |
+| Rootless Podman + podman-compose | Wizard/runtime/controller/Compose paths and fake lifecycle tests exist. | Implemented/developer-used; real-engine candidate acceptance pending, including engine failure/unknown stop behavior. |
+| Fedora, Debian/Ubuntu, Arch families | `engine.js` selects guidance by OS family; synthetic prerequisite tests exist. | Guided commands implemented; host package/runtime/bootstrap acceptance pending. No certified distribution/version range. |
+| Worker role and remote cards | Agent, token, mirrored project roots and separate wizard role exist. | Implemented; real reconnect/reboot/update and two-project isolation acceptance pending. Token handling is not a substitute for host/network acceptance. |
+| Protected read-only web sharing | `web/access.py` implements password/link and read-only controls. | Implemented; the public identity boundary (H5) is not done, and protected desktop adoption needs it plus acceptance. |
+| AppImage on Linux | `desktop/package.json` has an AppImage build target; the project-owned launcher checks the sandbox on every launch and asks before continuing without it (H6, 19 fixture tests); `build/verify-appimage.cjs` checks the packaged launcher. Historical prerelease assets exist. | Build path and sandbox handling implemented; mounted-launch acceptance on allowed and blocked hosts, and FUSE, pending. |
+| Source web / Electron development | `run.sh`, Python dependencies and desktop scripts inspected. | Documented development route; no fresh dependency install/server launch recorded. Does not install a runtime for users. |
+| CPU-only full wizard installation | Wizard requires compatible cards and selected LLM/TTS kinds. | No certified CPU-only wizard route. External endpoints/source experiments do not establish one. |
+| Windows, macOS, Linux ARM64 | Baseline runtime uses Linux paths/tools and package target is Linux. | Deferred/no certified installation route. Do not advertise compatibility from Electron alone. |
+
+Historical evidence above is retained from tracked documentation, not remeasured by this worker. Hardware scan tests use invented cards; test names referring to a laptop/workstation are fixtures. Sizes in manifests and batch/VRAM figures from the development machine are estimates/evidence for those inputs, not constants for every release or machine.
+
+## Distribution visibility
+
+Read-only checks on 2026-10-10 used the existing GitHub access, without login or publication changes:
+
+- GitHub repository API reported `private: true`, `visibility: private` for [KonkTheBonk/Audiobook-Studio](https://github.com/KonkTheBonk/Audiobook-Studio).
+- The [release inventory](https://github.com/KonkTheBonk/Audiobook-Studio/releases) returned prereleases. `v0.4.1` was published on 2026-10-10 and had no GitHub assets; `v0.3.5` listed `Audiobook-Studio-0.3.5-x86_64.AppImage`. These historical artifacts are not an integrated hardening candidate.
+- `releases/latest` returned HTTP 404; the inventory still listed prereleases. A 404 does not prove that no releases exist.
+- An anonymous Docker Registry V2 `HEAD` of `konkthebonk/audiobook-studio:channel`, using only an anonymously obtained registry token, returned HTTP 401. No saved engine credentials, login, image pull or container were used. Anonymous channel access was not established. This check does not prove the access state of every digest/model-server image or whether authorized users can download them.
+
+The implemented updater uses `docker.io/konkthebonk/audiobook-studio:channel` and image-carried release/AppImage files, not GitHub's latest release. Source `desktop/package.json` and `servers/images.json` may lag registry metadata; do not select a candidate from a version label alone. Record the candidate commit, AppImage SHA-256, image digests and exact model manifest. Bootstrap access to an artifact and authorized registry pulls remains a maintainer/user prerequisite.
+
+## Hardening status
+
+Merged means implemented and covered by fixture tests in the gate below; it does not mean accepted on a real machine. Rows marked pending have no merged code.
+
+| Item | State on `main` | Still needed |
+|---|---|---|
+| H1 update recovery | Merged. Recovery record before any change; Retry, Check for updates, relaunch and setup all resume the same target; release stamped only after startup, health and smoke pass; disabled services re-read each attempt, custom presets kept. | Packaged run of the template's C5 (fail after Compose write, after recreate, during health/smoke; retry in-session and after restart), including worker role. |
+| H2 model integrity + repair UI | Merged. Pinned checksums, resumable `.part` downloads; setup's **Verify and repair** passes `forceVerify: true`, one model operation at a time. | C4 with production-size models. A repair entry for a finished install that does not go through Install again. |
+| H3 lifecycle | Merged. Ownership kept when a stop can't be confirmed; descendants of `run.sh` stopped; a server left running by the other mode (checkout vs stack) blocks a second start with the command to stop it. | B2 on a real engine. |
+| H4 storage | Merged. Per-location capacity on the actual filesystems (models, images, engine temp/runtime, books), shared disks summed, unknown reported as unknown; setup blocks a known shortage, and every update checks first. | C3 on real separate disks; Docker containerd stores stay unknown. |
+| H5 identity boundary | Pending. | Minimal unauthenticated discovery with protected details; container health and desktop adoption without spoofable header trust; B3. |
+| H6 sandbox | Merged. A blocked sandbox is a strong recommendation: the user picks fix / check again / continue (with **Never ask me again**) / quit; nothing starts before the answer. | C1 on allowed and blocked hosts. |
+| H7 regression gate | Merged. `scripts/run_hardening_tests.py`; `npm test` runs `node --test test/*.test.js`. | A CI run when one is wanted (workflow is dispatch-only). |
+| C0 interrupted voice transfer | Pending. A transfer left `pending` by a restart has no Retry (only `failed` does). | Truthful recovery of an idle `pending` transfer without duplicating an active one; D6. |
+| Graphical prerequisite bootstrap | Not planned for this batch. The wizard only shows runtime/toolkit/group commands. | Separate OS-specific work. |
+| Settings file location | Resolved, no change needed. The server reads `state/web/config.json`, which setup and updates never write. Setup's `state/config.json` is unused by the server: the projects root comes from `AUDIOBOOK_PROJECTS_ROOT`. | Optionally stop generating the unused file. |
+
+Release publishing and channel changes are separate authorized actions. Merging a hardening PR does not certify a release.
+
+## Test evidence
+
+On `main` at `05491c2` (tested at the identical tree `b758a6a`, 2026-10-10, in a cloud container with no GPU or container engine):
+
+- `scripts/run_hardening_tests.py`: **16 of 16 checks passed**, exit 0, on Python 3.13 and Node 22.22. The checks are 13 Python fixtures, the prerequisite checks and the desktop suite.
+- `(cd desktop && npm test)`: **187 passed**, 0 failed, 0 skipped.
+
+**No GPU, model service, real container engine, AppImage build or launch was involved.** The hardware, package, real-model and clean-machine rows in the [candidate template](CANDIDATE_ACCEPTANCE.md) remain NOT RUN.
+
+H8's original audit, on the earlier baseline `4430895`, ran 60 desktop fixtures (pass). `npm test` failed there with `MODULE_NOT_FOUND`, because the script then used the directory form `node --test test/`. H7 fixed the script. GitHub and anonymous registry checks under [visibility](#distribution-visibility) read only metadata.
