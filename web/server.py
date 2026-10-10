@@ -3515,6 +3515,7 @@ def get_characters():
         characters, inserted = character_modeling.ensure_narrator(characters)
         if inserted:
             fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
+    _voice_transfer_retry_state(name, characters)
     stats = _character_stats(characters, name)
     # Enriched from an age/sex the identity no longer has: Enrich redoes them.
     stats["stale_enrichment"] = [i for i, c in enumerate(characters) if voice_enrichment.enriched_age_is_stale(c)]
@@ -4804,10 +4805,24 @@ def merge_characters(req: MergeRequest):
 
 # A voice transfer that has not finished, on the character receiving it:
 # {"from": <source name>, "status": "pending" | "failed", "error"?}. Cleared
-# when the clips are in place; a failed one is retried from the Cast tab
+# when the clips are in place; an idle pending or failed one is retried from the Cast tab
 # (POST /api/characters/voice-transfer/retry). The seed and design are
 # already on the character -- only the clips are missing.
 PENDING_VOICE = "voice_transfer"
+
+
+def _voice_transfer_retry_state(book: str, characters: list) -> None:
+    """Annotate the response, leaving the persisted unfinished marker intact.
+
+    Jobs do not survive server exit. A pending marker alone cannot prove
+    copying is still running. Any live job for the book blocks retry; the
+    retry route reserves the book again rather than trusting this snapshot.
+    """
+    idle = not jobs.active_for_book(book)
+    for character in characters:
+        marker = character.get(PENDING_VOICE)
+        if marker:
+            character[PENDING_VOICE] = {**marker, "retryable": idle}
 
 
 def _has_clips(book: str, name: str) -> bool:
@@ -4875,16 +4890,25 @@ class VoiceTransferRetry(BaseModel):
 def retry_voice_transfer(req: VoiceTransferRetry):
     book = config.book_name()
     path = _characters_path(book)
-    cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
-    target = next((c for c in cast if c.get("name") == req.name), None)
-    marker = (target or {}).get(PENDING_VOICE)
-    if not marker:
-        raise HTTPException(404, f"{req.name!r} has no voice transfer to retry.")
-    if not _has_clips(book, marker["from"]):
-        raise HTTPException(409, f"{marker['from']!r} has no clips left to copy -- generate {req.name}'s voice instead.")
-    outcome = {"transfer": (marker["from"], req.name)}
+    outcome = {}
+
+    def prepare():
+        # Re-read only after reservation, under the cast lock: another retry
+        # may have finished and cleared the marker since the UI loaded it.
+        with fileio.path_lock(path):
+            cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+            target = next((c for c in cast if c.get("name") == req.name), None)
+            marker = (target or {}).get(PENDING_VOICE)
+            if not marker:
+                raise HTTPException(404, f"{req.name!r} has no voice transfer to retry.")
+            if not _has_clips(book, marker["from"]):
+                raise HTTPException(409, f"{marker['from']!r} has no clips left to copy -- generate {req.name}'s voice instead.")
+            outcome["transfer"] = (marker["from"], req.name)
+            target[PENDING_VOICE] = {"from": marker["from"], "status": "pending"}
+            fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
+
     job_id = _start_job(_voice_transfer_job(book, outcome), book, kind="voice_import",
-                        prepare=lambda: _set_voice_transfer(book, req.name, {"from": marker["from"], "status": "pending"}))
+                        prepare=prepare)
     return {"job_id": job_id}
 
 

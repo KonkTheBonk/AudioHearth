@@ -1,7 +1,34 @@
 # Codex project memory — Audiobook Studio
 
-Updated: 2026-10-10. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
+Updated: 2026-10-11. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
+
+## C0/H5 authorization and integration — 2026-10-11
+
+User now explicitly authorizes C0 and H5 publication and merge after coordinator review, superseding the earlier
+H5 keep-local instruction and resolving C0 publication scope. Both are being integrated on `57a96f6` in
+`codex/c0-h5-integration`; consult the batch ledger for final merge/test evidence. H5 is a regression-only
+identity change. The owner reports having verified the new server/client functionality in 0.4.2; do not extend
+that statement to unreported clean-machine, sandbox, or failure-recovery scenarios.
+
+Coordinator validation on 2026-10-11: `scripts/run_hardening_tests.py` passed **19/19 checks**, including
+**202 desktop tests**, **9 C0 recovery tests**, **7 H5 boundary tests**, and the fixture-listener revocation
+regression. Python 3.14 / Node 24.21.0; logs retained locally at `/tmp/c0-h5-gate` (not a durable artifact).
+No GPU, real model/worker, container engine, AppImage launch, or release publication was involved.
+Review found no remaining merge blockers; user-authorized PR publication/merge follows with an exact-head guard.
+
+## Latest reconciliation — 2026-10-11
+
+Main/origin are `57a96f6`; GitHub has no open PRs. Claude merged H1/H3/H4/H6/H7/H8 (#84–#89),
+then role switching (#90) and release automation (#91–#92). C0 `db3306c` and H5 `5bcb199` remain local,
+not integrated; H5's explicit keep-local instruction persists. Its worker change is regression coverage, not a
+production identity fix. See [current batch reconciliation](BATCH_STATUS.md) for heads, evidence and remaining work.
+GitHub v0.4.2 is a published prerelease with AppImage 0.3.6; metadata matches servers/channel.json.
+No fresh tests, GPU probes, services or publication were triggered during this reconciliation. Claude's reported
+fixture passes do not establish clean-machine/package acceptance. All such acceptance remains unrecorded.
+The sandbox policy now permits user-approved continuation (PR #87 owner-requested revision); historical
+fail-closed wording is superseded. H4 update preflight and H2 setup repair UI are integrated; settings-path concern
+was resolved without a server change. Earlier pending-PR statuses below are historical, not current instructions.
 
 ## User preferences and role
 

@@ -96,7 +96,7 @@ deliberately excluded. The runner/CI target Linux, consistent with this hardenin
 ## Isolation audit and limits
 
 The selected Python tests use synthetic strings, temporary files, stubs for generation, and
-in-memory ASGI TestClient calls. They never need an actual HTTP socket. C0 proposal API tests finish
+in-memory ASGI TestClient calls. H5 additionally checks the actual desktop HTTP probe against its own ephemeral listener. C0 proposal API tests finish
 real in-process jobs; their ordinary idle callback would try to unload model services. The runner's
 Python import hook stubs only `jobs._release_gpu_when_idle` when `jobs` is first loaded, after a test
 has set its own environment. GPU idle cleanup behavior is therefore excluded from this fixture gate.
@@ -114,7 +114,9 @@ update notifier. Only the resolved Python, Node and npm executables are reused. 
 is a shim to the selected interpreter, so the Compose parser uses the same PyYAML installation.
 
 Python `sitecustomize` blocks socket connects, DNS resolution and datagram sends, including loopback
-and Unix sockets. Node's preload blocks non-loopback TCP and Unix sockets outside the temporary
+and Unix sockets by default. H5 registers the socket object of its own temporary loopback
+listener: only that live address may be resolved/connected to, and closing/unregistering it revokes
+access. An unregistered loopback service remains blocked. Node's preload blocks non-loopback TCP and Unix sockets outside the temporary
 fixture tree. Desktop fake HTTP servers and child-process lifecycle fixtures use loopback listeners
 on synthetic ports; the controller fixtures use temporary Unix sockets. Existing desktop engine
 commands are injected fakes or repository fake executables. A fallback PATH supplies rejecting

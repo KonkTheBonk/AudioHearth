@@ -264,8 +264,10 @@ function inspector(i) {
       ${isMain(c) ? `<button class="btn ghost" data-ro-ok data-goto="voices">Open voice →</button>` : ""}</div>
     ${c.voice_transfer ? `<div class="insp-sec row"><span class="small" style="flex:1;color:var(--warn)">${c.voice_transfer.status === "failed"
         ? `Copying ${esc(c.voice_transfer.from)}'s clips to this character failed: ${esc(c.voice_transfer.error || "")}. The seed and design are already here; only the clips are missing.`
-        : `${esc(c.voice_transfer.from)}'s clips are being copied to this character.`}</span>
-      ${c.voice_transfer.status === "failed" ? `<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
+        : c.voice_transfer.retryable
+        ? `${esc(c.voice_transfer.from)}'s clips still need to be copied to this character. No job is running for this book; retry to finish the copy.`
+        : `${esc(c.voice_transfer.from)}'s clips are pending while a job is running for this book. Refresh when it finishes.`}</span>
+      ${c.voice_transfer.retryable ? `<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
     <div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
         ? "The next extraction re-derives this character's age, sex and description from the text, once. The name and voice stay."
         : "Frozen: extraction adds aliases and chapters but never changes the name, age, sex or voice."}</span>
@@ -1275,7 +1277,8 @@ document.addEventListener("input", e => {
 
 on("job-done", async ({ kind }) => {
   if (!root?.isConnected) return;
-  if (["extract", "enrich", "extend_directions", "reconsolidate", "vocal_events", "chunk", "resolve_speakers", "orphan_speakers"].includes(kind) && BUILT[tab]?.refresh) {
+  const waitingForClips = tab === "cast" && cast.characters.some(c => c.voice_transfer);
+  if ((waitingForClips || ["extract", "enrich", "extend_directions", "reconsolidate", "vocal_events", "chunk", "resolve_speakers", "orphan_speakers"].includes(kind)) && BUILT[tab]?.refresh) {
     await BUILT[tab].refresh(); draw();
   }
 });

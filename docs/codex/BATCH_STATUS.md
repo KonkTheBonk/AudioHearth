@@ -1,5 +1,60 @@
 # Codex hardening batch — 2026-10-10
 
+## C0/H5 integration — 2026-10-11
+
+The user explicitly authorized reviewing, publishing and merging both local deliverables, superseding H5's
+keep-local choice and resolving C0's earlier publishing authorization. Coordinator integration branch
+`codex/c0-h5-integration` starts at `57a96f6`; both original worker commits are preserved as separate commits.
+C0 needs no production correction after review. H5 preserves the existing protected identity contract; its
+regression file is now selected by the gate, with a narrowly registered fixture listener and a regression
+for revoked listener access. No live model/GPU/engine is needed. This section supersedes local-only statuses below.
+
+The owner reports verifying 0.4.2's new server/client functionality. This is useful user acceptance evidence;
+it does not claim that every clean-machine, failure-injection or packaged-sandbox checklist row was executed.
+
+Coordinator validation on 2026-10-11: `scripts/run_hardening_tests.py` passed **19/19 checks**, including
+**202 desktop tests**, **9 C0 recovery tests**, **7 H5 boundary tests**, and the fixture-listener revocation
+regression. Python 3.14 / Node 24.21.0; logs retained locally at `/tmp/c0-h5-gate` (not a durable artifact).
+No GPU, real model/worker, container engine, AppImage launch, or release publication was involved.
+Review found no remaining merge blockers; user-authorized PR publication/merge follows with an exact-head guard.
+
+## Current reconciliation — 2026-10-11
+
+This section supersedes the historical delivery/launch statuses below. Read-only coordinator inspection found
+local `main` and fetched `origin/main` at `57a96f6`, initially clean, and no open GitHub PRs. Claude reviewed,
+amended and merged all six batch PRs; the coordinator has not independently re-tested these new heads.
+
+| Task | Current delivery | Remaining work |
+|---|---|---|
+| H1 | #84 merged, head `7070101` | Integrated/package update-failure acceptance |
+| H3 | #88 merged, head `7b926d3` | Real-engine stop/ownership acceptance |
+| H4 | #89 merged, head `b758a6a` | Real storage acceptance; direct-update preflight integration is now present |
+| H6 | #87 merged, head `425bc9c` | Allowed/blocked-host packaged sandbox acceptance |
+| H7 | #85 merged, head `b0f112b` | Independent current-candidate fixture run; CI is manual |
+| H8 | #86 merged, head `05018cd` | Refresh release evidence and fill an actual candidate report |
+| C0 | Local `db3306c`, no PR, absent from main | Review interrupted-transfer recovery and resolve publishing authorization |
+| H5 | Local `5bcb199`, no PR, absent from main | Review regression-only change; human keep-local instruction remains |
+
+H5's worker found the proposed identity exposure did not reproduce and changed tests/docs only. Do not treat
+its absence as proof of a current production vulnerability; support docs still describe the original proposed fix.
+C0's idle-pending recovery is still absent from server/UI. Both local commits remain preserved.
+
+Additional merged work: #90 adds launch-time/in-session Studio/worker role switching; #91 and #92 add
+`servers/tools/ship.py` and GitHub release creation. Role switching and release orchestration deserve explicit
+integration/recovery review alongside the original batch. Never run ship.py as a status-check command.
+The #87 comment records the owner's sandbox-policy change: recommend sandboxing, offer informed continuation
+and a remembered choice. The original fail-closed acceptance text is superseded by this product decision.
+
+GitHub confirms prerelease v0.4.2 with AppImage 0.3.6 (124,775,709 bytes), SHA-256
+`1d24db64b8ee1fd7d5398f5ca0719a716ace912ca4f1f11d9fbb486d937c84d4`, matching tracked channel metadata.
+This verifies release metadata, not artifact execution, registry access or clean-install acceptance.
+Claude reports 202 desktop tests and a 16-step gate for #90, and 10 ship tests / 17-step gate for #92.
+These are reported results, not fresh coordinator runs. The candidate acceptance file is still a NOT RUN template.
+
+Prior integration questions resolved in code/docs: H4 checks each update attempt; H2 full verification is wired
+into setup's Verify and repair; server settings live in state/web/config.json, which setup does not overwrite.
+Remaining usability work includes repair for an already-finished install and graphical prerequisite bootstrap.
+
 All eight workers launched with GPT-6.1 Sol, high reasoning effort, separate managed worktrees, and common base `4430895a022a5d90593dc47a0ab4831f9dd4ac60`.
 
 **Review barrier:** wait until all eight initial handoffs are complete before reviewing, approving, or merging any PR. Callback receipt is not review approval. Track status and clarify scope meanwhile. Integrate in dependency order afterwards. H2 is already merged and is not part of this barrier.

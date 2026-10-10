@@ -1,6 +1,6 @@
 # Candidate acceptance report template
 
-Copy this template into a report for **one exact integrated candidate**. This file is a checklist, not a pass report. The docs describe `main` at `05491c28631f340b9626a3f8ada4034e4777c8c9` (2026-10-10); H5, the C0 follow-up and all hardware/package acceptance are pending. See [hardening status](SUPPORT.md#hardening-status). Leave unperformed checks as **NOT RUN**, never inferred PASS. Link evidence for each result; record BLOCKED/FAIL and the exact reason when applicable.
+Copy this template into a report for **one exact integrated candidate**. This file is a checklist, not a pass report. The docs describe `main` at `05491c28631f340b9626a3f8ada4034e4777c8c9` (2026-10-10); the C0/H5 source follow-up is now implemented with fixture coverage (see the batch ledger), while hardware/package acceptance remains unrecorded. The owner separately reports verifying 0.4.2 server/client functionality. See [hardening status](SUPPORT.md#hardening-status). Leave unperformed checks as **NOT RUN**, never inferred PASS. Link evidence for each result; record BLOCKED/FAIL and the exact reason when applicable.
 
 ## Candidate and lab record
 
