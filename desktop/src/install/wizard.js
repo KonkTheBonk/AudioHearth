@@ -19,6 +19,7 @@ const deploy = require("./deploy");
 const models = require("./models");
 const smoke = require("./smoke");
 const updates = require("./update");
+const storage = require("./storage");
 const { defaultSocketPath } = require("../controller");
 
 const STEPS = ["role", "hardware", "engine", "folders", "install", "models", "check", "done"];
@@ -136,7 +137,7 @@ class Wizard {
     return this.save({ step: "folders" });
   }
 
-  folders({ installDir, booksDir }) {
+  async folders({ installDir, booksDir, advance = true }) {
     // A worker has no books: its servers serve a mirror the agent fills.
     if (this.worker && installDir && path.isAbsolute(installDir)) booksDir = path.join(installDir, "mirror");
     for (const [label, dir] of [["install", installDir], ["books", booksDir]]) {
@@ -145,14 +146,18 @@ class Wizard {
     if (path.resolve(installDir) === path.resolve(booksDir)) throw new Error("Use two different folders.");
     fs.mkdirSync(installDir, { recursive: true });
     fs.mkdirSync(booksDir, { recursive: true });
-    const sizes = this.sizes();
-    const free = fs.statfsSync(installDir);
-    const freeBytes = free.bavail * free.bsize;
-    const need = sizes.models + sizes.images;
-    if (freeBytes < need) {
-      throw new Error(`The install folder's disk has ${(freeBytes / 1e9).toFixed(0)} GB free; the models and images need about ${(need / 1e9).toFixed(0)} GB.`);
-    }
-    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), step: "install" });
+    const capacity = await this.storagePreflight({ installDir, booksDir });
+    return this.save({ installDir: path.resolve(installDir), booksDir: path.resolve(booksDir), storage: capacity,
+      foldersError: capacity.messages.join("\n") || null, step: advance && capacity.status !== "insufficient" ? "install" : "folders" });
+  }
+
+  // Public to update orchestration too: H1 owns update() and can call this
+  // before its first mutation. Always refresh, rather than trust saved capacity.
+  async storagePreflight({ installDir = this.state.installDir, booksDir = this.state.booksDir } = {}) {
+    const refs = new Set(this.refs());
+    return storage.preflight({ engine: this.state.engine, installDir, booksDir, worker: this.worker,
+      images: (this.images.images || []).filter(i => refs.has(i.ref)),
+      files: models.files({ models: this.images.models }, this.kinds(), path.join(installDir, "models")) });
   }
 
   // A worker's token: kept across re-runs (a main machine that added this
@@ -177,6 +182,9 @@ class Wizard {
   // pull leaves `needsLogin` set (the page shows the login command).
   async install() {
     const { engine, installDir } = this.state;
+    const capacity = await this.storagePreflight();
+    this.save({ storage: capacity });
+    if (capacity.status === "insufficient") return this.save({ installError: capacity.messages.join("\n"), needsLogin: null });
     const rendered = compose.render(this.plan());
     const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
     // Installing again (an update): a web-app container left from before
@@ -241,11 +249,17 @@ class Wizard {
     return [...new Set([studio, ...rest])];
   }
 
-  async downloadModels() {
+  async downloadModels({ forceVerify = false } = {}) {
+    if (this.abort) throw new Error("A model download or repair is already running.");
     this.abort = new AbortController();
     try {
+      const capacity = await this.storagePreflight();
+      this.save({ storage: capacity });
+      if (capacity.status === "insufficient") return this.save({ modelsError: capacity.messages.join("\n"), step: "models" });
+      this.abort.signal.throwIfAborted();
       const r = await models.download({ lock: { models: this.images.models }, kinds: this.kinds(),
         modelsDir: path.join(this.state.installDir, "models"), signal: this.abort.signal,
+        forceVerify: forceVerify === true,
         onProgress: p => this.emit("setup:progress", { phase: "models", ...p }) });
       return this.save({ modelsError: r.ok ? null : r.failed.join("\n"), step: r.ok ? "check" : "models" });
     } finally {
@@ -273,6 +287,18 @@ class Wizard {
     const { engine, installDir } = this.state;
     let pending = this.state.updatePending;
     if (pending && pending.version !== 1) throw new Error("This update's recovery record is not supported by this app.");
+    // Space first, before the journal or any pull: an update that cannot fit
+    // fails with nothing changed. The same check as setup (storage.js), on the
+    // release being installed; capacity it cannot measure lets it continue, as
+    // setup does, and says so.
+    const capacity = await this.storagePreflight();
+    this.save({ storage: capacity });
+    if (capacity.status === "insufficient") {
+      throw Object.assign(new Error(`Not enough disk space for this update.\n${capacity.messages.join("\n")}`), { storage: capacity });
+    }
+    if (capacity.status === "unknown") {
+      onProgress({ phase: "storage", message: "Some storage capacity could not be measured; continuing without that check." });
+    }
     if (!pending) {
       const rendered = compose.render(this.plan());
       const diff = updates.changes(rendered, installDir);

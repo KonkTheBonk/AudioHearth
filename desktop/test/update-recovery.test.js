@@ -12,6 +12,7 @@ const deploy = require("../src/install/deploy");
 const models = require("../src/install/models");
 const smoke = require("../src/install/smoke");
 const updates = require("../src/install/update");
+const storage = require("../src/install/storage");
 
 const images = release => ({ release, app_version: "0.3.5", models: [], images: [
   { kind: "studio", ref: "localhost/studio:old" },
@@ -58,6 +59,9 @@ function fixture(t, { kind = "breeze", role = "studio", next = replace("0.3.6", 
   t.mock.method(deploy, "waitHealthy", async ports => { calls.push(["health", Object.keys(ports)]); return { ok: true }; });
   t.mock.method(deploy, "getJson", async () => { calls.push(["ping"]); return { status: 200, body: { app: "audiobook-worker" } }; });
   t.mock.method(models, "download", async options => { assert.equal(options.modelsDir, path.join(installDir, "models")); calls.push(["models"]); return { ok: true }; });
+  // The update's space check (H4): sufficient unless a test says otherwise.
+  const capacity = { status: "sufficient", messages: [], disks: [], unknown: [], lanes: [] };
+  t.mock.method(storage, "preflight", async () => { calls.push(["storage"]); return capacity; });
   t.mock.method(smoke, "run", async options => {
     assert.equal(options.booksDir, booksDir);
     calls.push(["smoke", options.services.map(c => c.service)]);
@@ -258,7 +262,7 @@ test("corrupt disabled-service state fails closed instead of starting disabled m
   fs.writeFileSync(path.join(f.installDir, "state/services.json"), "{bad");
   await assert.rejects(f.load().update(f.callbacks), /Could not read state\/services/);
   assert.equal(f.install().release, "0.3.5");
-  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.calls, [["storage"]], "only the read-only space check ran");
 });
 
 test("seed-vc-only update supplies its Qwen smoke dependency without recreating Qwen", async t => {
@@ -376,4 +380,34 @@ test("worker startup cannot reuse a stale status or swallow an update failure", 
   await assert.rejects(mainFunction("startWorker", context)({ engine: "podman", compose: "fixture.yaml", installDir: "/tmp/fixture", agentPort: 8700 },
     { forUpdate: true }), /worker agent did not answer/);
   assert.equal(context.workerStatus, null);
+});
+
+test("an update that cannot fit fails before the journal, pulls or file writes", async t => {
+  const f = fixture(t);
+  storage.preflight.mock.mockImplementation(async () => {
+    f.calls.push(["storage"]);
+    return { status: "insufficient", messages: ["Engine images (/var/lib/containers) share a disk with 1.0 GB free; estimated additional requirement is 9.0 GB."],
+      disks: [], unknown: [], lanes: [] };
+  });
+  const w = f.load();
+  await assert.rejects(w.update(f.callbacks), err => err.storage && /Not enough disk space[\s\S]*1\.0 GB free/.test(err.message));
+  assert.deepEqual(f.calls, [["storage"]], "nothing ran after the check");
+  assert.equal(f.pending(), undefined, "no journal: there is nothing to resume");
+  assert.equal(f.install().release, "0.3.5");
+  assert.throws(() => w.stamp(), /has not passed/);
+});
+
+test("the space check runs first on every attempt, and unknown capacity continues with a note", async t => {
+  const f = fixture(t);
+  storage.preflight.mock.mockImplementation(async () => {
+    f.calls.push(["storage"]);
+    return { status: "unknown", messages: [], disks: [], unknown: [{ label: "Engine images" }], lanes: [] };
+  });
+  const notes = [];
+  const w = f.load();
+  await w.update({ ...f.callbacks, onProgress: p => notes.push(p) });
+  assert.deepEqual(f.calls[0], ["storage"]);
+  assert.ok(notes.some(p => p.phase === "storage" && /could not be measured/.test(p.message)), notes);
+  w.stamp();
+  assert.equal(f.install().release, "0.3.6");
 });
