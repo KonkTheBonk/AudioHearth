@@ -19,3 +19,7 @@ CLAUDE.md
 AGENTS.md
 # The model servers have their own images (servers/*/Containerfile*).
 servers/
+
+# Selected per-artifact legal files are added by servers/tools/images.py.
+Legal/
+docs/codex/

@@ -1257,8 +1257,11 @@ function about() {
     detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
       + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
       + `\n\n${sandboxLine}`,
-    buttons: neverAsk ? ["OK", "Ask me about the sandbox again"] : ["OK"], defaultId: 0, noLink: true,
-  }).then(r => { if (neverAsk && r.response === 1) sandbox.forget(userData); }).catch(() => {});
+    buttons: neverAsk ? ["OK", "Licences and source", "Ask me about the sandbox again"] : ["OK", "Licences and source"], defaultId: 0, noLink: true,
+  }).then(r => {
+    if (r.response === 1) shell.openPath(app.isPackaged ? path.join(process.resourcesPath, "Legal") : path.resolve(__dirname, "../../Legal"));
+    if (neverAsk && r.response === 2) sandbox.forget(userData);
+  }).catch(() => {});
 }
 
 // The recovery guide: inside the AppImage, or the checkout's copy.

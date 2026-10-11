@@ -111,3 +111,36 @@ The implemented architecture has separate Studio/model Compose projects, Docker/
 and remote workers. Earlier ignored local deployment plans may describe a narrower or different design. Preserve
 working paths; distinguish implemented capabilities from clean-machine/GPU/package certification. The proposed
 Fedora laptop/Ubuntu GPU-passthrough lab has not been validated by these reviews.
+
+## Public-release licence preparation — 2026-10-11 (local worktree)
+
+Owner chose AGPL-3.0-or-later for original code and copyright attribution KonkTheBonk, confirmed no known competing ownership, and prioritised privacy/autonomy.
+Keep crawler and Breeze selection; remove/replace bundled Breeze clips, keep
+acknowledgements local, and review AI marking without tracking. Work is uncommitted
+on `codex/public-release-legal`, base a8fbd05689c76b638d2621afb4395573641f6905;
+primary main remains untouched. Legal/ contains licence copies, evidence inventories
+and per-artifact scope; private guide is local/legal-public-release-plan.md (ignored).
+All 36 Studio package versions have local licence evidence; 266/284 npm entries have
+collected texts, with build/runtime distinction unresolved. Seed-VC matches compared
+upstream 51383efd except documented rmvpe patch; Qwen provenance remains open.
+Pinned Breeze model licence retrieval is now resolved. No image/source compliance
+clearance, builds, model downloads, inference, services, commit/push or publication.
+
+Scope correction (same date): broad local Python/npm licence copies and inventories
+moved to ignored local/legal-audit/2026-10-11-dependency-collection/ in main and
+worktree. Public Legal/ now documents distributed-material scope and preserves
+selected vendored/upstream texts. Existing app.asar inspected statically: 26 files,
+app 0.3.6, no node_modules; runtime notices present beside it. This is not final
+AppImage certification. Unused build-tool licence gaps are not release blockers.
+Preserve existing package notices; do not ship all development dependency notices.
+
+
+Container inspection (2026-10-11): nine release-0.4.2 Linux amd64 images inspected
+without execution: seven local images and two registry-streamed llama.cpp images.
+Studio registry config digest matches local ID; six custom model RepoDigests match.
+Tracked application files match tagged commits (Studio172/Breeze38/Qwen21/Seed72).
+Missing original-code grant and relevant vendored notices; eight Breeze WAVs and
+unrar still in Studio. Existing system/font and many dependency notices retained.
+See Legal/CONTAINER_INSPECTION.md; raw evidence remains ignored under local/legal-audit/.
+Source/GPU/native-component review and rebuilt-artifact verification remain open.
+No builds, services, GPU queries, commits, pushes or publication in this inspection.

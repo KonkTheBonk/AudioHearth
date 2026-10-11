@@ -1,0 +1,57 @@
+[
+  {
+    "path": "licenses/upstream/tts-audio-suite/LICENSE",
+    "url": "https://raw.githubusercontent.com/diodiogod/TTS-Audio-Suite/49538a481c1d69b642ef87846e3894b82d0686cb/LICENSE",
+    "sha256": "eefccc11277599119c4778e3f4199adf1b5b4e6fb4334fbbb82e555ba90ca7ad"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/LICENSE",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/LICENSE",
+    "sha256": "5c7f573db5f807a9adc2a755c4901e203ea067f73c7a20fa6b703da7e77d7b35"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_1",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_1",
+    "sha256": "5eec017ce442989e01a46cd9cd6aeb13cd0aa3b3943f681577bda00475afaa23"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_2",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_2",
+    "sha256": "7441474b0fe03def0efc41a6340b4818359453c7cb32423c647839f8799e68df"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_3",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_3",
+    "sha256": "7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_4",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_4",
+    "sha256": "9a2fbb788a9d584a2a0766e4bb790c8368911143472d257952581455313cf2c6"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_5",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_5",
+    "sha256": "b6234401b9831a86505fbeecad803a0b2fe17b06997f614d5325c6d0e1a6fa7f"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_6",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_6",
+    "sha256": "3fb4aef5b76dc0ccb1f57499d75c2fe039df5c9793778ede172f5ac7a4045681"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_7",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_7",
+    "sha256": "8f36ba0c214d4f487ffd7ee0b8528da9b67b459bef2d115de9cd001316589f46"
+  },
+  {
+    "path": "licenses/upstream/bigvgan/incl_licenses/LICENSE_8",
+    "url": "https://raw.githubusercontent.com/NVIDIA/BigVGAN/7d2b454564a6c7d014227f635b7423881f14bdac/incl_licenses/LICENSE_8",
+    "sha256": "ff474afe15f36bab44711fc45c1a77314a4b9d8c96fa2d333f3fefe719fd76f9"
+  },
+  {
+    "path": "licenses/upstream/encodec/LICENSE",
+    "url": "https://raw.githubusercontent.com/facebookresearch/encodec/0e2d0aed29362c8e8f52494baf3e6f99056b214f/LICENSE",
+    "sha256": "cf9b17822d1fcd4ff32ccbe14183386fb3adf6f2ff92dc184130823f7fc28173"
+  }
+]

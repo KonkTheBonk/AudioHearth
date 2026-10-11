@@ -1,0 +1,51 @@
+"""CPU-only legal bundle fixtures; no container engine, model or real state access."""
+# hardening-gate: isolated
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'servers/tools'))
+import legal
+import images
+
+def test_each_artifact_has_only_its_selected_texts_and_verbatim_licences():
+    with tempfile.TemporaryDirectory() as tmp:
+        for kind in legal.TEXTS:
+            dest = Path(tmp) / kind
+            legal.bundle(kind, dest, 'fixture', with_source=False)
+            for path in (dest / 'licenses').rglob('*'):
+                if path.is_file():
+                    assert path.read_bytes() == (ROOT / 'Legal/licenses' / path.relative_to(dest / 'licenses')).read_bytes()
+            assert (dest / 'licenses/AGPL-3.0.txt').is_file()
+            assert (dest / 'licenses/Inter-OFL.txt').exists() == (kind == 'studio')
+            assert (dest / 'licenses/upstream/breeze-code/LICENSE').exists() == (kind == 'breeze')
+            assert (dest / 'licenses/upstream/llama-cpp/LICENSE').exists() == (kind == 'llm')
+            assert '(../LICENSE.md)' not in (dest / 'USER_FREEDOM.md').read_text()
+
+def test_image_absolute_symlinks_never_read_host_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / 'root'; root.mkdir()
+        target = root / 'etc'; target.mkdir(); (target / 'copyright').write_text('fixture text')
+        docs = root / 'usr/share/doc/demo'; docs.mkdir(parents=True)
+        (docs / 'copyright').symlink_to('/etc/copyright')
+        (root / 'bad').symlink_to('/../../etc/copyright')
+        assert legal.image_path(root, '/bad').read_text() == 'fixture text'
+        data = legal.inventory(root)
+        paths = {p['path'] for p in data['notice_files']}
+        assert '/usr/share/doc/demo/copyright' in paths
+        assert all(str(root) not in p for p in paths)
+
+def test_manifest_builder_does_not_drop_llama_or_its_driver_requirement():
+    assert {i['id'] for i in images.IMAGES} == {'studio', 'breeze-tts-cuda', 'breeze-tts-rocm', 'qwen3-tts-cuda', 'qwen3-tts-rocm', 'seed-vc-cuda', 'seed-vc-rocm', 'llm-cuda', 'llm-rocm'}
+    for image in images.IMAGES:
+        assert {'Legal', 'LICENSE.md', 'ATTRIBUTION.md', 'servers/tools/legal.py'} <= set(images.inputs(image))
+    assert next(i for i in images.IMAGES if i['id'] == 'llm-cuda')['min_driver'] == 580
+
+if __name__ == '__main__':
+    tests = [v for k,v in list(globals().items()) if k.startswith('test_') and callable(v)]
+    for test in tests:
+        test(); print('PASS', test.__name__)
+    print(f'{len(tests)} legal packaging checks passed')

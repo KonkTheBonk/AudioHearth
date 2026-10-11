@@ -295,3 +295,15 @@ tts.unload()                                   # hand the card back to ai-stack
 `design_voice` uses VoiceDesign and `synthesize` uses Base, so run stage 5 to
 completion before starting stage 6 — interleaving them costs a model swap per
 call.
+
+
+## Licence packaging
+
+Use `python servers/tools/images.py build [ID ...]` for release images. After each
+ordinary Containerfile build, the shared step adds the selected `/app/Legal`
+bundle, relevant application source archive and an index of notices already
+installed in the image. Direct Containerfile builds are intermediate development
+images and do not include that final layer. No installed licence files are deleted.
+Changes to Legal/, LICENSE.md, ATTRIBUTION.md or the shared builder invalidate
+every relevant image's release tag. llama.cpp variants use pinned upstream runtimes
+plus this same legal layer. See ../ATTRIBUTION.md for credits.
