@@ -38,6 +38,24 @@ def test_image_absolute_symlinks_never_read_host_files():
         assert '/usr/share/doc/demo/copyright' in paths
         assert all(str(root) not in p for p in paths)
 
+def test_source_bundle_includes_shared_build_metadata():
+    import io
+    import tarfile
+    from unittest.mock import patch
+    # Git is not invoked in the fixture. Record the requested paths and return
+    # a valid archive; this guards against omitting the manifests needed by the builder.
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode='w') as tar:
+        item = tarfile.TarInfo('LICENSE.md'); item.size = 7
+        tar.addfile(item, io.BytesIO(b'fixture'))
+    with tempfile.TemporaryDirectory() as tmp:
+        with patch.object(legal.subprocess, 'check_output', return_value=raw.getvalue()) as git:
+            legal.source_archive('studio', Path(tmp))
+        args = git.call_args.args[0]
+        for required in ('servers/images.json', 'servers/models.lock.json', 'servers/tools', '.dockerignore'):
+            assert required in args, required
+
+
 def test_manifest_builder_does_not_drop_llama_or_its_driver_requirement():
     assert {i['id'] for i in images.IMAGES} == {'studio', 'breeze-tts-cuda', 'breeze-tts-rocm', 'qwen3-tts-cuda', 'qwen3-tts-rocm', 'seed-vc-cuda', 'seed-vc-rocm', 'llm-cuda', 'llm-rocm'}
     for image in images.IMAGES:

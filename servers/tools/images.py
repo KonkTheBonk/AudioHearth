@@ -57,7 +57,7 @@ CHANNEL_JSON = SERVERS / "channel.json"      # the AppImage last pushed for upda
 
 # The studio image is built from the repository minus what .dockerignore keeps
 # out; these are the paths whose commits change it.
-STUDIO_INPUTS = [".", ":!servers", ":!desktop", ":!tests", ":!local", ":!CLAUDE.md", ":!AGENTS.md", ":!.venv"]
+STUDIO_INPUTS = [".", ":!servers", ":!desktop", ":!tests", ":!local", ":!CLAUDE.md", ":!AGENTS.md", ":!.venv", ":!docs/codex"]
 
 # vram_gib: rough peak while working, from the development machine (Install_Plan.md).
 IMAGES = [

@@ -110,7 +110,8 @@ def write_inventory(root, dest):
     (dest / 'INSTALLED_NOTICES.md').write_text('\n'.join(lines) + '\n')
 
 def source_archive(kind, dest, root=ROOT):
-    common = ['LICENSE.md', 'ATTRIBUTION.md', 'Legal', 'servers/tools']
+    common = ['LICENSE.md', 'ATTRIBUTION.md', 'Legal', '.dockerignore', '.gitignore',
+              'servers/tools', 'servers/images.json', 'servers/models.lock.json', 'servers/NOTICE.md']
     paths = {'studio': ['lib', 'web', 'deploy/studio', 'scripts', 'run.sh', 'pyproject.toml'],
              'breeze': ['servers/breeze-tts'], 'qwen': ['servers/qwen3-tts'],
              'seed-vc': ['servers/seed-vc'], 'llm': ['servers/llama-cpp'],
@@ -199,7 +200,7 @@ def verify(root):
             raise ValueError(f"Installed notice changed: {item['path']}")
     with tarfile.open(dest / 'SOURCE.tar.gz') as archive:
         members = archive.getnames()
-        if 'LICENSE.md' not in members or 'ATTRIBUTION.md' not in members:
+        if not {'LICENSE.md', 'ATTRIBUTION.md', 'servers/images.json', 'servers/models.lock.json', 'servers/tools/legal.py'} <= set(members):
             raise ValueError('Incomplete original-source archive')
         if any(p.startswith(('/', 'local/', 'web/data/', '.git/')) or '..' in Path(p).parts for p in members):
             raise ValueError('Unexpected private/unsafe source archive path')
