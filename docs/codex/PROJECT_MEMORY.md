@@ -167,3 +167,12 @@ servers/channel.json and GitHub. Repo remains private. This incremental packagin
 update does not clear outstanding third-party Corresponding Source delivery,
 native/GPU redistribution/compatibility, remaining provenance, Breeze reference
 recording replacement, unrar removal or other public-release review tasks.
+
+
+Release publication evidence — 2026-10-12: PR #94 merged as cfcb91d5 with an
+exact-head guard; main matched reviewed head 1817e791. Desktop AppImage inspection
+passed licence/source contents, Electron/Chromium notices, launcher, version and
+exact nine-image manifest checks. Update channel 0.4.3 / app 0.3.7 published at
+sha256:7e12907d28ffe26610d129d2e3bb4ae60a7c0b7efa862be4a58f2b3a35f8b0be.
+AppImage SHA-256: 8c4d8e17785bac442d57620eb895c20fac2c0aa628a66b8db5515d4b02d85ad4.
+No installed application services were started or restarted during this task.
