@@ -1,0 +1,2 @@
+# Pinned upstream runtime. images.py adds only the selected legal/source bundle.
+FROM ghcr.io/ggml-org/llama.cpp@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a

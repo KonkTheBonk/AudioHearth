@@ -20,8 +20,8 @@ changes to those inputs, so a tag always names what was built.
 images.json is what the setup wizard reads (local/Install_Plan.md, step 3): per
 image its kind, vendor, reference BY DIGEST, size, the GPU architectures it
 can run on, the VRAM it needs and the model ids it loads; and every
-model file from models.lock.json. The upstream llama.cpp images are listed by
-the digest compose already pins; nothing of theirs is pushed.
+model file from models.lock.json. The llama.cpp images retain their pinned upstream runtime and receive a local
+legal-bundle layer before publication.
 
 Updates (desktop/src/install/update.js): installed machines learn of a release
 from the same repository -- the GitHub one is private, and every machine is
@@ -45,6 +45,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import legal
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +57,7 @@ CHANNEL_JSON = SERVERS / "channel.json"      # the AppImage last pushed for upda
 
 # The studio image is built from the repository minus what .dockerignore keeps
 # out; these are the paths whose commits change it.
-STUDIO_INPUTS = [".", ":!servers", ":!desktop", ":!tests", ":!local", ":!CLAUDE.md", ":!AGENTS.md", ":!.venv"]
+STUDIO_INPUTS = [".", ":!servers", ":!desktop", ":!tests", ":!local", ":!CLAUDE.md", ":!AGENTS.md", ":!.venv", ":!docs/codex"]
 
 # vram_gib: rough peak while working, from the development machine (Install_Plan.md).
 IMAGES = [
@@ -75,17 +76,14 @@ IMAGES = [
     {"id": "seed-vc-rocm", "kind": "seed-vc", "vendor": "amd", "port": 8091, "vram_gib": 5,
      "context": "servers/seed-vc", "file": "servers/seed-vc/Containerfile.rocm"},
 ]
-# Upstream, never pushed: the digests servers/docker-compose.yaml pins. size =
-# unpacked bytes, read from the pulled images (podman image inspect), for the
-# wizard's disk-space check -- the ROCm one alone is 23 GB.
-UPSTREAM = [
-    {"id": "llm-cuda", "kind": "llm", "vendor": "nvidia", "port": 8080, "vram_gib": 7, "min_driver": 580, "size": 3324066264,
-     "ref": "ghcr.io/ggml-org/llama.cpp:server-cuda13-b11028"
-            "@sha256:4dd12366f8219cc77e608fce27b8efcaa44c581692ecacfb957c4429741b7306"},
-    {"id": "llm-rocm", "kind": "llm", "vendor": "amd", "port": 8080, "vram_gib": 7, "size": 22871184445,
-     "ref": "ghcr.io/ggml-org/llama.cpp:server-rocm-b11028"
-            "@sha256:5a5f0c946e95e50a8ae90d6408173cd8495d6d4c4276586a1aa78ad22ee5843a"},
+# llama.cpp is built from pinned upstream images with a local notice/source layer.
+IMAGES += [
+    {"id": "llm-cuda", "kind": "llm", "vendor": "nvidia", "port": 8080,
+     "vram_gib": 7, "min_driver": 580, "context": "servers/llama-cpp", "file": "servers/llama-cpp/Containerfile"},
+    {"id": "llm-rocm", "kind": "llm", "vendor": "amd", "port": 8080,
+     "vram_gib": 7, "context": "servers/llama-cpp", "file": "servers/llama-cpp/Containerfile.rocm"},
 ]
+UPSTREAM = []  # all release images now receive the same legal-bundle step
 LOCKS = {"nvidia": "requirements.lock.txt", "amd": "requirements.rocm.lock.txt"}
 # The GPU architectures an image runs on. CUDA: torch's compiled list. ROCm:
 # torch lists every gfx target it was compiled for, but the ROCm libraries are
@@ -108,15 +106,31 @@ def run(argv, **kw):
     return subprocess.run(argv, cwd=REPO_ROOT, text=True, capture_output=True, **kw)
 
 
+SHARED_INPUTS = ["Legal", "LICENSE.md", "ATTRIBUTION.md", "servers/tools/legal.py", "servers/tools/images.py"]
+
+
+def input_groups(image):
+    # Git exclusions apply to an entire pathspec, including later positive paths.
+    # Query shared tooling separately so Studio's :!servers cannot hide it.
+    return [image.get("inputs") or [image["context"]], SHARED_INPUTS]
+
+
 def inputs(image):
-    return image.get("inputs") or [image["context"]]
+    return [path for group in input_groups(image) for path in group]
 
 
 def commit_of(image):
-    dirty = run(["git", "status", "--porcelain", "--", *inputs(image)]).stdout.strip()
-    if dirty:
-        sys.exit(f"{image['id']}: uncommitted changes in its build inputs -- commit first:\n{dirty}")
-    return run(["git", "log", "-1", "--format=%h", "--", *inputs(image)]).stdout.strip()
+    candidates = set()
+    for group in input_groups(image):
+        dirty = run(["git", "status", "--porcelain", "--", *group], check=True).stdout.strip()
+        if dirty:
+            sys.exit(f"{image['id']}: uncommitted changes in its build inputs -- commit first:\n{dirty}")
+        candidate = run(["git", "log", "-1", "--format=%H", "--", *group], check=True).stdout.strip()
+        if candidate:
+            candidates.add(candidate)
+    history = run(["git", "rev-list", "--topo-order", "HEAD"], check=True).stdout.splitlines()
+    newest = next(commit for commit in history if commit in candidates)
+    return run(["git", "rev-parse", "--short", newest], check=True).stdout.strip()
 
 
 def local_tag(image):
@@ -142,6 +156,8 @@ def build(images):
         r = subprocess.run(["podman", "build", "-f", image["file"], "-t", tag, image["context"]], cwd=REPO_ROOT)
         if r.returncode:
             sys.exit(f"{image['id']}: build failed")
+        commit = run(["git", "rev-parse", "HEAD"]).stdout.strip()
+        legal.add_to_image(image, tag, commit)
 
 
 def frozen(tag):
@@ -162,6 +178,9 @@ def check(images):
     does not name is reported too (it came from somewhere unpinned)."""
     failed = False
     for image in images:
+        if image["kind"] == "llm":
+            print(f"{image['id']}: pinned upstream image; no Python lock")
+            continue
         if image["kind"] == "studio":
             lock = REPO_ROOT / "deploy/studio/requirements.lock.txt"
         else:
@@ -212,7 +231,7 @@ def push(images):
             digest = digestfile.read_text().strip()
         pushed[image["id"]] = {"id": image["id"], "tag": remote.rsplit(":", 1)[1],
                                "ref": f"{REGISTRY_REPO}@{digest}", "size": size_of(local)}
-        if image["kind"] != "studio":
+        if image["kind"] not in ("studio", "llm"):
             pushed[image["id"]]["torch"] = probe(local)
         data["images"] = list(pushed.values())
         write(data)                        # after every push: an interrupted run keeps what it did
@@ -225,7 +244,7 @@ def reprobe(images):
     pushed = {e["id"]: e for e in data["images"]}
     for image in images:
         entry = pushed.get(image["id"])
-        if image["kind"] == "studio" or not entry:
+        if image["kind"] in ("studio", "llm") or not entry:
             continue
         if entry["tag"] != remote_tag(image).rsplit(":", 1)[1]:
             sys.exit(f"{image['id']}: images.json has {entry['tag']}, the local build is {remote_tag(image)}")
@@ -242,7 +261,7 @@ def write(data=None, release=None):
     for image in IMAGES:
         if image["id"] not in pushed:
             continue
-        entry = {k: image[k] for k in ("id", "kind", "vendor", "port") if k in image}
+        entry = {k: image[k] for k in ("id", "kind", "vendor", "port", "min_driver") if k in image}
         if "vram_gib" in image:
             entry["vram_gib"] = image["vram_gib"]
         entry.update({k: v for k, v in pushed[image["id"]].items() if k not in entry})

@@ -1,0 +1,789 @@
+{
+  "date": "2026-10-11",
+  "code": [
+    {
+      "component": "qwen3-tts",
+      "upstream": "QwenLM/Qwen3-TTS",
+      "requested_ref": null,
+      "files": [
+        {
+          "path": "licenses/upstream/qwen3-tts/LICENSE",
+          "url": "https://raw.githubusercontent.com/QwenLM/Qwen3-TTS/022e286b98fbec7e1e916cb940cdf532cd9f488e/LICENSE",
+          "sha256": "a44a6081c73ad75f0255bb2bb5cab74ef1829565a895a24e53a4f11290ab7655",
+          "revision": "022e286b98fbec7e1e916cb940cdf532cd9f488e"
+        }
+      ],
+      "comparison_revision": "022e286b98fbec7e1e916cb940cdf532cd9f488e",
+      "tree_truncated": false,
+      "comparison": [
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/__init__.py",
+          "upstream_path": "qwen_tts/__init__.py",
+          "local_git_blob": "848c8ddac02841c1d2a6cc7af9be3ce871da8681",
+          "upstream_git_blob": "848c8ddac02841c1d2a6cc7af9be3ce871da8681",
+          "status": "identical"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/__init__.py",
+          "upstream_path": "qwen_tts/core/__init__.py",
+          "local_git_blob": "a5585b5227d6fdb7bb9c66f731228e67c555eb81",
+          "upstream_git_blob": "66642361c66ce57c3e0f4dcad0acd6a73a7846a0",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/models/__init__.py",
+          "upstream_path": "qwen_tts/core/models/__init__.py",
+          "local_git_blob": "f376f684ccd2d5060d6738d7ccf8871b4c9e4a38",
+          "upstream_git_blob": "f376f684ccd2d5060d6738d7ccf8871b4c9e4a38",
+          "status": "identical"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/models/configuration_qwen3_tts.py",
+          "upstream_path": "qwen_tts/core/models/configuration_qwen3_tts.py",
+          "local_git_blob": "4aa91d42098f5a129d5240cf4d14ba28fc873e48",
+          "upstream_git_blob": "0bd426db0fb6410a21b0649c7b5804739d600106",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/models/modeling_qwen3_tts.py",
+          "upstream_path": "qwen_tts/core/models/modeling_qwen3_tts.py",
+          "local_git_blob": "675ed94d0edb287774207d50ffaf4ab6f6fd02b5",
+          "upstream_git_blob": "a3eb30a05771345c7511ca69eea8c96f3359ed66",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/models/processing_qwen3_tts.py",
+          "upstream_path": "qwen_tts/core/models/processing_qwen3_tts.py",
+          "local_git_blob": "bed9bff76b26ffb674bab7c3ce6264a46891d0d7",
+          "upstream_git_blob": "bed9bff76b26ffb674bab7c3ce6264a46891d0d7",
+          "status": "identical"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_12hz/configuration_qwen3_tts_tokenizer_v2.py",
+          "upstream_path": "qwen_tts/core/tokenizer_12hz/configuration_qwen3_tts_tokenizer_v2.py",
+          "local_git_blob": "df99a75972b43ad004b3bb5c06b714009eaa4125",
+          "upstream_git_blob": "82658a5da323deebdbee893d5c8e8c448a694ab5",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_12hz/modeling_qwen3_tts_tokenizer_v2.py",
+          "upstream_path": "qwen_tts/core/tokenizer_12hz/modeling_qwen3_tts_tokenizer_v2.py",
+          "local_git_blob": "866ceb53fd0a8e14f7437619dc6079fef77889c8",
+          "upstream_git_blob": "0c00fd345dbf39395d0d626059c50e463d9e8fb4",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_12hz/optimized_decoder.py",
+          "upstream_path": "qwen_tts/core/tokenizer_12hz/optimized_decoder.py",
+          "local_git_blob": "53183e82b6aa811bd00612bce741526119827da5",
+          "upstream_git_blob": null,
+          "status": "absent at compared revision"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_25hz/configuration_qwen3_tts_tokenizer_v1.py",
+          "upstream_path": "qwen_tts/core/tokenizer_25hz/configuration_qwen3_tts_tokenizer_v1.py",
+          "local_git_blob": "bbbf66000d0f47d8f2cb407982889f2fb50e92c4",
+          "upstream_git_blob": "50751dbf63ed0d5226db67e83693bb0583004307",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_25hz/modeling_qwen3_tts_tokenizer_v1.py",
+          "upstream_path": "qwen_tts/core/tokenizer_25hz/modeling_qwen3_tts_tokenizer_v1.py",
+          "local_git_blob": "8a38d92b176e192d4fbe87fb07badaf50d2170a8",
+          "upstream_git_blob": "b6f7684b1625121fa1db238365ee884f9301d2bd",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_25hz/vq/assets/mel_filters.npz",
+          "upstream_path": "qwen_tts/core/tokenizer_25hz/vq/assets/mel_filters.npz",
+          "local_git_blob": "28ea26909dbdfd608aef67afc4d74d7961ae4bb6",
+          "upstream_git_blob": "28ea26909dbdfd608aef67afc4d74d7961ae4bb6",
+          "status": "identical"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_25hz/vq/core_vq.py",
+          "upstream_path": "qwen_tts/core/tokenizer_25hz/vq/core_vq.py",
+          "local_git_blob": "6a793c2d581e9ff705066d801f9912c14c3b07f0",
+          "upstream_git_blob": "6a793c2d581e9ff705066d801f9912c14c3b07f0",
+          "status": "identical"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_25hz/vq/speech_vq.py",
+          "upstream_path": "qwen_tts/core/tokenizer_25hz/vq/speech_vq.py",
+          "local_git_blob": "98f1031c9f625df05e323827d00fc44877fe011e",
+          "upstream_git_blob": "e2063034453b5a06076ee35b9a73208f0d5ed0f5",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/core/tokenizer_25hz/vq/whisper_encoder.py",
+          "upstream_path": "qwen_tts/core/tokenizer_25hz/vq/whisper_encoder.py",
+          "local_git_blob": "dbf5b245c81780144712786508136ab13d12eaf5",
+          "upstream_git_blob": "a1c97bbc308220133a7c451756d21c2bbf95e8c0",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/inference/qwen3_tts_model.py",
+          "upstream_path": "qwen_tts/inference/qwen3_tts_model.py",
+          "local_git_blob": "d1a4962bd1e39bc374f45c547d9442501c47455e",
+          "upstream_git_blob": "f4d33bf3d60c404ee540e58488545ccf5347e25f",
+          "status": "different"
+        },
+        {
+          "local": "servers/qwen3-tts/server/qwen_tts/inference/qwen3_tts_tokenizer.py",
+          "upstream_path": "qwen_tts/inference/qwen3_tts_tokenizer.py",
+          "local_git_blob": "7800bf5dceb332a1db0766b80c538df44128b4a4",
+          "upstream_git_blob": "24f8768edb1ae2c89761529c3af479f6c3bc390d",
+          "status": "different"
+        }
+      ],
+      "qualification": "Comparison against recorded upstream revision only; matching files do not establish the original copy source/commit or clear unmatched files.",
+      "status": "upstream licence evidence collected; version/provenance review remains"
+    },
+    {
+      "component": "seed-vc",
+      "upstream": "Plachtaa/seed-vc",
+      "requested_ref": null,
+      "files": [
+        {
+          "path": "licenses/upstream/seed-vc/LICENSE",
+          "url": "https://raw.githubusercontent.com/Plachtaa/seed-vc/51383efd921027683c89e5348211d93ff12ac2a8/LICENSE",
+          "sha256": "8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b",
+          "revision": "51383efd921027683c89e5348211d93ff12ac2a8"
+        }
+      ],
+      "comparison_revision": "51383efd921027683c89e5348211d93ff12ac2a8",
+      "tree_truncated": false,
+      "comparison": [
+        {
+          "local": "servers/seed-vc/server/vendor/.gitignore",
+          "upstream_path": ".gitignore",
+          "local_git_blob": "07ff94e02fbf4ff3bd797cf4f6b1845e241db75c",
+          "upstream_git_blob": "07ff94e02fbf4ff3bd797cf4f6b1845e241db75c",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/EVAL.md",
+          "upstream_path": "EVAL.md",
+          "local_git_blob": "c93a49170ce48bcf8a61328f1f14b749f7ce2b90",
+          "upstream_git_blob": "c93a49170ce48bcf8a61328f1f14b749f7ce2b90",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/LICENSE",
+          "upstream_path": "LICENSE",
+          "local_git_blob": "e72bfddabc15be5718a7cc061ac10e47741d8219",
+          "upstream_git_blob": "e72bfddabc15be5718a7cc061ac10e47741d8219",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/README-JA.md",
+          "upstream_path": "README-JA.md",
+          "local_git_blob": "391ca7f833f77de66b0634fff4d39d7203db72ec",
+          "upstream_git_blob": "391ca7f833f77de66b0634fff4d39d7203db72ec",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/README-ZH.md",
+          "upstream_path": "README-ZH.md",
+          "local_git_blob": "debe14f819034bb44946f44922a11eec280c8b2c",
+          "upstream_git_blob": "debe14f819034bb44946f44922a11eec280c8b2c",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/README.md",
+          "upstream_path": "README.md",
+          "local_git_blob": "2caf62fdedd40ee83aecae0aad80ca9933b222e0",
+          "upstream_git_blob": "2caf62fdedd40ee83aecae0aad80ca9933b222e0",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/conda-nix-vc-py310.yaml",
+          "upstream_path": "conda-nix-vc-py310.yaml",
+          "local_git_blob": "bd59a8ce7f84966e9fd47360fb7af36cc63e3b27",
+          "upstream_git_blob": "bd59a8ce7f84966e9fd47360fb7af36cc63e3b27",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/astral_quantization/default_2048.yml",
+          "upstream_path": "configs/astral_quantization/default_2048.yml",
+          "local_git_blob": "8045f2dfdbfa7e31223cf2e086921e0063944410",
+          "upstream_git_blob": "8045f2dfdbfa7e31223cf2e086921e0063944410",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/astral_quantization/default_32.yml",
+          "upstream_path": "configs/astral_quantization/default_32.yml",
+          "local_git_blob": "7da34ff4a34c6ae5e84b866fdff2d8d4c0a5865c",
+          "upstream_git_blob": "7da34ff4a34c6ae5e84b866fdff2d8d4c0a5865c",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/config.json",
+          "upstream_path": "configs/config.json",
+          "local_git_blob": "e74f0b4898f6e47e1d198b62cdba989784ce2bb0",
+          "upstream_git_blob": "e74f0b4898f6e47e1d198b62cdba989784ce2bb0",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/hifigan.yml",
+          "upstream_path": "configs/hifigan.yml",
+          "local_git_blob": "6faee66d988dc54bcc5f747d048c5f7e2a8b759b",
+          "upstream_git_blob": "6faee66d988dc54bcc5f747d048c5f7e2a8b759b",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/presets/config_dit_mel_seed_uvit_whisper_base_f0_44k.yml",
+          "upstream_path": "configs/presets/config_dit_mel_seed_uvit_whisper_base_f0_44k.yml",
+          "local_git_blob": "150560475fd7dedad8da76e87480dd36c85ee07f",
+          "upstream_git_blob": "150560475fd7dedad8da76e87480dd36c85ee07f",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/presets/config_dit_mel_seed_uvit_whisper_small_wavenet.yml",
+          "upstream_path": "configs/presets/config_dit_mel_seed_uvit_whisper_small_wavenet.yml",
+          "local_git_blob": "7fc8ec4cb659e9d4856e7b9fa1621ba20796fb08",
+          "upstream_git_blob": "7fc8ec4cb659e9d4856e7b9fa1621ba20796fb08",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/presets/config_dit_mel_seed_uvit_xlsr_tiny.yml",
+          "upstream_path": "configs/presets/config_dit_mel_seed_uvit_xlsr_tiny.yml",
+          "local_git_blob": "d1870d89bb8979fca9e89a29a4c5ebb96a9eceb6",
+          "upstream_git_blob": "d1870d89bb8979fca9e89a29a4c5ebb96a9eceb6",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/configs/v2/vc_wrapper.yaml",
+          "upstream_path": "configs/v2/vc_wrapper.yaml",
+          "local_git_blob": "9d254d516f969f3fff27f8477fc5026074a2a59e",
+          "upstream_git_blob": "9d254d516f969f3fff27f8477fc5026074a2a59e",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/data/ft_dataset.py",
+          "upstream_path": "data/ft_dataset.py",
+          "local_git_blob": "fac88657935006e79fa7b95b4fde4fff191f5b93",
+          "upstream_git_blob": "fac88657935006e79fa7b95b4fde4fff191f5b93",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/hf_utils.py",
+          "upstream_path": "hf_utils.py",
+          "local_git_blob": "4bd88fa6be55f3eaf4d2cd434bb8757a61cdab5f",
+          "upstream_git_blob": "4bd88fa6be55f3eaf4d2cd434bb8757a61cdab5f",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/inference.py",
+          "upstream_path": "inference.py",
+          "local_git_blob": "84d673b64db2b5349039ff96702533f4be0a4e25",
+          "upstream_git_blob": "84d673b64db2b5349039ff96702533f4be0a4e25",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/inference_v2.py",
+          "upstream_path": "inference_v2.py",
+          "local_git_blob": "51c02ecc3512fc20b41ba850b8ee6dc437071daf",
+          "upstream_git_blob": "51c02ecc3512fc20b41ba850b8ee6dc437071daf",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/astral_quantization/bsq.py",
+          "upstream_path": "modules/astral_quantization/bsq.py",
+          "local_git_blob": "239d0caaf370afc77ba62961563903ad675b6d98",
+          "upstream_git_blob": "239d0caaf370afc77ba62961563903ad675b6d98",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/astral_quantization/convnext.py",
+          "upstream_path": "modules/astral_quantization/convnext.py",
+          "local_git_blob": "dc7ac97c993ba9b5811f5f57185f5ed5e84547ed",
+          "upstream_git_blob": "dc7ac97c993ba9b5811f5f57185f5ed5e84547ed",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/astral_quantization/default_model.py",
+          "upstream_path": "modules/astral_quantization/default_model.py",
+          "local_git_blob": "259515557fc42c36007099c29e71138c2ddae93a",
+          "upstream_git_blob": "259515557fc42c36007099c29e71138c2ddae93a",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/astral_quantization/transformer.py",
+          "upstream_path": "modules/astral_quantization/transformer.py",
+          "local_git_blob": "015ec417d02e3442d8ea120c3802807c73e89bb4",
+          "upstream_git_blob": "015ec417d02e3442d8ea120c3802807c73e89bb4",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/audio.py",
+          "upstream_path": "modules/audio.py",
+          "local_git_blob": "abe783b0e0af630319700c931eb51d2ce375282b",
+          "upstream_git_blob": "abe783b0e0af630319700c931eb51d2ce375282b",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/activations.py",
+          "upstream_path": "modules/bigvgan/activations.py",
+          "local_git_blob": "61f2808a5466b3cf4d041059700993af5527dd29",
+          "upstream_git_blob": "61f2808a5466b3cf4d041059700993af5527dd29",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/__init__.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/__init__.py",
+          "local_git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "upstream_git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/activation1d.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/activation1d.py",
+          "local_git_blob": "01a25ffc04edbdfe17859653690e3005d441712f",
+          "upstream_git_blob": "01a25ffc04edbdfe17859653690e3005d441712f",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/anti_alias_activation.cpp",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/anti_alias_activation.cpp",
+          "local_git_blob": "c5651f77143bd678169eb11564a7cf7a7969a59e",
+          "upstream_git_blob": "c5651f77143bd678169eb11564a7cf7a7969a59e",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/anti_alias_activation_cuda.cu",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/anti_alias_activation_cuda.cu",
+          "local_git_blob": "8c442334869fe72d639ec203fa4fac07f96a0ee1",
+          "upstream_git_blob": "8c442334869fe72d639ec203fa4fac07f96a0ee1",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/compat.h",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/compat.h",
+          "local_git_blob": "25818b2edf4cb0dc9130e62c7c4de8d16a01baa5",
+          "upstream_git_blob": "25818b2edf4cb0dc9130e62c7c4de8d16a01baa5",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/load.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/load.py",
+          "local_git_blob": "ca5d01de398249e75e9e2298958764acb436edba",
+          "upstream_git_blob": "ca5d01de398249e75e9e2298958764acb436edba",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/cuda/type_shim.h",
+          "upstream_path": "modules/bigvgan/alias_free_activation/cuda/type_shim.h",
+          "local_git_blob": "5db7e8a397e982d4d30d16ab6060814b98b7ab83",
+          "upstream_git_blob": "5db7e8a397e982d4d30d16ab6060814b98b7ab83",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/torch/__init__.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/torch/__init__.py",
+          "local_git_blob": "8f756ed83f87f9839e457b240f60469bc187707d",
+          "upstream_git_blob": "8f756ed83f87f9839e457b240f60469bc187707d",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/torch/act.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/torch/act.py",
+          "local_git_blob": "a6693aac602d7b331d6149522685dd512a26d277",
+          "upstream_git_blob": "a6693aac602d7b331d6149522685dd512a26d277",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/torch/filter.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/torch/filter.py",
+          "local_git_blob": "0fa35b0d5ddf8d6cb04cd9d47364ca033cebcd32",
+          "upstream_git_blob": "0fa35b0d5ddf8d6cb04cd9d47364ca033cebcd32",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/alias_free_activation/torch/resample.py",
+          "upstream_path": "modules/bigvgan/alias_free_activation/torch/resample.py",
+          "local_git_blob": "a35380f5a2b0767069d8e3a64e01e090299ee2ab",
+          "upstream_git_blob": "a35380f5a2b0767069d8e3a64e01e090299ee2ab",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/bigvgan.py",
+          "upstream_path": "modules/bigvgan/bigvgan.py",
+          "local_git_blob": "65f0cc4fefdf9e038beed968325da324e67fb565",
+          "upstream_git_blob": "65f0cc4fefdf9e038beed968325da324e67fb565",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/config.json",
+          "upstream_path": "modules/bigvgan/config.json",
+          "local_git_blob": "635bd8975629bd6d4b51c409986944a281cfe7be",
+          "upstream_git_blob": "635bd8975629bd6d4b51c409986944a281cfe7be",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/env.py",
+          "upstream_path": "modules/bigvgan/env.py",
+          "local_git_blob": "b8be238d4db710c8c9a338d336baea0138f18d1f",
+          "upstream_git_blob": "b8be238d4db710c8c9a338d336baea0138f18d1f",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/meldataset.py",
+          "upstream_path": "modules/bigvgan/meldataset.py",
+          "local_git_blob": "5e89d7384755e725c946aff3884834e15e295a16",
+          "upstream_git_blob": "5e89d7384755e725c946aff3884834e15e295a16",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/bigvgan/utils.py",
+          "upstream_path": "modules/bigvgan/utils.py",
+          "local_git_blob": "da98a24cf1447778305563f8e909f30b06e06b26",
+          "upstream_git_blob": "da98a24cf1447778305563f8e909f30b06e06b26",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/campplus/DTDNN.py",
+          "upstream_path": "modules/campplus/DTDNN.py",
+          "local_git_blob": "490b584e3fd3d2e37c6be382d9853c28eea8f6ce",
+          "upstream_git_blob": "490b584e3fd3d2e37c6be382d9853c28eea8f6ce",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/campplus/classifier.py",
+          "upstream_path": "modules/campplus/classifier.py",
+          "local_git_blob": "5c709e7da673ac43fdc41c4d5babdde26368f6a4",
+          "upstream_git_blob": "5c709e7da673ac43fdc41c4d5babdde26368f6a4",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/campplus/layers.py",
+          "upstream_path": "modules/campplus/layers.py",
+          "local_git_blob": "97945979ff7ac8ede4f1f53ff3b4d999fc4829d2",
+          "upstream_git_blob": "97945979ff7ac8ede4f1f53ff3b4d999fc4829d2",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/commons.py",
+          "upstream_path": "modules/commons.py",
+          "local_git_blob": "4af3fecc7fda93d647f49723e1089a791ec52ed2",
+          "upstream_git_blob": "4af3fecc7fda93d647f49723e1089a791ec52ed2",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/diffusion_transformer.py",
+          "upstream_path": "modules/diffusion_transformer.py",
+          "local_git_blob": "0de2aa00b7378423a25e4fcbff6ad0561ee6092c",
+          "upstream_git_blob": "0de2aa00b7378423a25e4fcbff6ad0561ee6092c",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/encodec.py",
+          "upstream_path": "modules/encodec.py",
+          "local_git_blob": "9feeadd935dabd6642af6b1844494a51967292c3",
+          "upstream_git_blob": "9feeadd935dabd6642af6b1844494a51967292c3",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/flow_matching.py",
+          "upstream_path": "modules/flow_matching.py",
+          "local_git_blob": "9b250a24d4eed7867ec6b4b08afa70bd1b4a7eb3",
+          "upstream_git_blob": "9b250a24d4eed7867ec6b4b08afa70bd1b4a7eb3",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/hifigan/f0_predictor.py",
+          "upstream_path": "modules/hifigan/f0_predictor.py",
+          "local_git_blob": "36b85f4ed90c3a412cb179f49ccb471132a86550",
+          "upstream_git_blob": "36b85f4ed90c3a412cb179f49ccb471132a86550",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/hifigan/generator.py",
+          "upstream_path": "modules/hifigan/generator.py",
+          "local_git_blob": "867894cee55a0746b93c1ba070871b7e5e5eba2b",
+          "upstream_git_blob": "867894cee55a0746b93c1ba070871b7e5e5eba2b",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/length_regulator.py",
+          "upstream_path": "modules/length_regulator.py",
+          "local_git_blob": "a896c6ced97e409ba657f60af59a2f82e1688e65",
+          "upstream_git_blob": "a896c6ced97e409ba657f60af59a2f82e1688e65",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/rmvpe.py",
+          "upstream_path": "modules/rmvpe.py",
+          "local_git_blob": "ed36d9e2bf4c99acc2f39cafaf3116b11021c921",
+          "upstream_git_blob": "8d7811b2f98f2bf6e25f71ad3a3444e6999d9d4a",
+          "status": "different"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/ar.py",
+          "upstream_path": "modules/v2/ar.py",
+          "local_git_blob": "0611a459c74d1260442855499b03a6885bb4fb04",
+          "upstream_git_blob": "0611a459c74d1260442855499b03a6885bb4fb04",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/cfm.py",
+          "upstream_path": "modules/v2/cfm.py",
+          "local_git_blob": "929d557b99aaabec19012c810e833aaa922470d5",
+          "upstream_git_blob": "929d557b99aaabec19012c810e833aaa922470d5",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/dit_model.py",
+          "upstream_path": "modules/v2/dit_model.py",
+          "local_git_blob": "4374ac86a4d4d0869788cdd16087115c4418ba5f",
+          "upstream_git_blob": "4374ac86a4d4d0869788cdd16087115c4418ba5f",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/dit_wrapper.py",
+          "upstream_path": "modules/v2/dit_wrapper.py",
+          "local_git_blob": "3ac611ab9e33114df905a80e3f847e7ab198c72a",
+          "upstream_git_blob": "3ac611ab9e33114df905a80e3f847e7ab198c72a",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/length_regulator.py",
+          "upstream_path": "modules/v2/length_regulator.py",
+          "local_git_blob": "c8fba22ed62e367ef3abe88b5a04c5ee40658349",
+          "upstream_git_blob": "c8fba22ed62e367ef3abe88b5a04c5ee40658349",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/model.py",
+          "upstream_path": "modules/v2/model.py",
+          "local_git_blob": "c1453ef438c8ef3a22b8ab151db36aa75c93f0ff",
+          "upstream_git_blob": "c1453ef438c8ef3a22b8ab151db36aa75c93f0ff",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/v2/vc_wrapper.py",
+          "upstream_path": "modules/v2/vc_wrapper.py",
+          "local_git_blob": "26e2dd0c5ecbbb0e8c19cea2c8472450148eb97e",
+          "upstream_git_blob": "26e2dd0c5ecbbb0e8c19cea2c8472450148eb97e",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/modules/wavenet.py",
+          "upstream_path": "modules/wavenet.py",
+          "local_git_blob": "2d2c3b862593e2c0f78b2f8cb2d38c4cbbe573eb",
+          "upstream_git_blob": "2d2c3b862593e2c0f78b2f8cb2d38c4cbbe573eb",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/optimizers.py",
+          "upstream_path": "optimizers.py",
+          "local_git_blob": "d97b8a7bfbb6f6f226db8bae2e474b44e24e0d1a",
+          "upstream_git_blob": "d97b8a7bfbb6f6f226db8bae2e474b44e24e0d1a",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/requirements-mac.txt",
+          "upstream_path": "requirements-mac.txt",
+          "local_git_blob": "1d841d79c0b9eacf0386d75cbe9cc8a843db1f35",
+          "upstream_git_blob": "1d841d79c0b9eacf0386d75cbe9cc8a843db1f35",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/requirements.txt",
+          "upstream_path": "requirements.txt",
+          "local_git_blob": "399c6649b58b757c3096351ef79a0cfa218390e8",
+          "upstream_git_blob": "399c6649b58b757c3096351ef79a0cfa218390e8",
+          "status": "identical"
+        },
+        {
+          "local": "servers/seed-vc/server/vendor/seed_vc_wrapper.py",
+          "upstream_path": "seed_vc_wrapper.py",
+          "local_git_blob": "c40d12094dacb210d8ce4875d8eb1affeb069b04",
+          "upstream_git_blob": "c40d12094dacb210d8ce4875d8eb1affeb069b04",
+          "status": "identical"
+        }
+      ],
+      "qualification": "Comparison against recorded upstream revision only; matching files do not establish the original copy source/commit or clear unmatched files.",
+      "status": "upstream licence evidence collected; version/provenance review remains"
+    },
+    {
+      "component": "breeze-code",
+      "upstream": "breezeblue-ai/breeze-tts",
+      "requested_ref": "e2c5ac2f54fe15daa94237a7dbf31e446660a4c9",
+      "files": [
+        {
+          "path": "licenses/upstream/breeze-code/LICENSE",
+          "url": "https://raw.githubusercontent.com/breezeblue-ai/breeze-tts/e2c5ac2f54fe15daa94237a7dbf31e446660a4c9/LICENSE",
+          "sha256": "c8858a5a76440bbca484e134cf7df46385d090dd18b2c58e650f939258802e5b",
+          "revision": "e2c5ac2f54fe15daa94237a7dbf31e446660a4c9"
+        }
+      ],
+      "comparison_revision": "e2c5ac2f54fe15daa94237a7dbf31e446660a4c9",
+      "tree_truncated": false,
+      "status": "upstream licence evidence collected; version/provenance review remains"
+    },
+    {
+      "component": "llama-cpp",
+      "upstream": "ggml-org/llama.cpp",
+      "requested_ref": "972d2313b",
+      "files": [
+        {
+          "path": "licenses/upstream/llama-cpp/AUTHORS",
+          "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/972d2313bc0bf0a45f634f77d95c9fb03aeab12c/AUTHORS",
+          "sha256": "71cc2a5e46e4d1da0d1f78f186d3252a2c01f7829a8eda36e8aef5dcfebcf17f",
+          "revision": "972d2313bc0bf0a45f634f77d95c9fb03aeab12c"
+        },
+        {
+          "path": "licenses/upstream/llama-cpp/LICENSE",
+          "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/972d2313bc0bf0a45f634f77d95c9fb03aeab12c/LICENSE",
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+          "revision": "972d2313bc0bf0a45f634f77d95c9fb03aeab12c"
+        }
+      ],
+      "comparison_revision": "972d2313bc0bf0a45f634f77d95c9fb03aeab12c",
+      "tree_truncated": false,
+      "status": "upstream licence evidence collected; version/provenance review remains"
+    }
+  ],
+  "models": [
+    {
+      "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+      "revision": "fd4b254389122332181a7c3db7f27e918eec64e3",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "fd4b254389122332181a7c3db7f27e918eec64e3",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "revision": "0c0e3051f131929182e2c023b9537f8b1c68adfe",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "0c0e3051f131929182e2c023b9537f8b1c68adfe",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+      "revision": "5ecdb67327fd37bb2e042aab12ff7391903235d3",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "5ecdb67327fd37bb2e042aab12ff7391903235d3",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "BreezeBlue/Breeze-TTS-2",
+      "revision": "799624c0b4a1daa8db6d28bbd9850043c0270734",
+      "manifest_license": "other",
+      "files": [
+        {
+          "path": "licenses/models/BreezeBlue--Breeze-TTS-2/LICENSE",
+          "url": "https://huggingface.co/BreezeBlue/Breeze-TTS-2/resolve/799624c0b4a1daa8db6d28bbd9850043c0270734/LICENSE",
+          "sha256": "f158b88cd51473925e1ce8c39f4c7c9e419304ad71371896c4ff18fa1351dca2",
+          "revision": "799624c0b4a1daa8db6d28bbd9850043c0270734"
+        }
+      ],
+      "resolved_revision": "799624c0b4a1daa8db6d28bbd9850043c0270734",
+      "card_license": "other",
+      "status": "pinned model licence file collected; review terms"
+    },
+    {
+      "repo": "funasr/campplus",
+      "revision": "e4b6ede7ce16997aff4ae69fbca1f0175e2afede",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "e4b6ede7ce16997aff4ae69fbca1f0175e2afede",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "unsloth/gemma-4-12B-it-qat-GGUF",
+      "revision": "980b060c40a8539ac159e0501a3e0f66a6365af3",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "980b060c40a8539ac159e0501a3e0f66a6365af3",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "Plachta/ASTRAL-quantization",
+      "revision": "4a2e9679f76eb03753adc8c503e3c23bb9c22f26",
+      "manifest_license": "gpl-3.0",
+      "files": [],
+      "resolved_revision": "4a2e9679f76eb03753adc8c503e3c23bb9c22f26",
+      "card_license": "gpl-3.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "Plachta/Seed-VC",
+      "revision": "257283f9f41585055e8f858fba4fd044e5caed6e",
+      "manifest_license": "gpl-3.0",
+      "files": [],
+      "resolved_revision": "257283f9f41585055e8f858fba4fd044e5caed6e",
+      "card_license": "gpl-3.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "facebook/hubert-large-ll60k",
+      "revision": "ff022d095678a2995f3c49bab18a96a9e553f782",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "ff022d095678a2995f3c49bab18a96a9e553f782",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "lj1995/VoiceConversionWebUI",
+      "revision": "e6d0c1a17da07c33557852f9dfa2bd44cc75737d",
+      "manifest_license": "mit",
+      "files": [],
+      "resolved_revision": "e6d0c1a17da07c33557852f9dfa2bd44cc75737d",
+      "card_license": "mit",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    },
+    {
+      "repo": "nvidia/bigvgan_v2_22khz_80band_256x",
+      "revision": "633ff708ed5b74903e86ff1298cf4a98e921c513",
+      "manifest_license": "mit",
+      "files": [
+        {
+          "path": "licenses/models/nvidia--bigvgan_v2_22khz_80band_256x/LICENSE",
+          "url": "https://huggingface.co/nvidia/bigvgan_v2_22khz_80band_256x/resolve/633ff708ed5b74903e86ff1298cf4a98e921c513/LICENSE",
+          "sha256": "90459cd52fc41bd723df7c0c76fac1e4dd60e6bfd644a7e2a93f325bed4f6d95",
+          "revision": "633ff708ed5b74903e86ff1298cf4a98e921c513"
+        }
+      ],
+      "resolved_revision": "633ff708ed5b74903e86ff1298cf4a98e921c513",
+      "card_license": "mit",
+      "status": "pinned model licence file collected; review terms"
+    },
+    {
+      "repo": "nvidia/bigvgan_v2_44khz_128band_512x",
+      "revision": "95a9d1dcb12906c03edd938d77b9333d6ded7dfb",
+      "manifest_license": "mit",
+      "files": [
+        {
+          "path": "licenses/models/nvidia--bigvgan_v2_44khz_128band_512x/LICENSE",
+          "url": "https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x/resolve/95a9d1dcb12906c03edd938d77b9333d6ded7dfb/LICENSE",
+          "sha256": "90459cd52fc41bd723df7c0c76fac1e4dd60e6bfd644a7e2a93f325bed4f6d95",
+          "revision": "95a9d1dcb12906c03edd938d77b9333d6ded7dfb"
+        }
+      ],
+      "resolved_revision": "95a9d1dcb12906c03edd938d77b9333d6ded7dfb",
+      "card_license": "mit",
+      "status": "pinned model licence file collected; review terms"
+    },
+    {
+      "repo": "openai/whisper-small",
+      "revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+      "manifest_license": "apache-2.0",
+      "files": [],
+      "resolved_revision": "973afd24965f72e36ca33b3055d56a652f456b4d",
+      "card_license": "apache-2.0",
+      "status": "no standalone licence file found at repository root; card metadata is not complete licence evidence"
+    }
+  ],
+  "scope": "Public upstream texts only; no model weights downloaded. No code replaced. Upstream comparisons do not establish exact original provenance."
+}

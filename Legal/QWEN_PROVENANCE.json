@@ -1,0 +1,86 @@
+{
+  "repository": "diodiogod/TTS-Audio-Suite",
+  "comparison_revision": "49538a481c1d69b642ef87846e3894b82d0686cb",
+  "files": [
+    {
+      "file": "__init__.py",
+      "match": true,
+      "git_blob": "848c8ddac02841c1d2a6cc7af9be3ce871da8681"
+    },
+    {
+      "file": "core/__init__.py",
+      "match": true,
+      "git_blob": "a5585b5227d6fdb7bb9c66f731228e67c555eb81"
+    },
+    {
+      "file": "inference/qwen3_tts_model.py",
+      "match": true,
+      "git_blob": "d1a4962bd1e39bc374f45c547d9442501c47455e"
+    },
+    {
+      "file": "inference/qwen3_tts_tokenizer.py",
+      "match": true,
+      "git_blob": "7800bf5dceb332a1db0766b80c538df44128b4a4"
+    },
+    {
+      "file": "core/models/__init__.py",
+      "match": true,
+      "git_blob": "f376f684ccd2d5060d6738d7ccf8871b4c9e4a38"
+    },
+    {
+      "file": "core/models/configuration_qwen3_tts.py",
+      "match": true,
+      "git_blob": "4aa91d42098f5a129d5240cf4d14ba28fc873e48"
+    },
+    {
+      "file": "core/models/modeling_qwen3_tts.py",
+      "match": true,
+      "git_blob": "675ed94d0edb287774207d50ffaf4ab6f6fd02b5"
+    },
+    {
+      "file": "core/models/processing_qwen3_tts.py",
+      "match": true,
+      "git_blob": "bed9bff76b26ffb674bab7c3ce6264a46891d0d7"
+    },
+    {
+      "file": "core/tokenizer_12hz/configuration_qwen3_tts_tokenizer_v2.py",
+      "match": true,
+      "git_blob": "df99a75972b43ad004b3bb5c06b714009eaa4125"
+    },
+    {
+      "file": "core/tokenizer_12hz/modeling_qwen3_tts_tokenizer_v2.py",
+      "match": true,
+      "git_blob": "866ceb53fd0a8e14f7437619dc6079fef77889c8"
+    },
+    {
+      "file": "core/tokenizer_12hz/optimized_decoder.py",
+      "match": true,
+      "git_blob": "53183e82b6aa811bd00612bce741526119827da5"
+    },
+    {
+      "file": "core/tokenizer_25hz/configuration_qwen3_tts_tokenizer_v1.py",
+      "match": true,
+      "git_blob": "bbbf66000d0f47d8f2cb407982889f2fb50e92c4"
+    },
+    {
+      "file": "core/tokenizer_25hz/modeling_qwen3_tts_tokenizer_v1.py",
+      "match": true,
+      "git_blob": "8a38d92b176e192d4fbe87fb07badaf50d2170a8"
+    },
+    {
+      "file": "core/tokenizer_25hz/vq/core_vq.py",
+      "match": true,
+      "git_blob": "6a793c2d581e9ff705066d801f9912c14c3b07f0"
+    },
+    {
+      "file": "core/tokenizer_25hz/vq/speech_vq.py",
+      "match": true,
+      "git_blob": "98f1031c9f625df05e323827d00fc44877fe011e"
+    },
+    {
+      "file": "core/tokenizer_25hz/vq/whisper_encoder.py",
+      "match": false,
+      "git_blob": "dbf5b245c81780144712786508136ab13d12eaf5"
+    }
+  ]
+}

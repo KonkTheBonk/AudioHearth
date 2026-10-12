@@ -1,13 +1,13 @@
 {
   "name": "audiobook-studio-desktop",
   "productName": "Audiobook Studio",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Desktop shell for Audiobook Studio",
   "author": "KonkTheBonk",
   "desktopName": "audiobook-studio.desktop",
   "private": true,
   "main": "src/main.js",
-  "license": "UNLICENSED",
+  "license": "AGPL-3.0-or-later",
   "scripts": {
     "start": "env -u ELECTRON_RUN_AS_NODE electron .",
     "test": "node --test test/*.test.js",
@@ -49,7 +49,12 @@
       {
         "from": "../servers/images.json",
         "to": "images.json"
+      },
+      {
+        "from": "legal-bundle",
+        "to": "Legal"
       }
-    ]
+    ],
+    "beforePack": "build/legal-before-pack.cjs"
   }
 }
