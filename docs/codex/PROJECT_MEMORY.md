@@ -141,6 +141,29 @@ Studio registry config digest matches local ID; six custom model RepoDigests mat
 Tracked application files match tagged commits (Studio172/Breeze38/Qwen21/Seed72).
 Missing original-code grant and relevant vendored notices; eight Breeze WAVs and
 unrar still in Studio. Existing system/font and many dependency notices retained.
-See Legal/CONTAINER_INSPECTION.md; raw evidence remains ignored under local/legal-audit/.
+See local/legal-audit/public-document-drafts/CONTAINER_INSPECTION.md; raw evidence remains ignored under local/legal-audit/.
 Source/GPU/native-component review and rebuilt-artifact verification remain open.
 No builds, services, GPU queries, commits, pushes or publication in this inspection.
+
+## Legal packaging update — 2026-10-12
+
+Owner explicitly authorized rebuilding and publishing an update for installed users.
+PR #94 implements the original-code AGPL grant, readable ATTRIBUTION.md, selected
+Legal/ texts and per-artifact bundles. Detailed audit/planning reports remain ignored
+under local/legal-audit/; the master Legal/ directory is not copied wholesale into
+images. All nine images retain dependency notices and receive /app/Legal with an
+installed-notice index and tracked application source archive. Desktop 0.3.7 includes
+its bundle and About-menu access; development-only npm dependencies are not shipped.
+
+Coordinator isolated gate: 20/20 checks passed (including 202 desktop tests).
+Subsequent focused legal tests: 5/5, including real temporary Git history proving
+Studio exclusions cannot hide shared legal-tool changes. All nine final images built
+from 357813b and passed installed-notice hashes, source archive checks and runtime
+configuration preservation. Earlier package checks matched all seven Python locks.
+No inference, GPU acceptance or clean-machine certification is claimed.
+
+Release target: 0.4.3 / desktop 0.3.7; publication status must be checked against
+servers/channel.json and GitHub. Repo remains private. This incremental packaging
+update does not clear outstanding third-party Corresponding Source delivery,
+native/GPU redistribution/compatibility, remaining provenance, Breeze reference
+recording replacement, unrar removal or other public-release review tasks.
