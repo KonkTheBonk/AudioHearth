@@ -62,6 +62,33 @@ def test_manifest_builder_does_not_drop_llama_or_its_driver_requirement():
         assert {'Legal', 'LICENSE.md', 'ATTRIBUTION.md', 'servers/tools/legal.py'} <= set(images.inputs(image))
     assert next(i for i in images.IMAGES if i['id'] == 'llm-cuda')['min_driver'] == 580
 
+def test_studio_shared_changes_survive_context_exclusions():
+    import subprocess
+    from unittest.mock import patch
+    # Real isolated Git history reproduces Git's global exclude-pathspec behavior.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+        git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.invalid')
+        (root / 'servers/tools').mkdir(parents=True)
+        (root / 'app.py').write_text('base')
+        (root / 'servers/tools/legal.py').write_text('base')
+        git('add', '.'); git('commit', '-qm', 'base')
+        (root / 'servers/tools/legal.py').write_text('changed')
+        git('add', '.'); git('commit', '-qm', 'shared change')
+        expected = git('rev-parse', '--short', 'HEAD')
+        studio = next(i for i in images.IMAGES if i['id'] == 'studio')
+        with patch.object(images, 'REPO_ROOT', root):
+            assert images.commit_of(studio) == expected
+            (root / 'servers/tools/legal.py').write_text('uncommitted')
+            try:
+                images.commit_of(studio)
+            except SystemExit as error:
+                assert 'uncommitted changes' in str(error)
+            else:
+                raise AssertionError('shared dirty input was ignored')
+
 if __name__ == '__main__':
     tests = [v for k,v in list(globals().items()) if k.startswith('test_') and callable(v)]
     for test in tests:

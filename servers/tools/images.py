@@ -106,15 +106,31 @@ def run(argv, **kw):
     return subprocess.run(argv, cwd=REPO_ROOT, text=True, capture_output=True, **kw)
 
 
+SHARED_INPUTS = ["Legal", "LICENSE.md", "ATTRIBUTION.md", "servers/tools/legal.py", "servers/tools/images.py"]
+
+
+def input_groups(image):
+    # Git exclusions apply to an entire pathspec, including later positive paths.
+    # Query shared tooling separately so Studio's :!servers cannot hide it.
+    return [image.get("inputs") or [image["context"]], SHARED_INPUTS]
+
+
 def inputs(image):
-    return [*(image.get("inputs") or [image["context"]]), "Legal", "LICENSE.md", "ATTRIBUTION.md", "servers/tools/legal.py", "servers/tools/images.py"]
+    return [path for group in input_groups(image) for path in group]
 
 
 def commit_of(image):
-    dirty = run(["git", "status", "--porcelain", "--", *inputs(image)]).stdout.strip()
-    if dirty:
-        sys.exit(f"{image['id']}: uncommitted changes in its build inputs -- commit first:\n{dirty}")
-    return run(["git", "log", "-1", "--format=%h", "--", *inputs(image)]).stdout.strip()
+    candidates = set()
+    for group in input_groups(image):
+        dirty = run(["git", "status", "--porcelain", "--", *group], check=True).stdout.strip()
+        if dirty:
+            sys.exit(f"{image['id']}: uncommitted changes in its build inputs -- commit first:\n{dirty}")
+        candidate = run(["git", "log", "-1", "--format=%H", "--", *group], check=True).stdout.strip()
+        if candidate:
+            candidates.add(candidate)
+    history = run(["git", "rev-list", "--topo-order", "HEAD"], check=True).stdout.splitlines()
+    newest = next(commit for commit in history if commit in candidates)
+    return run(["git", "rev-parse", "--short", newest], check=True).stdout.strip()
 
 
 def local_tag(image):
