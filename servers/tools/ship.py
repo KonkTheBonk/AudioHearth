@@ -228,11 +228,11 @@ def release_body(p, notes, notes_text, with_app):
 SUITE_TIMEOUT_S = 600
 
 
-def studio_jobs(url="http://127.0.0.1:8000/api/identity"):
+def studio_jobs(url="http://127.0.0.1:8000/api/identity", urlopen=urllib.request.urlopen):
     """What the Studio on this machine is running ([] when none answers): the
     full suite must not compete with a job (some tests reach real services)."""
     try:
-        with urllib.request.urlopen(url, timeout=3) as r:
+        with urlopen(url, timeout=3) as r:
             identity = json.loads(r.read())
     except (OSError, ValueError):
         return []
@@ -241,7 +241,7 @@ def studio_jobs(url="http://127.0.0.1:8000/api/identity"):
     return list(identity.get("jobs") or []) + ([identity["busy"]] if identity.get("busy") else [])
 
 
-def full_suite(python, env, run=subprocess.run):
+def full_suite(python, env, run=subprocess.run, echo=print):
     """Every tests/test_*.py, each on its own; the failed ones' names. Exit code
     is the only signal (the healthy summary line contains "failure")."""
     failed = []
@@ -253,10 +253,10 @@ def full_suite(python, env, run=subprocess.run):
             output = (r.stdout or "") + (r.stderr or "")
         except subprocess.TimeoutExpired:
             ok, output = False, f"timed out after {SUITE_TIMEOUT_S} s"
-        print(f"  {'ok  ' if ok else 'FAIL'} {test.name}", flush=True)
+        echo(f"  {'ok  ' if ok else 'FAIL'} {test.name}", flush=True)
         if not ok:
             failed.append(test.name)
-            print("\n".join(output.strip().splitlines()[-15:]), flush=True)
+            echo("\n".join(output.strip().splitlines()[-15:]), flush=True)
     return failed
 
 
