@@ -5,6 +5,7 @@
 // its design text at a cfg.
 
 import { I, api, app, avatar, closeModal, esc, log, on, openModal, tip, toast } from "../core.js";
+import { clipPlayer } from "../clip_player.js";
 import { attach, start } from "../jobs.js";
 import { pickFolder } from "../shared.js";
 import { loadSummary } from "../shell.js";
@@ -23,17 +24,18 @@ const st = {
 const breeze = () => app.backend === "breeze";
 const TABS = () => [["main", "Main cast voices"], ...(breeze() ? [] : [["pool", "Emotion pool"]]), ["arch", "Archetypes"]];
 
-// One player for the page: starting a clip stops the last.
-const player = new Audio();
+// One player for the page: starting a clip stops the last (see clip_player.js).
 let playing = null;
+const player = clipPlayer(() => { playing = null; draw(); });
 function play(url, key) {
-  if (playing === key && !player.paused) { player.pause(); playing = null; draw(); return; }
-  player.src = `${url}&t=${Date.now()}`;
-  player.play().catch(e => toast(`Couldn't play it: ${e.message}`));
+  if (playing === key) { player.stop(); playing = null; draw(); return; }
   playing = key;
   draw();
+  player.play(url).catch(e => {
+    if (playing === key) { playing = null; draw(); }
+    toast(`Couldn't play it: ${e.message}`);
+  });
 }
-player.addEventListener("ended", () => { playing = null; draw(); });
 
 export async function render(container) {
   root = container;
