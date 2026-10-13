@@ -51,6 +51,7 @@ out across the chosen preset's slots (`workers`).
 import json
 import re
 import uuid
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from pathlib import Path
@@ -539,16 +540,42 @@ def flatten(lines: list, patch: dict) -> tuple:
         if _text_sha(out[index].get("text")) != entry.get("base_sha"):
             stale.append(index)
             continue
+        after = unechoed(entry.get("after"), entry.get("speaker") or out[index].get("speaker"),
+                         out[index].get("text") or "")
         # The sha cannot catch a model that truncated its answer or filed it
         # under the wrong line -- the sha is of the INPUT line, so it always
         # matches. Patches accepted before the check below ran at generation
         # time get it here (issue #46); they are reported like any entry that
         # no longer applies, and the line keeps its own text.
-        if lossy_rewrite(lines, index, entry.get("after")):
+        if lossy_rewrite(lines, index, after):
             stale.append(index)
             continue
-        out[index]["text"] = entry.get("after")
+        out[index]["text"] = after
     return out, stale
+
+
+def unechoed(after: str, speaker: str, before: str) -> str:
+    """`after` without a speaker name or batch number the model echoed in
+    front of it, when that prefix is not how the line itself starts --
+    otherwise `after` exactly as stored (guard 2, 2026-10-13).
+
+    strip_echoed_prefix runs at generation, but its bare-name rule came late
+    (2026-10-10): patches accepted before it can still say "RONALD Get down!",
+    and the TTS reads the name out. Applied when the patch is READ, so the
+    files stay as they are. Only a real removal changes the text: anything
+    else, even whitespace, would change the chunk hash and re-render lines
+    that were fine.
+    """
+    if not isinstance(after, str):
+        return after
+    whole = after.strip()
+    cleaned = strip_echoed_prefix(after, speaker, before)
+    if not cleaned or cleaned == whole or not whole.endswith(cleaned):
+        return after
+    removed = whole[:-len(cleaned)].strip()
+    if (before or "").strip().casefold().startswith(removed.casefold()):
+        return after
+    return cleaned
 
 
 def lossy_rewrite(lines: list, index: int, after: str) -> list:
@@ -776,16 +803,32 @@ def _context(lines: list, batch: list, where: str) -> str:
     return f"\n{label}:\n{_format_batch(lines, indices)}\n" + ("\nLINES:" if where == "before" else "")
 
 
-_PARENTHESIZED = re.compile(r"\([^()]*\)")
+_BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 
 
-def _unknown_events(before: str, after: str) -> list:
-    """Parenthesized words an edit ADDS that are not working Breeze events --
-    each would reach the engine as an unknown tag. Ones already in the line
-    (the book's own parentheses) are not the edit's doing and are left alone."""
-    existing = set(_PARENTHESIZED.findall(before))
-    return [tag for tag in _PARENTHESIZED.findall(after)
-            if tag not in existing and tag.lower() not in VOCAL_EVENTS]
+def added_brackets(before: str, after: str, events: bool = False) -> list:
+    """The bracketed spans -- "(...)" or "[...]" -- an edit ADDS, [] if none.
+
+    A rewrite has no business adding one: Qwen reads it aloud, and Breeze
+    takes "(quietly)" for a sound it does not know. Counted, not matched: an
+    edit INSIDE a span the line already had ("[STR. 10]" -> "[Strength 10]",
+    a LitRPG box) adds nothing, while a span the line did not have, or a lone
+    bracket left behind, does. `events`: the Breeze layer, where a working
+    vocal event (VOCAL_EVENTS) is the point of the edit and does not count.
+    """
+    def spans(text):
+        found = _BRACKETED.findall(text)
+        return [s for s in found if not (events and s.lower() in VOCAL_EVENTS)]
+
+    def lone(text):
+        rest = _BRACKETED.sub("", text)
+        return sum(rest.count(c) for c in "()[]")
+
+    old, new = spans(before), spans(after)
+    added = list((Counter(new) - Counter(old)).elements()) if len(new) > len(old) else []
+    if lone(after) > lone(before):
+        added.append("a lone bracket")
+    return added
 
 
 # A "text" value whose opening quote is missing: `{"i": 40, "text": Correct?"}`.
@@ -804,12 +847,13 @@ class BatchFailed(RuntimeError):
     """A rewrite batch got no usable answer from the LLM."""
 
 
-def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = "both"):
+def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = "both", progress_callback=None):
     """One LLM call for one batch. Returns (changes, refusal_text_or_None,
     rejected) -- `rejected` the edits dropped as lossy (issue #46).
-    `scope` "breeze": an edit adding a parenthesized word that is not a
-    working event (VOCAL_EVENTS) is dropped -- "(amused)" would be voiced as
-    nothing useful, whatever the prompt said."""
+    An edit that adds brackets the line did not have is refused too
+    (added_brackets); in the "breeze" scope a working vocal event is allowed --
+    "(amused)" is not one and would be voiced as nothing useful, whatever the
+    prompt said."""
     prompt = PROMPT_TEMPLATE.format(instruction=instruction, lines=_format_batch(lines, batch),
                                     context_before=_context(lines, batch, "before"),
                                     context_after=_context(lines, batch, "after"))
@@ -824,12 +868,32 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
             parsed = llm.parse_json_array(_requote_text_values(response))
         return parsed
 
+    outcome = {}
     edits = llm.chat_with_retry(
         prompt, ENHANCE_MAX_TOKENS, ENHANCE_MAX_RETRIES, "enhance", _parse,
-        reasoning_effort=reasoning_effort, model=model,
+        reasoning_effort=reasoning_effort, model=model, stop_on_truncation=True, outcome=outcome,
+        # Per call: tokens, reasoning share, TRUNCATED -- what told #80 apart
+        # from a bad prompt, and only ever reached the container's stdout.
+        **({"progress_callback": progress_callback} if progress_callback else {}),
     )
     if edits is None and looks_like_refusal(raw.get("text")):
         return {}, (raw.get("text") or "").strip()[:300], []
+    if edits is None and outcome.get("truncated") and len(batch) > 1:
+        # Issue #80: the answer ran to the token cap with no complete array in
+        # it. The same prompt runs away the same way, at the full cap each
+        # time, so it is not sent again: each half goes on its own, with its
+        # own context. (A complete array followed by rambling is not this --
+        # llm.parse_json_array takes that answer.)
+        half = len(batch) // 2
+        changes, rejected = {}, []
+        for part in (batch[:half], batch[half:]):
+            part_changes, refusal, part_rejected = _run_batch(lines, part, instruction, reasoning_effort, model, scope,
+                                                              progress_callback=progress_callback)
+            if refusal:
+                return {}, refusal, []
+            changes.update(part_changes)
+            rejected += part_rejected
+        return changes, None, rejected
     if edits is None:
         # Every attempt failed or came back unreadable. That is not "nothing
         # to change": returned as {} it counted the chapter as done with no
@@ -856,7 +920,9 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
         text = strip_echoed_prefix(text, speaker, before)
         if not text or text == before.strip():
             continue
-        if scope == "breeze" and _unknown_events(before, text):
+        added = added_brackets(before, text, events=scope == "breeze")
+        if added:
+            rejected.append({"index": index, "problem": f"it added {', '.join(added[:2])}, which the line did not have"})
             continue
         # A rewrite that drops words or answers for the wrong line renders
         # cleanly and is only wrong to the ear -- refused here, the same way
@@ -925,7 +991,8 @@ def enhance_lines(lines: list, instruction: str, progress_callback=None,
     """
     chapter = _Chapter(lines, instruction)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
-        futures = [executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model, scope)
+        futures = [executor.submit(_run_batch, lines, b, instruction, reasoning_effort, model, scope,
+                                   progress_callback=progress_callback)
                    for b in chapter.batches]
         for future in as_completed(futures):
             chapter.add(future)
@@ -1108,7 +1175,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                     return
                 label, chapter, batch = item
                 future = executor.submit(_run_batch, chapter.lines, batch, chapter.instruction,
-                                         reasoning_effort, model, scope)
+                                         reasoning_effort, model, scope, progress_callback=progress_callback)
                 in_flight[future] = (label, chapter)
 
         fill()
@@ -1162,8 +1229,8 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                            f"model preset before accepting this.",
             })
         if rejected_total:
-            progress_callback({"message": f"{rejected_total} rewrite(s) refused because they dropped words or "
-                                          f"answered for the wrong line; those lines keep their text."})
+            progress_callback({"message": f"{rejected_total} rewrite(s) refused because they dropped words, "
+                                          f"answered for the wrong line or added brackets; those lines keep their text."})
         if incomplete:
             progress_callback({"message": f"WARNING: {len(incomplete)} chapter(s) left as they were because part of "
                                           f"them failed: {', '.join(incomplete[:10])}. Run the pass again for them."})
@@ -1255,22 +1322,26 @@ def diff(vault_path: Path, book_name: str, state: str = "pending", limit: int = 
             data = read_patch(vault_path, book_name, state, path.stem[len("Chapter "):], scope)
             for key, entry in sorted((data.get("changes") or {}).items(), key=lambda kv: int(kv[0])):
                 rows.append({"label": data.get("label"), "index": int(key), "speaker": entry.get("speaker"),
-                             "before": entry.get("before"), "after": entry.get("after")})
+                             "before": entry.get("before"),
+                             "after": unechoed(entry.get("after"), entry.get("speaker"), entry.get("before"))})
     return {"state": state, "scope": scope, "total": len(rows), "rows": rows[:limit]}
 
 
 def status(vault_path: Path, book_name: str, labels: list) -> dict:
     def summarize(state, scope="both"):
         directory = patch_dir(vault_path, book_name, state, scope)
-        chapters, lines = [], 0
+        chapters, lines, echoed = [], 0, 0
         if directory.is_dir():
             for path in sorted(directory.glob("Chapter *.json")):
                 label = path.stem[len("Chapter "):]
-                count = len((read_patch(vault_path, book_name, state, label, scope).get("changes") or {}))
-                if count:
+                changes = read_patch(vault_path, book_name, state, label, scope).get("changes") or {}
+                if changes:
                     chapters.append(label)
-                    lines += count
-        summary = {"chapters": chapters, "lines": lines}
+                    lines += len(changes)
+                echoed += sum(1 for e in changes.values()
+                              if unechoed(e.get("after"), e.get("speaker"), e.get("before")) != e.get("after"))
+        # Lines read without the speaker name the model echoed into them (unechoed).
+        summary = {"chapters": chapters, "lines": lines, "echoed": echoed}
         if state == "pending":
             # A finished pass is reviewable even when it changed nothing: its
             # chapters count as applied only once accepted (_applied.json),

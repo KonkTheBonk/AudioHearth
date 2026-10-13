@@ -525,7 +525,10 @@ back. Constraints that make it safe:
 ### Jobs and the frontend
 
 `web/jobs.py` runs each long stage in a thread and keeps an append-only event history, replayed over
-SSE, so a page reload re-attaches instead of losing the run. One job per book at a time
+SSE, so a page reload re-attaches instead of losing the run. Every job's events are ALSO appended to
+`<project>/Data/Logs/jobs/<date time> <kind> <id>.jsonl` (`jobs.start(log_dir=)`, from `server._start_job`; last
+`JOB_LOGS_KEPT` kept; a failed write never touches the job) -- before 2026-10-13 nothing but errors.jsonl survived a
+restart. The rewrite pass passes its progress_callback into `_run_batch`, so per-call token/TRUNCATED lines are in it. One job per book at a time
 (`BookBusyError` → 409). Cancellation is cooperative and checked at chunk/unit boundaries.
 
 Progress events (2026-10-10): `current`/`total` count every unit, already-done ones included (the classic chunk-status
@@ -563,6 +566,18 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   `strip_echoed_prefix(before=)` + `_requote_text_values` undo it. `_covered.json` lists only chapters a run COMPLETED (#71); `validation.rewrite_problems`
   (>4 words dropped with nothing in their place, or reads like a neighbouring line) is checked at generation AND in
   `flatten()` (#46). Substitutions must keep passing -- calibrated on Brightblade's 444 accepted entries.
+  RUNAWAY (#80): the model writes a correct array, then rambles to the token cap. `llm._embedded_json` takes the first
+  complete OBJECT / NON-EMPTY ARRAY OF OBJECTS (raw_decode), else the old first-to-last span -- prose brackets ("[289]",
+  "[]") must never become an answer, or a runaway reads as "nothing to change" (#71). `chat_with_retry(stop_on_truncation
+  =True, outcome=)` does not resend a capped, unusable answer; the rewrite batch is split in half instead.
+  ADDED BRACKETS (2026-10-13, guard 1): `added_brackets` refuses an edit whose line ends up with MORE "(..)"/"[..]" spans
+  (or lone brackets) than it had -- counted, so an edit inside the book's own box ("[STR. 10]" -> "[Strength 10]") passes;
+  in the breeze scope a VOCAL_EVENTS tag does not count. Counted in `rejected` (was a silent drop, Breeze only).
+  Generation time only. The Vocal events tab's chapter diff (`vocal_events.chapter_diff`) shows every layer as narrated.
+  ECHOED NAME AT READ TIME (guard 2): `flatten()` reads an accepted edit through `unechoed` -- a speaker name / batch
+  number the model echoed in front ("RONALD Get down!", accepted before the bare-name rule) is left out unless the line
+  itself starts that way; any other edit's text is used EXACTLY as stored (whitespace too -- a changed text is a new
+  chunk hash, a re-render). Files never rewritten; counted as `echoed` in the rewrite status. Brightblade: 0 of 444 change.
 - **Incremental rewrite pass** (2026-10-10): `script/patches/<scope>/{pending,accepted}/_applied.json` = {label: instruction_sha (of THAT chapter's built instruction), source_sha (lines read; Breeze = flattened accepted both)}. Pending entries are written with `_covered.json`, merged into accepted on `accept()`, dropped on `reject()` (which now also drops `_covered.json`) and `discard_all()`. `plan()` skips matching chapters; `rerun_all` / request `all` runs everything. Books without a ledger run in full once. A completed pass with NO edits is
   still reviewable (status `pending.completed` / `pending.retracts`; UI rule in `v2/js/rewrite_review.js`, mirrored in
   app.js): Accept records it (and retracts those chapters' older accepted edits), so it is never auto-accepted.

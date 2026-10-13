@@ -27,11 +27,14 @@ just slow), the real fix is force-stopping the LLM server itself
 (web/server.py's /api/llm/force-stop), not this event.
 """
 import asyncio
+import json
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 from typing import Callable, Optional
 
 import breeze_tts
@@ -50,6 +53,15 @@ POLL_INTERVAL = 0.3  # seconds between history-catch-up checks in stream_events
 MAX_RETAINED_JOBS = 200
 PRUNE_MARGIN = 50
 
+# Every job's events, also on disk: <log_dir>/jobs/<date time> <kind> <id>.jsonl,
+# one JSON object per line (2026-10-13). The history above dies with the
+# process, and it was the only record of what a run did -- a rewrite pass's
+# per-call token counts and TRUNCATED marks (issue #80), why an update needed
+# several rounds: nothing survived a restart but errors.jsonl. Best effort:
+# a write that fails never touches the job. The oldest files beyond this many
+# are removed when a job starts.
+JOB_LOGS_KEPT = 300
+
 
 @dataclass
 class Job:
@@ -62,11 +74,41 @@ class Job:
     error: Optional[str] = None
     result: object = None
     created_at: float = field(default_factory=time.monotonic)
+    log_path: Optional[Path] = None
     _hist_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def push(self, event: dict) -> None:
         with self._hist_lock:
             self.history.append(event)
+            self._write(event)
+
+    def _write(self, event: dict) -> None:
+        """One line in the job's log file. Caller holds _hist_lock, so lines
+        from the job's worker threads never interleave."""
+        if self.log_path is None:
+            return
+        try:
+            line = json.dumps({"t": datetime.now().isoformat(timespec="milliseconds"), **event},
+                              ensure_ascii=False, default=str)
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            self.log_path = None          # a disk that refuses once is not retried per event
+
+
+def _open_log(job: Job, log_dir) -> None:
+    """Give `job` its log file under <log_dir>/jobs/, removing the oldest
+    beyond JOB_LOGS_KEPT. Never raises: a job without a log still runs."""
+    try:
+        folder = Path(log_dir) / "jobs"
+        folder.mkdir(parents=True, exist_ok=True)
+        old = sorted(folder.glob("*.jsonl"))
+        for stale in old[:max(0, len(old) - JOB_LOGS_KEPT + 1)]:
+            stale.unlink(missing_ok=True)
+        job.log_path = folder / f"{datetime.now():%Y-%m-%d %H%M%S} {job.kind or 'job'} {job.id[:8]}.jsonl"
+        job._write({"job": job.id, "kind": job.kind, "book": job.book_name, "event": "started"})
+    except Exception:
+        job.log_path = None
 
     def history_from(self, index: int) -> list:
         with self._hist_lock:
@@ -187,7 +229,7 @@ def exclusive(what: str):
             _exclusive["what"] = None
 
 
-def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callable = None) -> str:
+def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callable = None, log_dir=None) -> str:
     """Run `fn(progress_callback=..., cancel_event=...)` in a background
     thread, return its job id. `fn` should be a small lambda/partial closing
     over whatever it needs (vault, book, etc.) and forwarding both kwargs
@@ -204,6 +246,8 @@ def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callab
     cast and THEN find the book busy, leaving the merge half done (PR #82
     review). If prepare raises, the reservation is dropped and the error
     propagates, so nothing runs.
+
+    `log_dir`: where the job's events are also written (see JOB_LOGS_KEPT).
     """
     job = Job(id=str(uuid.uuid4()), book_name=book_name, kind=kind)
     with _lock:
@@ -222,6 +266,8 @@ def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callab
             with _lock:
                 _jobs.pop(job.id, None)
             raise
+    if log_dir is not None:
+        _open_log(job, log_dir)
 
     def run():
         try:
@@ -242,6 +288,8 @@ def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callab
                           job_id=job.id, job_kind=job.kind, book=job.book_name)
             job.status = "failed"
         finally:
+            with job._hist_lock:
+                job._write({"event": "finished", "status": job.status, "error": job.error})
             # After the status assignments above, never before: this job must
             # already be out of "running" for the idle check to see the true
             # picture. In `finally` so a failed or cancelled job releases the

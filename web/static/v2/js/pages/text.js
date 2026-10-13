@@ -136,7 +136,8 @@ function castDraw() {
     ${stageCard("cook", "Extract characters",
       "Read every chapter for who speaks and who is described, cluster each character's aliases, and write one page per character. Resumes where it stopped.",
       "Extract characters", extracted ? `<span class="tag ok">done · ${chars.length} characters</span>`
-        : aDone ? `<span class="tag accent">${aDone}/${a.length} chapters read${pb.length ? ` · ${bDone}/${pb.length} pages` : ""}</span>` : "")}
+        : aDone ? `<span class="tag accent">${aDone}/${a.length} chapters read${pb.length ? ` · ${bDone}/${pb.length} pages` : ""}</span>` : "",
+      narratorLine(chars))}
     ${stageCard("enrich", "Enrich voice profiles",
       app.backend === "breeze" ? "Cast each character's Breeze voice: a design from who they are and how the text says they sound, set apart from the voices they could be confused with." : "Turn each description into Qwen's voice fields: age, pitch, traits.",
       "Enrich voice profiles", chars.length ? (notEnriched || stale ? `${notEnriched ? `<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
@@ -164,8 +165,8 @@ function castDraw() {
 
 // Every stage card has the same shape (the approved design): what it does,
 // then one footer row -- its thinking switch, and its button at the right.
-function stageCard(key, title, desc, button, status) {
-  return `<div class="card stage"><div class="row"><h3>${title}</h3>${status}</div><p>${desc}</p>
+function stageCard(key, title, desc, button, status, extra = "") {
+  return `<div class="card stage"><div class="row"><h3>${title}</h3>${status}</div><p>${desc}</p>${extra}
     <div class="stage-foot"><label class="think"><button class="switch ${cast.think[key] ? "on" : ""}" data-ro-ok data-think="${key}" aria-label="Thinking"></button>
       <span>Thinking</span></label>${tip("Lets the model reason before it answers. Off is faster, and was found more reliable for this kind of structured task; on can help a hard book.")}<span class="spacer"></span>
       <button class="btn ${key === "cook" ? "primary" : ""}" data-stage="${key}">${button}</button></div></div>`;
@@ -179,11 +180,12 @@ function castList(thinSet) {
     && (cast.filter === "all" || (cast.filter === "thin" && thinSet.has(i)) || (cast.filter === "agesex" && disagree(c)) || (cast.filter === "missing" && missing(c)));
   // Narrator first, then the file's own order: positions are identities
   // (names are not unique), so every control addresses a character by index.
-  const order = chars.map((c, i) => i).sort((x, y) => (chars[y].name === "Narrator") - (chars[x].name === "Narrator") || x - y);
+  const order = chars.map((c, i) => i).sort((x, y) => isNarrator(chars[y]) - isNarrator(chars[x]) || x - y);
   const main = order.filter(i => isMain(chars[i])), sup = order.filter(i => !isMain(chars[i]));
   const chip = (key, label, n) => `<button class="chip ${cast.filter === key ? "on" : ""}" data-ro-ok data-cfilter="${key}">${label} <span class="n">${n}</span></button>`;
   const row = i => {
     const c = chars[i];
+    if (isNarrator(c)) return narratorRow(i, c);
     return `<div class="li char-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${esc(c.name)}">
       <input type="checkbox" class="cb" data-check="${i}" ${cast.checked.has(i) ? "checked" : ""} aria-label="Select ${esc(c.name)}">
       ${avatar(c.name)}
@@ -251,8 +253,9 @@ function inspector(i) {
     <div class="insp-head">${avatar(c.name, true)}<div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="aliases">${esc((c.aliases || []).join(", ") || "no aliases")}</div></div>
       <button class="btn sm icon ghost" data-ro-ok id="insp-close" title="Close">✕</button></div>
     <div class="insp-sec"><div class="row" style="gap:6px">
-      <span class="tag ${isMain(c) ? "accent" : ""}">${isMain(c) ? "Main · own voice" : `Supporting · ${esc(c.archetype || "archetype")}`}</span>
-      <span class="tag">${(c.chapters_present || []).length} chapters</span>${disagree(c) ? '<span class="tag warn">age/sex disagree</span>' : ""}</div></div>
+      ${isNarrator(c) ? '<span class="tag ok">Narrator · own voice</span>' : `<span class="tag ${isMain(c) ? "accent" : ""}">${isMain(c) ? "Main · own voice" : `Supporting · ${esc(c.archetype || "archetype")}`}</span>
+      <span class="tag">${(c.chapters_present || []).length} chapters</span>`}${disagree(c) ? '<span class="tag warn">age/sex disagree</span>' : ""}</div></div>
+    ${isNarrator(c) ? narratorSection(c) : ""}
     <div class="insp-sec"><h4>Identity</h4>
       <div class="grid-2" style="gap:10px"><div class="field"><label>Age</label><input class="input" data-draft="age" value="${val("age")}" ${ro}></div>
         <div class="field"><label>Sex</label><input class="input" data-draft="sex" value="${val("sex")}" ${ro}></div></div>
@@ -272,7 +275,7 @@ function inspector(i) {
         ? `${esc(c.voice_transfer.from)}'s clips still need to be copied to this character. No job is running for this book; retry to finish the copy.`
         : `${esc(c.voice_transfer.from)}'s clips are pending while a job is running for this book. Refresh when it finishes.`}</span>
       ${c.voice_transfer.retryable ? `<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
-    ${isNarrator(c) ? narratorSection(c) : `<div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
+    ${isNarrator(c) ? "" : `<div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
         ? "The next extraction re-derives this character's age, sex and description from the text, once. The name and voice stay."
         : "Frozen: extraction adds aliases and chapters but never changes the name, age, sex or voice."}</span>
       <button class="btn sm" id="insp-rederive" title="Unfreeze for the next extraction only">${c.rederive_from_text ? "Keep frozen" : "Re-derive from text"}</button></div>`}
@@ -282,13 +285,40 @@ function inspector(i) {
 // The Narrator treated as a character (lib/narrator_analysis.py): off by
 // default, and off is exactly the fixed, neutral narrator of before.
 const isNarrator = c => (c?.name || "").trim().toLowerCase() === "narrator";
+const narratorSwitch = on => `<button class="switch ${on ? "on" : ""}" data-narrator-toggle aria-label="Read the narrator from the book"></button>`;
+// What the narrator is, in one line: the list's second line and the Extract card's.
+function narratorMode(c) {
+  const prof = cast.narrator?.profile;
+  return !c?.treat_as_character ? "Fixed, neutral narrator" : prof ? prof.mode_text : "Read from the book -- not analysed yet";
+}
+
+function narratorRow(i, c) {
+  const on = !!c.treat_as_character;
+  return `<div class="li char-li narrator-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${esc(c.name)}">
+    <span></span>
+    ${avatar(c.name)}
+    <div style="min-width:0"><div class="name-line">${esc(c.name)}</div><div class="aliases">${esc(narratorMode(c))}</div></div>
+    <div class="row hide-sm" style="gap:8px;justify-content:flex-end">${on ? `<button class="btn sm ghost" data-narrator-analyse title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>` : ""}
+      <span class="small muted">Read from the book</span>${narratorSwitch(on)}</div>
+    <div class="small muted mono hide-sm" style="text-align:right">every ch</div>
+    <div class="small hide-sm" style="text-align:right"><span class="tag ok">narrator</span></div>
+    <span class="muted">${I.right}</span></div>`;
+}
+
+// The Extract card's line: the switch changes what that job does and how long it takes.
+function narratorLine(chars) {
+  const c = chars.find(isNarrator);
+  if (!c) return `<div class="stage-note small muted">Narrator: fixed, neutral. Once characters are extracted you can have it read from the book -- any time before scene chunking.</div>`;
+  return `<div class="stage-note row small" style="gap:8px"><span><span class="muted">Narrator:</span> ${esc(narratorMode(c))}${c.treat_as_character
+      ? ' <span class="muted">-- extraction also reads how each part is narrated (a minute or two more)</span>' : ""}</span>
+    <span class="spacer"></span><span class="muted">Read from the book</span>${narratorSwitch(!!c.treat_as_character)}</div>`;
+}
 
 function narratorSection(c) {
   const st = cast.narrator || {}, on = !!c.treat_as_character, prof = st.profile;
   const reads = st.readings || { current: 0, total: 0 }, dirs = st.directions || { chapters: 0, lines: 0 };
   return `<div class="insp-sec">
-    <div class="row"><b style="flex:1">Treat as a character</b>
-      <button class="switch ${on ? "on" : ""}" id="insp-narrator-toggle" aria-label="Treat the narrator as a character"></button></div>
+    <div class="row"><b style="flex:1">Read from the book</b>${narratorSwitch(on)}</div>
     <div class="small muted" style="margin-top:4px">${on
       ? "Extraction also reads how each part of the book is narrated -- point of view, who \"I\" is, looking back or as it happens, the tone -- and casts the narrator from that. Chunking directs narrator lines in that voice. About a minute or two more per extraction."
       : "Off: a fixed, neutral narrator that nothing in the book shapes. On: the narrator is cast from how the book is told, and its lines are directed as a performance."}</div>
@@ -297,7 +327,7 @@ function narratorSection(c) {
       ${prof ? `<dt>narration</dt><dd>${esc(prof.mode_text || "")}</dd><dt>voice</dt><dd>${esc(prof.voice_description || "")} <span class="muted small">(${esc(prof.sex)}, ${esc(prof.age)})</span></dd>`
         : `<dt></dt><dd class="small muted">Not analysed yet.</dd>`}</dl>
       <div class="row" style="gap:8px;margin-top:6px">
-        <button class="btn sm" id="insp-narrator-analyse" title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>
+        <button class="btn sm" data-narrator-analyse title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>
         <button class="btn sm" id="insp-narrator-directions" ${dirs.chapters ? "" : "disabled"}
           title="Rewrite the direction of NARRATOR lines only, in chapters chunked before this narration. Those lines re-render; nothing else changes.">Redo narrator directions${dirs.chapters ? ` (${dirs.chapters} chapter${dirs.chapters === 1 ? "" : "s"}, ${dirs.lines} lines)` : ""}</button>
       </div>` : ""}
@@ -588,14 +618,14 @@ async function castClick(e) {
     await castRefresh(); draw();
     return true;
   }
-  if ((b = hit("#insp-narrator-toggle"))) {
-    const c = cast.characters[cast.selected];
+  if ((b = hit("[data-narrator-toggle]"))) {
+    const c = cast.characters.find(isNarrator) || {};
     b.disabled = true;
     try { cast.narrator = await api("/api/narrator/toggle", { json: { on: !c.treat_as_character } }); await castRefresh(); draw(); }
     catch (err) { toast(err.message); b.disabled = false; }
     return true;
   }
-  if ((b = hit("#insp-narrator-analyse"))) {
+  if ((b = hit("[data-narrator-analyse]"))) {
     b.disabled = true;
     const payload = await start(`/api/narrator/analyse?reasoning_effort=${cast.think?.cook ? "low" : "none"}`, {}, "narrator").catch(err => { toast(err.message); return null; });
     const r = payload?.result;
@@ -990,12 +1020,61 @@ function vocalDraw() {
       <div style="margin-top:12px"><label class="think"><button class="switch ${vocal.think ? "on" : ""}" data-ro-ok id="vocal-think" aria-label="Thinking"></button><span>Thinking</span></label></div></div>
     <div class="row"><button class="btn lg primary" id="vocal-run" ${todo ? "" : "disabled"}>Add vocal events</button>
       <button class="btn" id="vocal-redo" ${total ? "" : "disabled"} title="Recompute every chapter, including the ones already done">Redo all chapters</button></div>
+  </div>
+  ${vocalChapters(v.chapters || [])}`;
+}
+
+const VOCAL_STATE = { done: ["ok", "done"], stale: ["warn", "changed since"], missing: ["", "not done"] };
+
+// Every chapter, opened as a diff of the script against what Breeze reads.
+function vocalChapters(rows) {
+  if (!rows.length) return "";
+  const ends = rows.reduce((n, r) => n + r.at_end, 0);
+  return `<div class="card">
+    <div class="card-head"><h2>Chapters</h2><span class="sub">Open one to see every line Breeze reads differently from the script${ends ? ` · <b>${ends}</b> line${ends === 1 ? "" : "s"} end on a sound` : ""}</span></div>
+    <div class="list-head ve-li"><span>Chapter</span><span>Events</span><span>Implied</span><span>End on a sound</span><span></span></div>
+    <div class="list">${rows.map(r => {
+      const [cls, word] = VOCAL_STATE[r.status] || ["", r.status];
+      return `<div class="li ve-li" data-ve-label="${esc(r.label)}" tabindex="0" role="button" aria-label="Chapter ${esc(r.label)}">
+        <span class="row" style="gap:8px;min-width:0"><b>${esc(r.label)}</b><span class="tag ${cls}">${word}</span></span>
+        <span class="mono">${r.status === "done" ? r.events : "–"}</span><span class="mono">${r.status === "done" ? r.implied : "–"}</span>
+        <span class="mono">${r.at_end ? `<span class="tag warn">${r.at_end}</span>` : "0"}</span><span class="muted">›</span></div>`;
+    }).join("")}</div>
   </div>`;
+}
+
+const LAYER_TAG = { rewrite: "info", "breeze rewrite": "accent", event: "ok" };
+
+async function vocalDiff(label) {
+  let r;
+  try { r = await api(`/api/breeze/vocal-events/diff?label=${encodeURIComponent(label)}`); } catch (e) { toast(e.message); return; }
+  const ends = r.rows.filter(x => x.at_end).length;
+  const row = x => {
+    const [b, a] = wordDiff(x.before, x.after), ev = x.event;
+    return `<div class="ve-row" ${x.at_end ? "data-at-end" : ""}><div class="dl h">line ${x.index} · ${esc(x.speaker || "")}
+        ${x.layers.map(l => `<span class="tag ${LAYER_TAG[l] || ""}">${l}</span>`).join(" ")}
+        ${ev ? `<span class="mono">${esc(ev.tag || "")}</span> ${esc(ev.source || "")}${ev.source === "implied" ? ` · strength ${ev.strength}` : ""}` : ""}
+        ${x.at_end ? `<span class="tag warn">ends on a sound</span>` : ""}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr"><div class="dl">${b}</div><div class="dl" style="border-left:1px solid var(--border)">${a}</div></div></div>`;
+  };
+  const el = openModal({
+    title: `Chapter ${esc(label)} — ${r.rows.length} line${r.rows.length === 1 ? "" : "s"} changed`, wide: true,
+    lede: `The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? ` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events redoes the chapter.` : ""}`,
+    body: r.rows.length ? `${ends ? `<label class="small row" style="gap:6px;margin-bottom:10px"><input type="checkbox" class="cb" id="ve-ends"> Only the ${ends} line${ends === 1 ? "" : "s"} ending on a sound</label>` : ""}
+      <div class="diff" id="ve-diff">${r.rows.map(row).join("")}</div>`
+      : `<div class="empty">Breeze reads this chapter exactly as the script has it.</div>`,
+    footer: `<button class="btn" data-close>Close</button>`,
+  });
+  el.querySelector("#ve-ends")?.addEventListener("change", e => {
+    el.querySelectorAll("#ve-diff .ve-row:not([data-at-end])").forEach(n => { n.hidden = e.target.checked; });
+  });
 }
 
 async function vocalClick(e) {
   const hit = sel => e.target.closest(sel);
   if (hit("#vocal-think")) { vocal.think = !vocal.think; draw(); return; }
+  const chapter = hit("[data-ve-label]");
+  if (chapter) { vocalDiff(chapter.dataset.veLabel); return; }
   const redo = !!hit("#vocal-redo");
   if (!redo && !hit("#vocal-run")) return;
   if (redo && !(await confirmDialog({ title: "Redo vocal events for every chapter?", confirm: "Redo all",
@@ -1067,12 +1146,13 @@ function rwDraw() {
     pending.lines ? `<b>${pending.lines}</b> lines rewritten across ${pending.chapters.length} chapters, waiting for review -- narration is unaffected until you Accept.` : "",
     review.reviewable && !review.lines ? `The pass finished ${review.completed} chapter${review.completed === 1 ? "" : "s"} with nothing to change. Accept records ${review.completed === 1 ? "it" : "them"} as done, so the next run skips ${review.completed === 1 ? "it" : "them"}${review.retracts ? ` -- and removes the earlier accepted edits of ${review.retracts} of them` : ""}.` : "",
     accepted.lines ? `Live: ${accepted.lines} lines across ${accepted.chapters.length} chapters narrate from rewritten text.` : "",
+    accepted.echoed ? `${accepted.echoed} of them ${accepted.echoed === 1 ? "has" : "have"} a speaker name the model echoed in front of the line; it is left out when the line is read.` : "",
     !review.reviewable && !accepted.lines && prompts.length ? "Saved, but not applied yet -- narration reads the original script." : "",
   ].filter(Boolean);
   return `
   <div class="card">
     <div class="card-head"><h2>Rewrite passes</h2><span class="sub">Plain-English edits to the script, reviewed as a diff before they count.</span>
-      ${tip("Every enabled prompt is applied together, as one instruction, over every chapter in its range. Only a line's text can change -- never its speaker, emotion or position -- and an edit that drops words or answers for the wrong line is refused (#46).")}
+      ${tip("Every enabled prompt is applied together, as one instruction, over every chapter in its range. Only a line's text can change -- never its speaker, emotion or position -- and an edit that drops words, answers for the wrong line or adds brackets is refused (#46).")}
       <span class="spacer"></span>
       ${app.backend === "breeze" ? `<div class="seg" style="width:260px"><button data-ro-ok data-rw-scope="both" class="${scope === "both" ? "on" : ""}">All narration</button><button data-ro-ok data-rw-scope="breeze" class="${scope === "breeze" ? "on" : ""}">Breeze only</button></div>` : ""}</div>
     <div class="card-pad stack">
@@ -1202,7 +1282,7 @@ async function rwClick(e) {
           `${r.total_changes} lines rewritten across ${(r.chapters || []).length} chapters.` + (r.skipped ? ` ${r.skipped} chapters already had this pass and were skipped.` : ""),
           r.refused_batches ? `<b>Partly refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, so parts of the book were left unchanged -- the diff will look fine, it will just be incomplete.` : "",
           (r.incomplete || []).length ? `<b>${r.incomplete.length} chapters were left as they were</b> because part of them failed: ${esc(r.incomplete.slice(0, 10).join(", "))}. Run the pass again for them.` : "",
-          r.rejected ? `${r.rejected} rewrites were refused because they dropped words or answered for the wrong line; those lines keep their text.` : "",
+          r.rejected ? `${r.rejected} rewrites were refused because they dropped words, answered for the wrong line or added brackets; those lines keep their text.` : "",
         ].filter(Boolean).join("<br>") } : null;
     await rwRefresh(); draw();
     return;
@@ -1295,8 +1375,8 @@ document.addEventListener("click", async e => {
 
 document.addEventListener("keydown", e => {
   if (!root?.isConnected || !root.contains(e.target)) return;
-  // Rows are keyboard-operable: Enter or Space opens the inspector.
-  const row = e.target.closest?.("[data-char]");
+  // Rows are keyboard-operable: Enter or Space opens the inspector (or a chapter's diff).
+  const row = e.target.closest?.("[data-char], [data-ve-label]");
   if (row && e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); }
 });
 

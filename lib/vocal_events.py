@@ -51,6 +51,8 @@ MAX_RETRIES = 2
 SOURCES = ("narration", "implied")
 
 _TAG = re.compile(r"\([^()]*\)")
+# A tag with nothing after it but punctuation, quotes or space.
+_ENDS_ON_EVENT = re.compile(r"(\([^()]*\))[^\w()]*$")
 
 # The words narration uses for each sound. A "narration" event is only that
 # if one of them is in a narrator line nearby -- the model labelled a third
@@ -249,16 +251,85 @@ def chapter_status(vault_path: Path, book_name: str, label: str) -> str:
     return "done" if layer.get("source_sha") == source_sha(lines) else "stale"
 
 
-def status(vault_path: Path, book_name: str, labels: list) -> dict:
-    counts = {"done": 0, "stale": 0, "missing": 0, "events": 0, "implied": 0}
+def ends_on_event(text: str) -> bool:
+    """A sound with no words after it: "Yes! (laugh)". This pass never writes
+    one (insert() puts a tag BEFORE words); the Breeze rewrite prompt can. The
+    review view marks them: the user hears a burst of noise at the end of some
+    Breeze clips since events were added (2026-10-13), and a clip that ends on
+    a sound is the case to rule in or out by ear."""
+    match = _ENDS_ON_EVENT.search(text or "")
+    return bool(match) and match.group(1).lower() in script_enhancement.VOCAL_EVENTS
+
+
+def chapters(vault_path: Path, book_name: str, labels: list) -> list:
+    """Per chapter, for the Vocal events list: {label, status ("done" |
+    "stale" | "missing"), events, implied, at_end}. `at_end` counts lines
+    Breeze reads ending on a sound, from either layer."""
+    out = []
     for label in labels:
-        state = chapter_status(vault_path, book_name, label)
-        counts[state] += 1
-        if state == "done":
-            changes = script_enhancement.read_events_layer(vault_path, book_name, label).get("changes") or {}
-            counts["events"] += len(changes)
-            counts["implied"] += sum(1 for c in changes.values() if c.get("source") == "implied")
-    return counts
+        row = {"label": label, "status": "missing", "events": 0, "implied": 0, "at_end": 0}
+        out.append(row)
+        layer = script_enhancement.read_events_layer(vault_path, book_name, label)
+        try:
+            lines = base_lines(vault_path, book_name, label)
+        except narration.ChapterNotReadyError:
+            continue
+        if layer:
+            row["status"] = "done" if layer.get("source_sha") == source_sha(lines) else "stale"
+            lines, _ = script_enhancement.flatten(lines, layer)
+        if row["status"] == "done":
+            changes = layer.get("changes") or {}
+            row["events"] = len(changes)
+            row["implied"] = sum(1 for c in changes.values() if c.get("source") == "implied")
+        row["at_end"] = sum(1 for line in lines if ends_on_event(line.get("text")))
+    return out
+
+
+def status(vault_path: Path, book_name: str, labels: list) -> dict:
+    rows = chapters(vault_path, book_name, labels)
+    counts = {"done": 0, "stale": 0, "missing": 0}
+    for row in rows:
+        counts[row["status"]] += 1
+    return {**counts, "events": sum(r["events"] for r in rows), "implied": sum(r["implied"] for r in rows),
+            "chapters": rows}
+
+
+def chapter_diff(vault_path: Path, book_name: str, label: str) -> dict:
+    """Every line Breeze reads differently from the chunked script: the
+    script's line, what Breeze narrates, and which layers changed it
+    ("rewrite", "breeze rewrite", "event"). Built with flatten() exactly as
+    narration._read_script applies the layers, so an event that no longer
+    applies (its line changed since) is not shown as narrated -- it is
+    counted in `stale`."""
+    pristine = narration._read_script(vault_path, book_name, label, backend="qwen", pristine=True)
+    changed_by = {}
+
+    def apply(lines, patch, name):
+        if not patch:
+            return lines, []
+        out, stale = script_enhancement.flatten(lines, patch)
+        for i, (a, b) in enumerate(zip(lines, out)):
+            if a.get("text") != b.get("text"):
+                changed_by.setdefault(i, []).append(name)
+        return out, stale
+
+    lines, _ = apply(pristine, script_enhancement.read_patch(vault_path, book_name, "accepted", label, "both"),
+                     "rewrite")
+    lines, _ = apply(lines, script_enhancement.read_patch(vault_path, book_name, "accepted", label, "breeze"),
+                     "breeze rewrite")
+    layer = script_enhancement.read_events_layer(vault_path, book_name, label)
+    lines, stale = apply(lines, layer, "event")
+    changes = layer.get("changes") or {}
+    rows = []
+    for i in sorted(changed_by):
+        row = {"index": i, "speaker": lines[i].get("speaker"), "before": pristine[i].get("text") or "",
+               "after": lines[i].get("text") or "", "layers": changed_by[i],
+               "at_end": ends_on_event(lines[i].get("text"))}
+        if "event" in changed_by[i]:
+            entry = changes.get(str(i)) or {}
+            row["event"] = {k: entry.get(k) for k in ("tag", "source", "strength")}
+        rows.append(row)
+    return {"label": label, "lines": len(lines), "rows": rows, "stale": len(stale)}
 
 
 def _write(vault_path, book_name, label, lines, sha, chosen, proposed=()) -> None:

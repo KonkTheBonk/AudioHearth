@@ -154,7 +154,8 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - A pass can be scoped to Breeze only.
 - Apply prompts redoes only the chapters that changed since the pass was accepted: a new script, a different prompt text or range, or, for Breeze, a new accepted shared layer. The confirm dialog says how many. "Re-run every chapter" redoes them all.
 - The whole book's 40-line batches go through one queue across every LLM card; a chapter's patch is written when its last batch returns. The instructions apply to each line's words only: a speaker name the model echoes into a line, or a JSON quote it drops, is undone in code.
-- **Vocal events** are a Breeze-only pass. It writes short performable sounds, "(laughing)" or "(sighs)", onto the line they belong to.
+- An edit that drops words, answers for the wrong line, or adds brackets the line didn't have is refused, and the line keeps its text. Qwen would read added brackets aloud. The Breeze-only scope may add the known vocal events, nothing else in brackets.
+- **Vocal events** are a Breeze-only pass. It writes short performable sounds, "(laughing)" or "(sighs)", onto the line they belong to. Each chapter opens as a diff of the script against what Breeze reads, every layer applied.
 - **Extend to Breeze** fills in the Breeze-only directions for lines that have none (scripts chunked before directions existed, and narration older chunking left undirected), and casts the Breeze voices. It never touches the text, the speakers or the Qwen fields.
 
 ## 3. Voice

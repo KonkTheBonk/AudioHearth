@@ -370,7 +370,7 @@ def test_breeze_rewrites_stack_on_the_shared_layer_and_reach_only_breeze():
     script_enhancement.add_prompt(project, BOOK, script_enhancement.VOCAL_EVENTS_PROMPT, scope="breeze")
     seen = {}
 
-    def fake_batch(lines, batch, instruction, reasoning_effort, model, scope="both"):
+    def fake_batch(lines, batch, instruction, reasoning_effort, model, scope="both", **_):
         seen.setdefault("instructions", []).append(instruction)
         text = lines[0]["text"]
         after = "Aye!" if "aye" in instruction else f"(laugh) {text}"
@@ -419,7 +419,8 @@ def test_a_batch_sees_its_neighbours_but_cannot_edit_them():
     saved = llm.chat_with_retry
     llm.chat_with_retry = lambda prompt, *a, **kw: answer(prompt)
     try:
-        changes, refusal, _ = script_enhancement._run_batch(lines, [4, 5, 6], "vocal events", "none", None)
+        changes, refusal, _ = script_enhancement._run_batch(lines, [4, 5, 6], "vocal events", "none", None,
+                                                             scope="breeze")
     finally:
         llm.chat_with_retry = saved
     assert "3. [NARRATOR] he said, laughing." in seen[-1] and "CONTEXT before" in seen[-1], seen[-1]
@@ -427,9 +428,11 @@ def test_a_batch_sees_its_neighbours_but_cannot_edit_them():
     assert set(changes) == {"4"}, f"a context line was edited: {changes}"
 
 
-def test_a_breeze_edit_adding_an_unknown_event_is_dropped():
+def test_an_edit_adding_an_unknown_event_is_refused():
     """Breeze voices whatever is in parentheses as an event; one it has no
-    working sound for -- "(amused)", "(sobs)" -- must never reach it."""
+    working sound for -- "(amused)", "(sobs)" -- must never reach it. The
+    shared layer refuses every added bracket: Qwen reads it aloud, and Breeze
+    reads the shared layer too (2026-10-13, rewrite guard 1)."""
     lines = [{"speaker": "JOHN", "text": "Yes!"}, {"speaker": "JOHN", "text": "No."},
              {"speaker": "JOHN", "text": "Fine (they said so)."}, {"speaker": "JOHN", "text": "Well."}]
     answer = [{"i": 0, "text": "(laugh) Yes!"}, {"i": 1, "text": "(amused) No."},
@@ -437,12 +440,14 @@ def test_a_breeze_edit_adding_an_unknown_event_is_dropped():
     saved = llm.chat_with_retry
     llm.chat_with_retry = lambda prompt, *a, **kw: answer
     try:
-        breeze, _, _ = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="breeze")
-        both, _, _ = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="both")
+        breeze, _, breeze_rejected = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="breeze")
+        both, _, both_rejected = script_enhancement._run_batch(lines, [0, 1, 2, 3], "x", "none", None, scope="both")
     finally:
         llm.chat_with_retry = saved
     assert set(breeze) == {"0", "2"}, breeze     # the book's own "(they said so)" is not the edit's
-    assert set(both) == {"0", "1", "2", "3"}, "the guard is for the Breeze layer only"
+    assert sorted(r["index"] for r in breeze_rejected) == [1, 3], "refused and counted, not silently dropped"
+    assert "(amused)" in breeze_rejected[0]["problem"], breeze_rejected
+    assert both == {} and len(both_rejected) == 4, both
 
 
 def test_prompts_saved_before_scopes_reach_every_narration():
