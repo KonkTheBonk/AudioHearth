@@ -30,10 +30,13 @@ Installed machines see the release once the channel is published (step
 "publish"): the desktop app's quiet launch check or Check for updates offers it.
 
 Every step can be re-run: an interrupted run is resumed by running the same
-command again with the same release number (images already pushed keep their
-tag, a commit with nothing to commit is skipped, the AppImage is pushed only
-once per version -- servers/channel.json, a GitHub release that exists is left
-alone). A release shipped before the GitHub step existed gets its page the
+command again (a release with no tag yet is the default; or give its number).
+A run stopped before its release commit leaves images.json and package.json
+changed -- that is the record of what it did, so leave them: the rerun keeps
+the version it bumped and pushes only the images still missing. Images already
+pushed keep their tag, a commit with nothing to commit is skipped, the AppImage
+is pushed only once per version (servers/channel.json), a GitHub release that
+exists is left alone. A release shipped before the GitHub step existed gets its page the
 same way: run it again with its own number.
 """
 import argparse
@@ -55,6 +58,11 @@ RELEASE_NOTES = REPO_ROOT / "servers" / "releases"
 # What the AppImage is built from. Tests, docs and the server images are not in it
 # (images.json is, but a newer one reaches machines through the channel anyway).
 APP_INPUTS = ["desktop", ":!desktop/test", ":!desktop/README.md"]
+# The files a ship run itself writes before its release commit: `version` bumps
+# package.json, `push` records each digest in images.json as it goes, `write`
+# stamps the release. A run stopped before that commit leaves only these
+# changed, and running the same command again finishes it.
+OWN_OUTPUTS = ("servers/images.json", "desktop/package.json")
 
 
 def version_key(v):
@@ -76,16 +84,34 @@ def git(*args, check=True):
     return r.stdout.strip()
 
 
+def dirty_paths(porcelain):
+    """Paths in `git status --porcelain` output. By pattern, not column: git()
+    strips its output, so the first line has lost its leading space."""
+    return [re.sub(r"^\s*\S{1,2}\s+", "", line).split(" -> ")[-1].strip('"')
+            for line in porcelain.splitlines() if line.strip()]
+
+
+def only_own_outputs(porcelain):
+    """Whether every uncommitted change is one an interrupted ship run made."""
+    return all(path in OWN_OUTPUTS for path in dirty_paths(porcelain))
+
+
 def facts(args):
     """Everything the plan depends on, read without changing anything."""
     data = im.load()
-    app_now = json.loads(PACKAGE_JSON.read_text())["version"]
+    # The committed version is the one shipped; a different one in the working
+    # tree is an interrupted run's bump (plan() takes it up).
+    app_now = json.loads(git("show", "HEAD:desktop/package.json"))["version"]
+    app_tree = json.loads(PACKAGE_JSON.read_text())["version"]
     last_app_commit = git("log", "-1", "--format=%H", "-G", '"version"', "--", "desktop/package.json")
     app_diff = git("diff", "--name-only", f"{last_app_commit}..HEAD", "--", *APP_INPUTS) if last_app_commit else "(no earlier AppImage)"
     tags = {e["id"]: e.get("tag") for e in data["images"]}
     dirty = git("status", "--porcelain")
-    # remote_tag refuses uncommitted build inputs; plan() reports a dirty tree itself.
-    stale = [] if dirty else [i["id"] for i in im.IMAGES if tags.get(i["id"]) != im.remote_tag(i).rsplit(":", 1)[1]]
+    # remote_tag refuses uncommitted build inputs; plan() reports a dirty tree
+    # itself. Neither of a ship run's own outputs is an image's build input, so
+    # an interrupted run's tree still says which images are left to push.
+    stale = [] if dirty and not only_own_outputs(dirty) else \
+        [i["id"] for i in im.IMAGES if tags.get(i["id"]) != im.remote_tag(i).rsplit(":", 1)[1]]
     channel = json.loads(im.CHANNEL_JSON.read_text()) if im.CHANNEL_JSON.exists() else {}
     return {
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
@@ -93,6 +119,7 @@ def facts(args):
         "behind": subprocess.run(["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"], cwd=REPO_ROOT).returncode != 0,
         "release_now": data.get("release"),
         "app_now": app_now,
+        "app_tree": app_tree,
         "app_pushed": (channel.get("appimage") or {}).get("version"),
         "app_changed": [line for line in app_diff.splitlines() if line],
         "stale_images": stale,
@@ -106,19 +133,29 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
     problems = []
     if f["branch"] != "main":
         problems.append(f"On branch {f['branch']}: ship from main.")
-    if f["dirty"]:
+    if f["dirty"] and not only_own_outputs(f["dirty"]):
         problems.append(f"Uncommitted changes -- commit or stash them first:\n{f['dirty']}")
     if f["behind"]:
         problems.append("Behind origin/main: pull first.")
-    release = release or next_patch(f["release_now"])
+    # A release with no tag yet is one a run has not finished (its `write` or
+    # its commit happened, its push did not): the default is to finish it, not
+    # to start the next number.
+    unfinished = f"v{f['release_now']}" not in f["tags"]
+    release = release or (f["release_now"] if unfinished else next_patch(f["release_now"]))
     if version_key(release) < version_key(f["release_now"]):
         problems.append(f"Release {release} is older than the published {f['release_now']}.")
     resuming = release == f["release_now"]
     if app and no_app:
         problems.append("--app and --no-app contradict each other.")
+    pending_bump = f.get("app_tree") not in (None, f["app_now"])
+    if pending_bump and no_app:
+        problems.append(f"desktop/package.json has the uncommitted version {f['app_tree']} from an interrupted run; "
+                        f"drop it (git checkout desktop/package.json) to keep the AppImage at {f['app_now']}.")
     if app:
         if version_key(app) < version_key(f["app_now"]):
             problems.append(f"App {app} is older than the current {f['app_now']}.")
+    elif pending_bump and not no_app:
+        app = f["app_tree"]                 # bumped by the interrupted run: never bumped twice
     elif f["app_changed"] and not no_app:
         app = next_patch(f["app_now"])
     else:
@@ -131,7 +168,10 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
     known = {i["id"] for i in im.IMAGES}
     if set(wanted) - known:
         problems.append(f"Unknown image(s) {sorted(set(wanted) - known)}; known: {sorted(known)}")
-    if not wanted and not new_app and not resuming:
+    # Images pushed but the run stopped before its commit: their digests are
+    # only in the working tree, so "nothing stale" does not mean nothing to do.
+    interrupted = bool(f["dirty"]) and only_own_outputs(f["dirty"])
+    if not wanted and not new_app and not resuming and not interrupted:
         problems.append("Nothing changed since the last release: no image's inputs and no desktop file. "
                         "Pass --images or --app to ship anyway.")
     if problems:
@@ -153,7 +193,8 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
               ("record", "git commit servers/channel.json (the AppImage pushed), if it changed"),
               ("git-push", f"git tag v{release}; git push origin HEAD:main v{release}"),
               ("github", f"gh release create v{release} --prerelease (the AppImage attached if no release has it yet)")]
-    return {"release": release, "app": app, "new_app": new_app, "images": wanted, "resuming": resuming, "steps": steps}
+    return {"release": release, "app": app, "new_app": new_app, "images": wanted, "resuming": resuming,
+            "uncommitted": interrupted, "steps": steps}
 
 
 def set_app_version(text, version):
@@ -283,8 +324,8 @@ def main():
     print(f"Release {p['release']}{' (resuming)' if p['resuming'] else ''}: "
           f"{'new AppImage ' + p['app'] if p['new_app'] else 'AppImage stays ' + p['app']}; "
           f"images: {', '.join(p['images']) or 'none rebuilt'}")
-    print("Commit: already made by the earlier run (skipped unless images.json changes)" if p["resuming"]
-          else f"Commit: {commit_message(p, args.notes)}")
+    print("Commit: already made by the earlier run (skipped unless images.json changes)"
+          if p["resuming"] and not p["uncommitted"] else f"Commit: {commit_message(p, args.notes)}")
     notes_file = Path(args.notes_file) if args.notes_file else RELEASE_NOTES / f"{p['release']}.md"
     if args.notes_file and not notes_file.is_file():
         sys.exit(f"No notes file {notes_file}.")

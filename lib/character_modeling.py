@@ -2020,11 +2020,15 @@ def assign_to_frozen(notes: list, frozen: list, characters_dir: Path = None) -> 
                 page_owner[link] = None if link in page_owner and page_owner[link] != c["name"] else c["name"]
 
     def owners(label):
-        """(owner by name, {owners by alias}, {every alias owner}) of one label."""
+        """(owner by name, {owners by alias}, {duplicate evidence}) of one label.
+        Evidence is an alias only ONE frozen character has: a surname two
+        relatives share ("Smith") named both of them on every note of either,
+        and proposed them as one person (review 2026-10-13)."""
         key = norm(label)
         if not key:
             return None, set(), set()
-        return names.get(key), set(alias_owners.get(key, ())), set(alias_any.get(key, ()))
+        evidence = set(alias_any.get(key, ()))
+        return names.get(key), set(alias_owners.get(key, ())), evidence if len(evidence) == 1 else set()
 
     assignment, duplicates, seen_pairs = {}, [], set()
     for i, note in enumerate(notes):
@@ -2431,10 +2435,12 @@ def run_phase_b(
     reused = 0
     start = time.monotonic()
     completed = 0
+    cancelled = False
     with ThreadPoolExecutor(max_workers=workers) as executor:
         future_to_cluster = {}
         for position, c in enumerate(clusters):
             if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
                 progress_callback({"message": "Phase B2 cancelled -- not submitting further clusters."})
                 break
             future_to_cluster[executor.submit(process, c)] = position
@@ -2444,6 +2450,7 @@ def run_phase_b(
             # never be read again (found live on a 501-cluster run). Cancelling
             # the queued futures leaves at most `workers` calls in flight.
             if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
                 dropped = sum(1 for f in future_to_cluster if f.cancel())
                 progress_callback({
                     "message": f"Phase B2 cancelled -- dropped {dropped} queued cluster(s); "
@@ -2492,8 +2499,13 @@ def run_phase_b(
 
     # A REDERIVE_KEY with no notes to re-derive from is spent all the same:
     # it means "the next extraction", not "the next one that finds notes".
-    if any(c.get(REDERIVE_KEY) for c in profiles):
-        profiles = [{k: v for k, v in c.items() if k != REDERIVE_KEY} for c in profiles]
+    # Only by a run that FINISHED, and never on a character whose own
+    # consolidation did not happen (failed, or dropped by a cancel): those keep
+    # the flag for the next run. freeze_merge already spent it on the rest.
+    unfinished = {c["canonical_name"] for c in clusters if c.get("frozen")} - set(produced_frozen)
+    if not cancelled and any(c.get(REDERIVE_KEY) and c.get("name") not in unfinished for c in profiles):
+        profiles = [{k: v for k, v in c.items() if k != REDERIVE_KEY or c.get("name") in unfinished}
+                    for c in profiles]
     fileio.atomic_write_text(db_path, json.dumps(profiles, indent=2, ensure_ascii=False))
 
     new_proposals = cast_proposals.add(vault_path, book_name, proposals)

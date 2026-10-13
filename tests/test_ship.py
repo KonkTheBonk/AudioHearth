@@ -72,6 +72,40 @@ def test_nothing_ships_from_a_wrong_dirty_or_stale_checkout():
     assert "ship from main" in why and "Uncommitted" in why and "pull first" in why, why
 
 
+def test_an_interrupted_run_resumes_with_the_same_command():
+    # Review 2026-10-13: the slow Docker Hub push gets interrupted, and the
+    # rerun refused the tree it had left dirty itself.
+    mid_push = facts(dirty=" M servers/images.json", stale_images=["llm-cuda"])
+    p = ship.plan(mid_push)
+    assert (p["release"], p["images"], p["uncommitted"]) == ("0.4.2", ["llm-cuda"], True), p
+
+    # Every image pushed, stopped before `write`: nothing is stale, still not "nothing changed".
+    p = ship.plan(facts(dirty=" M servers/images.json", stale_images=[]))
+    assert p["release"] == "0.4.2" and not p["images"] and "commit" in names(p), p
+
+    # Stopped after `write`: the untagged release is the default, not the next number.
+    p = ship.plan(facts(dirty=" M servers/images.json", release_now="0.4.2", stale_images=[]))
+    assert p["release"] == "0.4.2" and p["resuming"] and p["uncommitted"], p
+
+    # Committed but never tagged/pushed: the same.
+    assert ship.plan(facts(release_now="0.4.2", stale_images=[]))["release"] == "0.4.2"
+
+    # The version step ran: the rerun keeps that bump, it does not bump again.
+    bumped = facts(dirty=" M desktop/package.json\n M servers/images.json", app_tree="0.3.6",
+                   app_changed=["desktop/src/main.js"])
+    p = ship.plan(bumped)
+    assert (p["app"], p["new_app"]) == ("0.3.6", True) and "version" in names(p), p
+    assert "interrupted run" in refused(bumped, no_app=True)
+
+    # git() strips its output: the first line has lost its leading space.
+    assert ship.dirty_paths("M servers/images.json\n M desktop/package.json\n?? x y.txt\nR  a -> b") == \
+        ["servers/images.json", "desktop/package.json", "x y.txt", "b"]
+    assert ship.plan(facts(dirty="M servers/images.json", stale_images=[]))["uncommitted"]
+
+    # Anything else uncommitted is still refused.
+    assert "Uncommitted" in refused(facts(dirty=" M servers/images.json\n M lib/llm.py"))
+
+
 def test_nothing_changed_is_refused_unless_resuming_or_asked():
     assert "Nothing changed" in refused(facts(stale_images=[]))
     assert ship.plan(facts(stale_images=[]), release="0.4.1")["resuming"]

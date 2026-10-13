@@ -18,7 +18,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "lib"), str(ROOT / "web")]
+sys.path.insert(0, str(ROOT / "web"))
+sys.path.insert(0, str(ROOT / "lib"))   # lib first, as before
 SCRATCH = tempfile.TemporaryDirectory(prefix="voice-transfer-recovery-")
 TMP = Path(SCRATCH.name)
 # Do not inherit a real vault, endpoints file, worker settings or access mode.

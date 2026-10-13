@@ -642,7 +642,10 @@ function updateLine(p) {
     const got = p.written || p.bytes || 0;
     return `${p.message || `Downloading image ${p.index + 1} of ${p.count}`}${got && p.expected ? ` -- ${(got / 1e9).toFixed(1)} of ${(p.expected / 1e9).toFixed(1)} GB` : ""}`;
   }
-  if (p.phase === "models") return p.file ? `Model files: ${p.file}` : (p.message || "Checking the models");
+  if (p.phase === "models") {
+    if (p.file && p.state === "verifying") return `Checking ${p.file}, already downloaded (large files take a few minutes)`;
+    return p.file ? `Model files: ${p.file}` : (p.message || "Checking the models");
+  }
   if (p.phase === "check") return `Checking ${p.service}${p.state === "ok" ? " -- ok" : "…"}`;
   if (p.phase === "health") return `Waiting for ${p.service || "the servers"} to answer`;
   return p.message || "";
