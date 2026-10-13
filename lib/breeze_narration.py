@@ -175,19 +175,13 @@ def _stripped(line: dict) -> dict:
     return out
 
 
-def resolve_units(book_name: str, label: str, lines: list, characters: list, registered: set,
-                  presence: dict = None) -> dict:
-    """narration.resolve_chapter_units for a Breeze project -- same return
-    shape, units with `instruction` and `cfg` added (module docstring)."""
-    char_by_name = {c["name"]: c for c in characters}
-    speaker_map, unmatched = narration.speaker_map_for(book_name, label, lines, characters, presence)
+def clip_chunks(lines: list, speaker_map: dict, min_chars: int) -> list:
+    """[(instruction, chunks), ...] in document order: the clips a chapter's
+    lines become, as text_chunking.chunk_script_lines tuples, per segment --
+    a run of consecutive lines sharing one fallback direction (merged by the
+    chunker), or one line with its own direction (split only if too long).
+    What resolve_units narrates and the script view marks the cuts of."""
     narrator = character_modeling.NARRATOR_NAME
-    cfg = direction_cfg()
-    min_chars = narration.min_chunk_chars()
-
-    # Segments in document order: a run of consecutive lines sharing one
-    # fallback direction (merged by the chunker), or one line with its own
-    # direction (split only if too long).
     segments, run, run_instruction = [], [], None
     for line in text_chunking.fold_silent_lines(lines):
         character_name = speaker_map.get(line["speaker"])
@@ -202,11 +196,21 @@ def resolve_units(book_name: str, label: str, lines: list, characters: list, reg
             run_instruction = instruction
     if run:
         segments.append((run, run_instruction))
+    return [(instruction, text_chunking.chunk_script_lines([_stripped(l) for l in seg_lines], min_chars=min_chars))
+            for seg_lines, instruction in segments]
+
+
+def resolve_units(book_name: str, label: str, lines: list, characters: list, registered: set,
+                  presence: dict = None) -> dict:
+    """narration.resolve_chapter_units for a Breeze project -- same return
+    shape, units with `instruction` and `cfg` added (module docstring)."""
+    char_by_name = {c["name"]: c for c in characters}
+    speaker_map, unmatched = narration.speaker_map_for(book_name, label, lines, characters, presence)
+    cfg = direction_cfg()
 
     blocked, units = {}, []
     voices = {}
-    for seg_lines, instruction in segments:
-        chunks = text_chunking.chunk_script_lines([_stripped(l) for l in seg_lines], min_chars=min_chars)
+    for instruction, chunks in clip_chunks(lines, speaker_map, narration.min_chunk_chars()):
         for chunk_text, speaker, _emotion, opens_paragraph, opens_chapter in chunks:
             if speaker not in speaker_map:
                 continue   # unmatched -- counted above

@@ -264,6 +264,28 @@ def chunk_script_lines(lines: list, target_chars: int = TARGET_CHARS, max_chars:
     return _absorb_stubs(chunks, min_chars, max_chars) if min_chars else chunks
 
 
+def clip_starts(texts: list, chunk_texts: list):
+    """Where each chunk starts in `texts` (the lines the chunks were built
+    from, in order), as [(line position, character offset), ...] -- or None
+    when the chunks do not account for the text word for word.
+
+    Chunks are built from sentences and can span lines or cut one, and keep
+    no record of either; the script view needs both to show where a clip
+    begins. Every piece comes from splitting on whitespace (sentences) or
+    after punctuation plus whitespace (clauses) and is rejoined with single
+    spaces, so the words are the same sequence on both sides.
+    """
+    words = [(n, m.start(), m.group()) for n, text in enumerate(texts) for m in re.finditer(r"\S+", text or "")]
+    starts, k = [], 0
+    for chunk in chunk_texts:
+        chunk_words = chunk.split()
+        if not chunk_words or [w for _, _, w in words[k:k + len(chunk_words)]] != chunk_words:
+            return None
+        starts.append(words[k][:2])
+        k += len(chunk_words)
+    return starts if k == len(words) else None
+
+
 def _absorb_stubs(chunks: list, min_chars: int, max_chars: int) -> list:
     """Merge any chunk still under `min_chars` into an adjacent same-speaker
     chunk, crossing an emotion boundary if it has to.

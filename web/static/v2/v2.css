@@ -652,3 +652,9 @@ body.job-running :is([data-export], #gen-all, #qc-regen, #orphans, [data-generat
 }
 .stage-foot { flex-wrap: nowrap; }
 .stage-foot .btn { flex: none; }
+
+/* Script view: words a layer added (rewrite green, vocal event orange), and a
+   red bar where generation starts a new clip inside a line. */
+mark.rw { background: var(--ok-soft); color: var(--ok); border-radius: 3px; padding: 0 1px; }
+mark.ev { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 0 1px; }
+.clip-cut { display: inline-block; width: 3px; height: 1.05em; margin: 0 4px; vertical-align: text-bottom; border-radius: 2px; background: var(--danger); }

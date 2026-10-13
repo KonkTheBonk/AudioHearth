@@ -4436,15 +4436,29 @@ def chunking_script(label: str):
     speakers = {}
     for line in lines:
         speakers[line.get("speaker")] = speakers.get(line.get("speaker"), 0) + 1
-    narrated, stale = None, []
+    narrated, rewritten, stale, cuts = None, None, [], None
     try:
         flat = narration._read_script(config.vault_path(), name, label)
         if len(flat) == len(lines):          # a rewrite never adds or drops a line
             narrated = [str(l.get("text") or "") for l in flat]
+            # Before the vocal events (Breeze), so the view can tell a
+            # rewrite's words from an event's.
+            rewritten = narrated
+            if audio_backend.active() == "breeze":
+                base = vocal_events.base_lines(config.vault_path(), name, label)
+                rewritten = [str(l.get("text") or "") for l in base] if len(base) == len(lines) else narrated
         stale = narration.stale_patch_entries(config.vault_path(), name, label)
     except Exception:
         pass                                 # not narratable yet: the file is all there is
-    return {"label": label, "line_count": len(lines), "lines": lines, "narrated": narrated, "stale": stale,
+    if narrated is not None:
+        try:
+            path = _characters_path(name)
+            characters = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+            cuts = narration.clip_cuts(name, label, flat, characters)
+        except Exception:
+            cuts = None                      # the cut marks are a view aid, never a reason to fail
+    return {"label": label, "line_count": len(lines), "lines": lines, "narrated": narrated,
+            "rewritten": rewritten, "cuts": cuts, "stale": stale,
             "speakers": sorted(speakers.items(), key=lambda kv: -kv[1])}
 
 
