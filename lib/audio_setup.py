@@ -273,18 +273,21 @@ def write(project_dir) -> tuple:
     return run, stop
 
 
-def push_workers(project_dir) -> list:
+def worker_results(project_dir, only: str = None) -> list:
     """The workers' audio servers as the project wants them: the active
-    backend's on/off per its setup, the other backend's stopped. Returns the
-    errors (one string per worker card that could not be reached), [] when
-    every worker did as asked or there are none."""
+    backend's on/off per its setup, the other backend's stopped (`only`: on
+    that one worker). One result per card (worker_setup.apply_services)."""
     active = kinds_for(audio_backend.active(project_dir))
-    errors = []
+    results = []
     for kind in KINDS:
-        for r in worker_setup.apply_services(kind, current(project_dir, kind)["cards"], run=kind in active):
-            if r.get("error"):
-                errors.append(f"{r['label']}: {r['error']}")
-    return errors
+        results += worker_setup.apply_services(kind, current(project_dir, kind)["cards"], run=kind in active, only=only)
+    return results
+
+
+def push_workers(project_dir) -> list:
+    """worker_results, as the problems worth showing: [] when every worker did
+    as asked, is offline, or there are none (worker_setup.summarize)."""
+    return worker_setup.summarize(worker_results(project_dir))
 
 
 def apply_backend(project_dir) -> dict:
@@ -482,6 +485,7 @@ def describe(project_dir, kind: str) -> dict:
             "running": bool(now.get("running")), "resident": False,
             "total_mib": now.get("total_mib"), "used_mib": now.get("used_mib"),
             "error": (described.get(c["worker"]) or {}).get("error"), "measured": None,
+            "offline": bool((described.get(c["worker"]) or {}).get("offline")),
         })
     out = {"kind": kind, "label": LABELS[kind], "custom": own is not None, "cards": cards,
            "limits": {"min_lines": MIN_LINES, "max_lines": MAX_LINES, "chars_per_line": CHARS_PER_LINE}}

@@ -1473,7 +1473,9 @@ async function showLLMSetupModal() {
         ? `<div style="font-size:12px;color:var(--color-neutral-700);margin-top:2px">Last applied: measured ${gb(c.measured.measured_mib)} GB`
           + (c.measured.estimate_mib ? ` (estimated ${gb(c.measured.estimate_mib)} GB)` : "") + `.</div>`
         : ""}
-      ${c.reachable ? "" : `<div style="font-size:12px;color:#fb4934;margin-top:2px">This card's LLM container is not answering.</div>`}
+      ${c.reachable ? "" : c.offline
+        ? `<div style="font-size:12px;color:#a89984;margin-top:2px">Offline: its computer is off or not lending its cards. It gets this project's setup when it is back.</div>`
+        : `<div style="font-size:12px;color:#fb4934;margin-top:2px">This card's LLM container is not answering.</div>`}
     </div>`;
 
   const chips = [40000, 60000, 90000, 128000].filter(v => v >= lim.min_ctx && v <= lim.max_ctx);

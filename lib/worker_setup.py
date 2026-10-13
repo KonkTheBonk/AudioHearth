@@ -14,6 +14,7 @@ this machine's pools.
 A worker that does not answer keeps what it has and is reported card by card;
 it never fails the setup of the cards that did answer.
 """
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
@@ -58,10 +59,52 @@ def remote_cards(kind: str) -> list:
     return out
 
 
+class WorkerOffline(workers.WorkerError):
+    """Nothing answers at the worker's address: its computer is off or asleep,
+    or Audiobook Studio is not running there in the lending role. Not a
+    problem (2026-10-13, the user: a worker that was added and is gone "should
+    just show Offline"): its cards read Offline, the pools leave them out (they
+    health-check every server), and it is sent the project's setup when it
+    answers again (catch_up). Only a worker that answers and refuses is one."""
+
+
+# Workers that were offline when the project's setup was sent: catch_up sends
+# it once each answers again.
+_missed = set()
+_missed_lock = threading.Lock()
+# Called when a worker is first found offline (the server starts its catch-up).
+on_missed = None
+
+
+def _mark(address: str, offline: bool) -> None:
+    """A worker that answered -- even with an error, which is reported where
+    it happened -- is no longer missing anything catch_up could send."""
+    with _missed_lock:
+        new = offline and address not in _missed
+        (_missed.add if offline else _missed.discard)(address)
+    if new and on_missed:
+        on_missed()
+
+
+def missed() -> list:
+    with _missed_lock:
+        return sorted(_missed)
+
+
+def answers(address: str) -> bool:
+    """Whether a worker agent answers at `address` (its token-free /ping)."""
+    try:
+        return httpx.get(f"{address.rstrip('/')}/ping", timeout=3).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
 def _call(worker: dict, method: str, path: str, payload: dict = None, timeout=DESCRIBE_TIMEOUT) -> dict:
     try:
         r = httpx.request(method, f"{worker['address']}{path}", json=payload, timeout=timeout,
                           headers={"Authorization": f"Bearer {worker['token']}"})
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        raise WorkerOffline(f"the worker at {worker['address']} is offline")
     except httpx.HTTPError as e:
         raise workers.WorkerError(f"the worker at {worker['address']} did not answer ({e})")
     if r.status_code == 404:
@@ -84,6 +127,8 @@ def describe() -> dict:
     def ask(w):
         try:
             return {"services": {s["service"]: s for s in _call(w, "GET", "/setup")["services"]}}
+        except WorkerOffline:
+            return {"offline": True}
         except workers.WorkerError as e:
             return {"error": str(e)}
     if not ws:
@@ -125,11 +170,11 @@ def _worker(address: str) -> dict:
     return next(w for w in workers.load() if w["address"] == address)
 
 
-def apply_llm(setup: dict, measure: bool = True) -> list:
-    """Send the setup's worker cards to their workers. One result per card,
-    shaped like llm_setup.apply's: label, enabled, workers, restarted,
-    measured_mib / error."""
-    groups = _by_worker("llm", setup["cards"])
+def apply_llm(setup: dict, measure: bool = True, only: str = None) -> list:
+    """Send the setup's worker cards to their workers (`only`: to that one
+    worker). One result per card, shaped like llm_setup.apply's: label,
+    enabled, workers, restarted, measured_mib / error / offline."""
+    groups = {a: pairs for a, pairs in _by_worker("llm", setup["cards"]).items() if only in (None, a)}
 
     def one(address):
         pairs = groups[address]
@@ -137,12 +182,17 @@ def apply_llm(setup: dict, measure: bool = True) -> list:
                 "cards": {c["remote"]: {"enabled": e["enabled"], "workers": e["workers"]} for c, e in pairs}}
         try:
             got = {r["service"]: r for r in _call(_worker(address), "POST", "/setup/llm", body, APPLY_TIMEOUT)["cards"]}
+            _mark(address, False)
+        except WorkerOffline:
+            _mark(address, True)
+            got = {c["remote"]: {"offline": True} for c, _ in pairs}
         except workers.WorkerError as e:
+            _mark(address, False)
             got = {c["remote"]: {"error": str(e)} for c, _ in pairs}
         out = []
         for c, e in pairs:
             r = got.get(c["remote"]) or {"error": "the worker did not report this card"}
-            out.append({**{k: v for k, v in r.items() if k in ("restarted", "measured_mib", "total_mib", "error")},
+            out.append({**{k: v for k, v in r.items() if k in ("restarted", "measured_mib", "total_mib", "error", "offline")},
                         "service": c["service"], "label": f"{c['label']} on {c['host']}", "enabled": e["enabled"],
                         "workers": e["workers"], "worker": address,
                         "estimate_mib": _estimate(c, e["workers"], setup["ctx_per_worker"])})
@@ -158,29 +208,50 @@ def _estimate(c: dict, workers_: int, ctx: int) -> int:
     return round(v["fixed"] + v["per_1k"] * workers_ * ctx / 1000 + v["per_worker"] * workers_)
 
 
-def apply_services(kind: str, setup_cards: dict, run: bool = True) -> list:
+def apply_services(kind: str, setup_cards: dict, run: bool = True, only: str = None) -> list:
     """Start the setup's worker servers of `kind` that are on and stop those
-    that are off (all of them when `run` is False: the other audio backend).
-    One result per card: service, label, enabled, started/stopped or error."""
-    groups = _by_worker(kind, setup_cards)
+    that are off (all of them when `run` is False: the other audio backend);
+    `only`: on that one worker. One result per card: service, label, enabled,
+    started/stopped, or error / offline."""
+    groups = {a: pairs for a, pairs in _by_worker(kind, setup_cards).items() if only in (None, a)}
 
     def one(address):
         pairs = groups[address]
         on = [c["remote"] for c, e in pairs if run and e.get("enabled")]
         off = [c["remote"] for c, e in pairs if not (run and e.get("enabled"))]
+        offline = False
         try:
             r = _call(_worker(address), "POST", "/setup/services", {"start": on, "stop": off}, APPLY_TIMEOUT)
             error = None
+            _mark(address, False)
+        except WorkerOffline:
+            r, error, offline = {}, None, True
+            _mark(address, True)
         except workers.WorkerError as e:
             r, error = {}, str(e)
+            _mark(address, False)
         return [{"service": c["service"], "label": f"{c['label']} on {c['host']}", "enabled": bool(e.get("enabled")),
                  "started": c["remote"] in (r.get("started") or []), "stopped": c["remote"] in (r.get("stopped") or []),
-                 "worker": address, **({"error": error} if error else {})}
+                 "worker": address, **({"error": error} if error else {}), **({"offline": True} if offline else {})}
                 for c, e in pairs]
     if not groups:
         return []
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
         return [r for rs in pool.map(one, groups) for r in rs]
+
+
+def summarize(results: list) -> list:
+    """The real problems among per-card results, one line per distinct error
+    with the cards it hit: an offline worker is none, and one worker's error
+    used to be repeated for every card and every kind (eight lines for one
+    stopped worker, 2026-10-13)."""
+    by_error = {}
+    for r in results:
+        if r.get("error"):
+            labels = by_error.setdefault(r["error"], [])
+            if r["label"] not in labels:
+                labels.append(r["label"])
+    return [f"{', '.join(labels)}: {error}" for error, labels in by_error.items()]
 
 
 # -- the topology (Model servers panel) ---------------------------------------------
@@ -215,6 +286,8 @@ def topology(local_cards: dict, gpus: list, llm_inflight: dict) -> dict:
     def worker_view(w):
         try:
             status = _call(w, "GET", "/status")
+        except WorkerOffline:
+            return {"offline": True}
         except workers.WorkerError as e:
             return {"error": str(e)}
         try:
@@ -242,8 +315,8 @@ def topology(local_cards: dict, gpus: list, llm_inflight: dict) -> dict:
             "in_flight": llm_inflight.get(url, 0) if s["kind"] == "llm" else None})
     machines = [{"name": "This computer", "address": None, "reachable": True, "cards": list(here.values())}]
     for w, view in zip(ws, views):
-        m = {"name": w.get("label") or w["address"], "address": w["address"], "reachable": "error" not in view,
-             "error": view.get("error"), "cards": []}
+        m = {"name": w.get("label") or w["address"], "address": w["address"],
+             "reachable": "status" in view, "offline": bool(view.get("offline")), "error": view.get("error"), "cards": []}
         if "status" in view:
             status = view["status"]
             m["in_flight"] = status.get("in_flight", 0)

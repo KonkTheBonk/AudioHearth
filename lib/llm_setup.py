@@ -505,6 +505,7 @@ def describe(project_dir) -> dict:
             "llm_resident": bool(now.get("resident")), "reachable": bool(now.get("running")),
             "running_workers": now.get("workers"), "running_ctx": now.get("ctx_per_worker"),
             "error": error, "measured": ((own or {}).get("measured") or {}).get(c["service"]),
+            "offline": bool((described.get(c["worker"]) or {}).get("offline")),
         })
     ctx = setup["ctx_per_worker"]
     if own is None and not CARDS:

@@ -97,6 +97,11 @@ after reading several modules.
   Apply/project load send them to the agent (`/setup`, `/setup/llm` = llm_setup.apply on the worker, `/setup/services`
   = start/stop audio servers) which acts through the WORKER app's controller (agent mounts ./llm + the controller dir).
   A Breeze project stops the workers' Qwen/seed-vc too. Model servers panel = `/api/topology` (per computer, per card).
+  OFFLINE (2026-10-13, the user: a worker added and then gone "should just show Offline"): connect refused / timeout =
+  `worker_setup.WorkerOffline`, never a problem -- the project-load/startup push skips it (no stack_warning), its cards
+  read Offline (setup popups, Model servers panel), the pools already leave it out (health checks / no slots), and
+  `server._catch_up_workers` sends it the project's setup, to it only, once its /ping answers. A worker that answers
+  and refuses is a problem: one line per distinct error (`worker_setup.summarize`; it was 8 lines for one worker).
   verify_bound skips a worker's server (its mirror is a cache). Remote keys never go through cards.carry_over.
   UPDATES (same branch, `desktop/src/install/update.js`): the GitHub repo is private, so releases go through Docker Hub:
   `<repo>:channel` (scratch image, /release/images.json + `appimage`) and `<repo>:appimage-<v>`; `images.py release`
