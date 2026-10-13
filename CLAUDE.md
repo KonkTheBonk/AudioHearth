@@ -116,6 +116,9 @@ after reading several modules.
   services whose compose block changed (+ an LLM whose starting preset changed), downloads only missing models, smoke on
   those, stamps install.json `release`. userData/release.json = the release this machine runs (imagesFile prefers it
   while newer than the bundled one). Re-running setup now MERGES state/endpoints.json (workers and on/off kept).
+  An unfinished update is PINNED to its release (setup.json updatePending): Retry redoes that release even after the
+  channel moved on. Its Studio check fails on `stack_error` only (2026-10-13): failing on `stack_warning` too made a
+  0.4.4 update that could never finish while a worker computer was off -- the normal start screen shows a warning.
   Test seam: AUDIOBOOK_DESKTOP_TEST_CHANNEL=localhost/... (no pull); AUDIOBOOK_DESKTOP_TEST_NO_UPDATE_CHECK=1.
   Pitfall: containers started by the app inherit its fds -- a test app's --remote-debugging-port stayed held by conmon.
   Released on main through v0.3.4 (2026-10-08). Since: agent `/setup/restart` (emergency stops reach workers),
