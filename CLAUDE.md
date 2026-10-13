@@ -368,6 +368,20 @@ A merge/fold that copies clips RESERVES the book first (`jobs.start(prepare=)` /
 write, fold and proposal closing run inside the reservation, so a 409 changes nothing); the receiving character carries
 `voice_transfer` {from, status pending|failed, error} until the clips are in, and a failed one is retried
 (`POST /api/characters/voice-transfer/retry`, Cast inspector).
+Merge / fold-page / PATCH are refused (409) while `extract`, `migrate`, `crawl_apply` or `crawl_chapter` runs for the
+book (`CAST_REWRITING_JOBS`): Phase B writes the cast it read at its start, which silently undid a merge made meanwhile.
+
+### The Narrator as a character (2026-10-13)
+
+`lib/narrator_analysis.py`, OFF by default per book (`treat_as_character` on the Narrator entry, Narrator card). Off must
+stay byte-for-byte the old behaviour: `chunking_context` returns None and `run_chunk(narration=None)` builds the old
+prompt. On: per-unit readings (`<LLM data>/narrator.json`, keyed by label AND unit text sha; POV checked against
+first-person pronouns outside quotes), code-decided book mode, one consolidation call, then applied to an unvoiced
+Narrator (design + Qwen enrichment dropped so Enrich re-casts) or a `narrator` proposal for a voiced one. Chunking puts
+the narration in the per-chunk CONTEXT (never the system prompt) and stamps `narrator_directions.json` {label: context
+sha}; "Redo narrator directions" rewrites `direction` on NARRATOR lines only (breeze_extend's locked writer). User
+decisions: one narrator voice per book (several POVs reach the lines through directions), a first-person narrator gets
+its own anchor at the TELLER's age, the directions pass is never automatic (it re-renders every narrator line).
 
 ### Speaker resolution
 

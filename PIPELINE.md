@@ -126,6 +126,12 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 
 **Phase B2: one profile per character.** Each cluster's notes are reconciled into one profile: sex, age, accent only where the text gives evidence, a voice description, and the chapters the character appears in.
 
+**The Narrator, treated as a character (optional, off by default).** Off, the Narrator is a fixed, neutral profile and its lines lean neutral. On ("Treat as a character" on the Narrator card), the extraction job ends with a narrator step, which "Analyse now" also runs on its own:
+- Each unit's narration (dialogue removed, sampled) is read for its point of view, who "I" is, whether it is told looking back or as it happens, and its tone. First versus third person is checked against the first-person pronouns outside the quotes.
+- Code decides the book's mode from those readings; one call writes the teller's sex and age (a narrator looking back tells it at their later age) and a voice description. There is one narrator voice per book; a book with several POV characters carries them in the directions.
+- An unvoiced Narrator takes it and is cast again by Enrich. A voiced one gets a proposal: applying it drops the design, so Enrich re-casts it and the voice is regenerated on the Voices step.
+- Chunking adds the unit's narration to every chunk's context. Chapters chunked before get it only through **Redo narrator directions**, which rewrites the direction of NARRATOR lines and nothing else, so only those lines re-render.
+
 **Merging characters by hand.** The merged-away names become aliases of the result, and their clusters and pages are folded into it (pages set aside, not deleted), so the next extraction keeps them one person. The voiced character is kept by default; a kept character with no voice takes a merged-away one's (seed, Breeze design and clips), which re-renders its lines.
 
 **Scene chunking: prose into a script.**

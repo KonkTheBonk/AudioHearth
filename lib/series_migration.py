@@ -33,6 +33,7 @@ from pathlib import Path
 import audio_backend
 import character_modeling
 import fileio
+import narrator_analysis
 import script_enhancement
 import vault
 
@@ -202,6 +203,18 @@ def _relabel_rewrite_layers(vault_path: Path, book_name: str, label_map: dict) -
     path = script_enhancement.prompts_path(vault_path, book_name)
     if path.is_file():
         rewrite(path, spans)
+
+    def narrator_readings(data):
+        readings = data.get("readings") if isinstance(data, dict) else None
+        return isinstance(readings, dict) and ledger_keys(readings)
+
+    # The narrator's per-unit readings and which chapters' narrator lines were
+    # directed: keyed by label too. A reading also carries its unit's text
+    # hash, so one whose text changed is read again anyway.
+    for path, edit in ((narrator_analysis.path(vault_path, book_name), narrator_readings),
+                       (narrator_analysis.directed_path(vault_path, book_name), ledger_keys)):
+        if path.is_file():
+            rewrite(path, edit)
     return changed
 
 

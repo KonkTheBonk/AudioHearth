@@ -10,6 +10,7 @@ const KIND_LABELS = {   // every kind web/server.py passes to _start_job
   archive: "Archiving the project", extract: "Extracting characters", reconsolidate: "Re-consolidating characters",
   enrich: "Enriching voice profiles", chunk: "Scene chunking", enhance: "Rewrite pass",
   extend_directions: "Extending scripts to Breeze", vocal_events: "Adding vocal events",
+  narrator: "Analysing the narrator", narrator_directions: "Redoing the narrator's directions",
   orphan_speakers: "Assigning fallback voices", resolve_speakers: "Resolving speakers",
   voice_gen: "Generating a voice", voice_gen_batch: "Generating voices", voice_import: "Importing voices",
   discard_voices: "Discarding supporting voices", archetype_single: "Generating an archetype voice",

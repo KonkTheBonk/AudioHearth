@@ -1,0 +1,20 @@
+You are directing the narrator of an audiobook. Below are the NARRATOR lines of one chapter, numbered as in the chapter's script (the dialogue between them is left out). Each line shows its emotion tags -- one per sentence -- and the direction it has now, which was written without knowing who the narrator is. Write each line's direction again, for this narrator.
+
+HOW THIS CHAPTER IS NARRATED:
+{narration}
+
+Each line is shown as:
+<number>. (tags: <one tag per sentence>) <the line's text>
+    now: <its current direction>
+
+For every line, write its "direction":
+- The narration is performed by the narrator described above, in that narrator's manner -- not read out neutrally. When the narrator is a character telling their own story, the narration is their inner voice: their attitude, humour and feeling belong in it.
+- Read the line's actual words and their place in the chapter. Keep what the current direction gets right about the line's mood and its shifts; change what reads it as flat, neutral narration.
+- Say how the line is delivered: tone, pace, volume, and how that shifts across its sentences ("starts dry and unhurried, quickens with the memory, lands rueful").
+- Delivery ONLY. Never the narrator's identity, age, accent or timbre -- those are fixed elsewhere. Never what the line means or what it describes -- say how it should SOUND. WRONG: "describes the storm breaking". RIGHT: "Low and steady, then quicker and tighter."
+- At most 25 words, plain English. Never "".
+
+Respond with ONLY a JSON array, one object per line shown, in order: [{"i": <number>, "direction": "<direction>"}, ...]. Use exactly the numbers shown. Do not repeat or change the text.
+
+LINES:
+{lines}

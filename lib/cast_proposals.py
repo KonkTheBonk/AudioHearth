@@ -13,6 +13,8 @@ recorded here, one entry per proposal, for the Cast tab to Apply or Dismiss:
     identity   {"name", "field": "sex" | "age", "current", "proposed"}
     duplicate  {"names": [a, b], "evidence"}   two frozen characters that look like one person
     link       {"name", "candidate", "evidence"}   a new character that looks like a frozen one
+    narrator   {"name", "proposed": {sex, age, voice_description}, "current", "summary"}
+               the voiced Narrator's identity read from the book (narrator_analysis)
 
 A proposal is keyed by what it proposes, so a later run that finds the same
 thing again neither duplicates it nor reopens one the user dismissed.
@@ -26,7 +28,7 @@ from pathlib import Path
 import fileio
 import vault
 
-KINDS = ("identity", "duplicate", "link")
+KINDS = ("identity", "duplicate", "link", "narrator")
 FILE = "cast_proposals.json"
 
 
@@ -52,7 +54,16 @@ def key(proposal: dict) -> tuple:
         return kind, proposal.get("name"), proposal.get("field"), str(proposal.get("proposed"))
     if kind == "duplicate":
         return (kind, *sorted(proposal.get("names") or []))
+    if kind == "narrator":
+        return kind, proposal.get("name"), json.dumps(proposal.get("proposed"), sort_keys=True)
     return kind, proposal.get("name"), proposal.get("candidate")
+
+
+def _same_subject(a: dict, b: dict) -> bool:
+    """Two readings of one thing, of which only the latest is offered."""
+    if a.get("kind") != b.get("kind") or a.get("name") != b.get("name"):
+        return False
+    return a.get("kind") == "narrator" or (a.get("kind") == "identity" and a.get("field") == b.get("field"))
 
 
 def add(vault_path: Path, book_name: str, proposals: list) -> int:
@@ -73,12 +84,9 @@ def add(vault_path: Path, book_name: str, proposals: list) -> int:
         for proposal in proposals:
             if proposal.get("kind") not in KINDS:
                 continue
-            if proposal["kind"] == "identity":
+            if proposal["kind"] in ("identity", "narrator"):
                 kept = [p for p in existing
-                        if not (p.get("kind") == "identity" and p.get("status") == "open"
-                                and p.get("name") == proposal.get("name")
-                                and p.get("field") == proposal.get("field")
-                                and key(p) != key(proposal))]
+                        if not (p.get("status") == "open" and _same_subject(p, proposal) and key(p) != key(proposal))]
                 superseded += len(existing) - len(kept)
                 existing = kept
                 known = {key(p) for p in existing}

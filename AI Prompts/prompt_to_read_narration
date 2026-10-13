@@ -1,0 +1,28 @@
+You are preparing an audiobook. Below is the NARRATION of one part of a book: the text outside the dialogue, sampled from the start, middle and end of the part, with "[...]" where text was left out. Say how this part is narrated, so the narrator's voice can be cast and directed.
+
+BOOK: {book}
+PART: {label}
+
+THE BOOK'S CHARACTERS (name -- other names they go by):
+{cast}
+
+Answer for the narration of THIS part only:
+- "pov": the point of view.
+  - "first": the narration speaks as "I" (or "we"): a character telling their own story.
+  - "third_limited": "he/she/they" narration that stays with one character's perceptions and thoughts.
+  - "third_omniscient": "he/she/they" narration that moves freely between characters, or knows more than any of them.
+  - "second": the narration addresses the listener as "you" throughout.
+  - "mixed": the part changes point of view (two narrators, a story told inside the story, a letter or diary in another voice).
+- "narrator": for "first", WHO the "I" is, exactly as named in the character list. Work it out from the text: how the other characters address the "I", the name the "I" gives or signs, what the "I" does that the list says a character does. null when the part never makes it clear, or when the "I" is nobody in the list. For any other point of view, null.
+- "focal": for "third_limited", the character the narration follows, as named in the list; otherwise null.
+- "timing": for "first", "retrospective" when the "I" tells it from later on -- looking back, knowing how things turned out ("I didn't know then that...", "years later I would...") -- or "immediate" when it is told as it happens, with no sign of hindsight. For any other point of view, null.
+- "tone": how the narration itself sounds, in at most 12 words, as a description of a voice: "dry, sardonic and conversational", "lyrical and solemn", "brisk and matter-of-fact". The narration's own manner across the whole part -- not the events, not one scene's emotion, not the characters' voices.
+- "evidence": at most 25 words: the words of the narration that decided "pov" and "narrator".
+
+Do not guess. A first-person narrator you cannot name is null, never the most likely character.
+
+Respond with ONLY a JSON object:
+{"pov": "...", "narrator": "..." or null, "focal": "..." or null, "timing": "..." or null, "tone": "...", "evidence": "..."}
+
+NARRATION:
+{narration}
