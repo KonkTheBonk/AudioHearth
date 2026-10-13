@@ -95,6 +95,10 @@ class Job:
         except Exception:
             self.log_path = None          # a disk that refuses once is not retried per event
 
+    def history_from(self, index: int) -> list:
+        with self._hist_lock:
+            return self.history[index:]
+
 
 def _open_log(job: Job, log_dir) -> None:
     """Give `job` its log file under <log_dir>/jobs/, removing the oldest
@@ -109,10 +113,6 @@ def _open_log(job: Job, log_dir) -> None:
         job._write({"job": job.id, "kind": job.kind, "book": job.book_name, "event": "started"})
     except Exception:
         job.log_path = None
-
-    def history_from(self, index: int) -> list:
-        with self._hist_lock:
-            return self.history[index:]
 
 
 _jobs: dict[str, Job] = {}
