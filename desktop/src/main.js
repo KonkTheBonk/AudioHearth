@@ -123,7 +123,7 @@ function chooseServerFolder(folder) {
 }
 
 async function pickServerFolder() {
-  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+  const { canceled, filePaths } = await openDialog(win, {
     title: "Where is Audiobook Studio? -- the folder with compose.studio.yaml, or a checkout with run.sh",
     properties: ["openDirectory"], buttonLabel: "Use this folder",
   });
@@ -429,7 +429,7 @@ async function switchRole(role) {
     }
   } else if (!w.state.booksDir) {
     // Set up as a worker before both roles existed: no Books folder yet.
-    const picked = TEST.pick ? { canceled: false, filePaths: [TEST.pick] } : await dialog.showOpenDialog(win, {
+    const picked = TEST.pick ? { canceled: false, filePaths: [TEST.pick] } : await openDialog(win, {
       title: "Where does this computer keep its books?", buttonLabel: "Use this folder",
       defaultPath: path.join(require("node:os").homedir(), "Audiobooks"), properties: ["openDirectory", "createDirectory"] });
     if (picked.canceled || !picked.filePaths.length) return "again";
@@ -962,6 +962,22 @@ function describeJobs(jobs) {
   return jobs.map(j => `• ${j.kind || "job"}${j.book ? ` (${j.book})` : ""}`).join("\n");
 }
 
+// A dialog is attached to its parent window only while that window is on
+// screen. On Wayland the parent is exported to the dialog (xdg-foreign), and
+// exporting a window not shown yet is a protocol error that kills the app:
+// the role question, asked at launch before the first window appeared,
+// crashed the AppImage on every start once an install existed (2026-10-13,
+// SIGTRAP after "zxdg_exporter_v2: exported surface had an invalid role").
+function onScreen(w) { return w && !w.isDestroyed() && w.isVisible() ? w : null; }
+function messageBox(parent, options) {
+  const p = onScreen(parent);
+  return p ? dialog.showMessageBox(p, options) : dialog.showMessageBox(options);
+}
+function openDialog(parent, options) {
+  const p = onScreen(parent);
+  return p ? dialog.showOpenDialog(p, options) : dialog.showOpenDialog(options);
+}
+
 async function ask(options) {
   if (TEST.answers && TEST.answers.length) {
     const [index, delay] = TEST.answers.shift().split("@").map(Number);
@@ -970,7 +986,7 @@ async function ask(options) {
     console.log(`[test] dialog "${options.message}" -> ${options.buttons[answer]}`);
     return answer;
   }
-  const { response } = await dialog.showMessageBox(win, { noLink: true, ...options });
+  const { response } = await messageBox(win, { noLink: true, ...options });
   return response;
 }
 
@@ -1259,7 +1275,7 @@ function about() {
     : SANDBOX_BLOCKED ? `Chromium sandbox: OFF -- this system blocks it${neverAsk ? ", and you chose not to be asked again" : ""}. `
       + "We strongly recommend fixing that: run the AppImage with --audiobook-sandbox-help for the guide."
     : "Chromium sandbox: OFF -- started with a sandbox-disable flag. We strongly recommend starting without it.";
-  dialog.showMessageBox(win, {
+  messageBox(win, {
     type: "info", title: "About Audiobook Studio", message: `Audiobook Studio ${app.getVersion()}`,
     detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
       + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
@@ -1369,7 +1385,7 @@ function registerSetupIpc() {
   });
   step("pickFolder", async (_w, which, start) => {
     if (TEST.pick) return TEST.pick;
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await openDialog(win, {
       title: which === "install" ? "Install folder" : "Books folder",
       defaultPath: path.isAbsolute(start) ? start : undefined, properties: ["openDirectory", "createDirectory"] });
     return canceled || !filePaths.length ? null : filePaths[0];
@@ -1406,7 +1422,7 @@ function registerIpc() {
     const o = opts && typeof opts === "object" ? opts : {};
     if (TEST.pick) return TEST.pick;
     const parent = BrowserWindow.fromWebContents(event.sender);
-    const { canceled, filePaths } = await dialog.showOpenDialog(parent, {
+    const { canceled, filePaths } = await openDialog(parent, {
       title: typeof o.title === "string" ? o.title.slice(0, 200) : "Choose a folder",
       defaultPath: typeof o.start === "string" && path.isAbsolute(o.start) ? o.start : undefined,
       buttonLabel: typeof o.chooseLabel === "string" ? o.chooseLabel.slice(0, 60) : undefined,

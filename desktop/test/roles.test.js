@@ -201,7 +201,7 @@ function launch({ install = { role: "studio" }, answers = [], probe = "none", pe
     readInstall: () => install, pendingUpdate: () => pending,
     backend: { PORT: 8000, probe: async () => ({ state: probe }) },
     engineCheck: { firewallChecks: async () => firewall },
-    dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+    openDialog: async () => ({ canceled: true, filePaths: [] }),
     ask: async options => { asked.push(options); return answers.shift(); },
     showShell: s => shown.push(s.title), failed: (title, detail) => shown.push(`failed: ${title}: ${detail}`),
     getWizard: () => ({ state: { booksDir: install && install.booksDir }, switchRole: async (role, opts) => {
@@ -275,4 +275,24 @@ test("a failed switch says why and asks again on Retry", async () => {
   assert.equal(await l.askRole(), "failed");
   assert.ok(l.shown.some(s => /failed: The role could not be changed: Could not take down/.test(s)));
   assert.equal(l.context.roleAsked, false, "Retry (connect) asks the question again");
+});
+
+// The launch question is asked before the first window is shown. On Wayland a
+// dialog's parent is exported to it, and exporting a window not on screen yet
+// killed the AppImage on every start (2026-10-13). A dialog gets its parent
+// only while that window is visible.
+test("dialogs attach to a parent window only while it is on screen", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  assert.equal((source.match(/dialog\.show(MessageBox|OpenDialog)\(/g) || []).length, 4,
+    "every dialog goes through messageBox / openDialog");
+  const pick = name => { const start = source.indexOf(`function ${name}(`); return source.slice(start, source.indexOf("\n}\n", start) + 3); };
+  const calls = [];
+  const dialog = { showMessageBox: (...a) => calls.push(["box", a.length]), showOpenDialog: (...a) => calls.push(["open", a.length]) };
+  const fns = vm.runInNewContext(`${pick("onScreen")}${pick("messageBox")}${pick("openDialog")}({ messageBox, openDialog })`, { dialog });
+  const window = visible => ({ isDestroyed: () => false, isVisible: () => visible });
+  fns.messageBox(window(false), {});
+  fns.messageBox(window(true), {});
+  fns.openDialog(null, {});
+  fns.openDialog(window(true), {});
+  assert.deepEqual(calls, [["box", 1], ["box", 2], ["open", 1], ["open", 2]]);
 });
