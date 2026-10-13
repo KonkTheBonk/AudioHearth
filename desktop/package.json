@@ -1,7 +1,7 @@
 {
   "name": "audiobook-studio-desktop",
   "productName": "Audiobook Studio",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "Desktop shell for Audiobook Studio",
   "author": "KonkTheBonk",
   "desktopName": "audiobook-studio.desktop",
