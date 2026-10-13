@@ -511,6 +511,16 @@ def _characters_path(book_name: str) -> Path:
 _ALLOWED_ORIGIN_PORT = 8000
 
 
+def _job_log_dir():
+    """The loaded project's Logs folder (Data/Logs), where every job's events
+    are kept (jobs.JOB_LOGS_KEPT); None with no project loaded."""
+    try:
+        project = projects.active_project()
+        return projects.logs_dir(project) if project is not None else None
+    except Exception:
+        return None
+
+
 def _start_job(fn, book_name: str, kind: str, prepare=None) -> str:
     """jobs.start(), converting a same-book conflict into a clear 409
     instead of letting two jobs race on the same files -- see
@@ -539,7 +549,7 @@ def _start_job(fn, book_name: str, kind: str, prepare=None) -> str:
     try:
         # `prepare` runs once the book is reserved (jobs.start): an operation
         # whose first half is synchronous never starts it on a busy book.
-        job_id = jobs.start(fn, book_name=book_name, kind=kind, prepare=prepare)
+        job_id = jobs.start(fn, book_name=book_name, kind=kind, prepare=prepare, log_dir=_job_log_dir())
     except jobs.BookBusyError as e:
         raise HTTPException(409, str(e))
     # Stamp the job's own log if this process is behind the code on disk. The
@@ -5291,6 +5301,19 @@ def extend_scripts(reasoning_effort: str = "low", model: str | None = None):
         )
 
     return {"job_id": _start_job(run, name, kind="extend_directions")}
+
+
+@app.get("/api/breeze/vocal-events/diff")
+def vocal_events_diff(label: str):
+    """One chapter's lines as Breeze reads them against the chunked script --
+    the Vocal events tab's review view (vocal_events.chapter_diff)."""
+    name = config.book_name()
+    if label not in _live_labels(name):
+        raise HTTPException(404, f"No chapter {label!r} in this book.")
+    try:
+        return vocal_events.chapter_diff(config.vault_path(), name, label)
+    except narration.ChapterNotReadyError as e:
+        raise HTTPException(409, str(e))
 
 
 @app.post("/api/breeze/vocal-events")

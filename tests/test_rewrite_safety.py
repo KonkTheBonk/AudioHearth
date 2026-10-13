@@ -56,7 +56,7 @@ def test_accepting_a_cancelled_run_keeps_the_chapters_it_never_reached():
     kept = _accepted(vault, "2", "Feck, two.", "Darn, two.")
     cancel = threading.Event()
 
-    def batch(lines, b, instruction, effort, model, scope="both"):
+    def batch(lines, b, instruction, effort, model, scope="both", **_):
         cancel.set()                      # cancelled while chapter 1 is being processed
         text = lines[0]["text"]
         return {"0": {"base_sha": se._text_sha(text), "before": text, "after": text.replace("Feck", "Darn")}}, None, []
@@ -78,7 +78,7 @@ def test_a_chapter_with_a_failed_or_refused_batch_is_left_as_it_was():
         vault = _project({"1": ["Feck, one."], "2": ["Feck, two."]})
         kept = _accepted(vault, "1", "Feck, one.", "Darn, one.")
 
-        def batch(lines, b, instruction, effort, model, scope="both", failure=failure):
+        def batch(lines, b, instruction, effort, model, scope="both", failure=failure, **_):
             if lines[0]["text"] == "Feck, one.":
                 if failure == "raise":
                     raise RuntimeError("the LLM server went away")
@@ -131,6 +131,58 @@ def test_lossy_rewrites_are_refused_at_generation():
     assert sorted(r["index"] for r in rejected) == [0, 1], rejected
 
 
+def test_an_edit_that_adds_brackets_is_refused():
+    """Rewrite guard 1 (2026-10-13): a span the line did not have reaches Qwen
+    read aloud and Breeze as an unknown sound. An edit inside a span the line
+    already had -- a LitRPG box -- is not an addition."""
+    ab = se.added_brackets
+    assert ab("Yes.", "Yes. (quietly)") == ["(quietly)"]
+    assert ab("Level up!", "[Level up!]") == ["[Level up!]"]
+    assert ab("[STR. 10] gained.", "[Strength 10] gained.") == [], "an edit inside the line's own box"
+    assert ab("[STR. 10]", "Strength ten.") == [], "removing one is not adding one"
+    assert ab("Fine (they said so).", "Fine (they said so), yes.") == []
+    assert ab("Wait.", "Wait (") == ["a lone bracket"]
+    assert ab("Yes!", "(laugh) Yes!") == ["(laugh)"], "the shared layer takes no event either"
+    assert ab("Yes!", "(laugh) Yes!", events=True) == [] and ab("Yes!", "(amused) Yes!", events=True) == ["(amused)"]
+    lines = [{"speaker": "MARA", "text": "Hello."}, {"speaker": "MARA", "text": "[Skill: Fireball] acquired."}]
+    answer = [{"i": 0, "text": "Hello. (warmly)"}, {"i": 1, "text": "[Skill: Fire Ball] acquired."}]
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda prompt, *a, **kw: answer
+    try:
+        changes, refusal, rejected = se._run_batch(lines, [0, 1], "x", "none", None)
+    finally:
+        llm.chat_with_retry = saved
+    assert set(changes) == {"1"} and [r["index"] for r in rejected] == [0], (changes, rejected)
+    assert "(warmly)" in rejected[0]["problem"], rejected
+
+
+def test_an_accepted_edit_is_read_without_an_echoed_speaker_name():
+    """Rewrite guard 2 (2026-10-13): patches accepted before the bare-name rule
+    can still say "RONALD Get down!" -- read without it, files untouched."""
+    lines = [{"speaker": "RONALD", "text": "Get down."}, {"speaker": "RONALD", "text": "Ronald, get down."},
+             {"speaker": "MARA", "text": "Fine."}, {"speaker": "MARA", "text": "Go."}]
+
+    def entry(i, after):
+        return {"base_sha": se._text_sha(lines[i]["text"]), "before": lines[i]["text"], "after": after,
+                "speaker": lines[i]["speaker"]}
+    patch = {"changes": {"0": entry(0, "RONALD Get down!"), "1": entry(1, "Ronald, get down!"),
+                         "2": entry(2, "[MARA] Fine!  "), "3": entry(3, "Go!  ")}}
+    out, stale = se.flatten(lines, patch)
+    assert stale == [] and [l["text"] for l in out] == ["Get down!", "Ronald, get down!", "Fine!", "Go!  "], out
+    # "Go!  " keeps its spaces: any change to an untouched edit's text would
+    # change its chunk hash and re-render a line that was fine.
+
+    vault = _project({"1": ["x"]})
+    path = se.patch_dir(vault, BOOK, "accepted") / "Chapter 1.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"label": "1", "changes": patch["changes"]}), encoding="utf-8")
+    stored = path.read_text(encoding="utf-8")
+    assert se.status(vault, BOOK, ["1"])["accepted"]["echoed"] == 2
+    assert [r["after"] for r in se.diff(vault, BOOK, "accepted")["rows"]] == ["Get down!", "Ronald, get down!",
+                                                                            "Fine!", "Go!  "]
+    assert path.read_text(encoding="utf-8") == stored, "read time only -- the patch file is never rewritten"
+
+
 def test_a_batch_with_no_usable_answer_counts_as_failed():
     """chat_with_retry returns None when every attempt failed (a 400, a dead
     server, prose instead of JSON). That came back as {} -- "nothing to
@@ -166,7 +218,7 @@ def test_the_next_chapter_starts_while_a_slow_batch_is_still_out():
     vault = _project({"1": [f"Feck {i}." for i in range(se.BATCH_LINES + 1)], "2": ["Feck, two."]})
     chapter_two_started = threading.Event()
 
-    def batch(lines, b, instruction, effort, model, scope="both"):
+    def batch(lines, b, instruction, effort, model, scope="both", **_):
         if lines[0]["text"] == "Feck, two.":
             chapter_two_started.set()
         elif b[0] == se.BATCH_LINES:          # chapter 1's second batch: the slow one

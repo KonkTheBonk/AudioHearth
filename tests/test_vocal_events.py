@@ -153,6 +153,61 @@ def test_a_chapter_with_a_failed_batch_is_not_written():
     assert ve.chapter_status(vault, BOOK, "1") == "missing", "a failed chapter must be retried, not marked done"
 
 
+def _accept(vault, scope, label, index, before, after, speaker):
+    path = script_enhancement._patch_file(vault, BOOK, "accepted", label, scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"base_sha": script_enhancement._text_sha(before), "before": before, "after": after, "speaker": speaker}
+    path.write_text(json.dumps({"label": label, "changes": {str(index): entry}}), encoding="utf-8")
+
+
+def test_the_review_view_shows_what_breeze_reads_and_which_layer_did_it():
+    """The Vocal events tab's chapter diff (2026-10-13): the user hears noise at
+    the end of some Breeze clips since events were added and had no way to see
+    what the script had become. Every layer, as narration applies it."""
+    lines = [_line("NARRATOR", "He laughed."), _line("JOHN", "Yes!"), _line("ANNA", "Fine, then."),
+             _line("NARRATOR", "Silence.")]
+    vault = _vault(lines)
+    _accept(vault, "both", "1", 3, "Silence.", "Silence fell.", "NARRATOR")
+    _accept(vault, "breeze", "1", 2, "Fine, then.", "Fine, then. (sigh)", "ANNA")
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda *a, **k: [{"i": 1, "tag": "(laugh)", "before": "", "source": "narration",
+                                           "strength": 3}]
+    try:
+        ve.run(vault, BOOK, ["1"], workers=1)
+    finally:
+        llm.chat_with_retry = saved
+
+    diff = ve.chapter_diff(vault, BOOK, "1")
+    rows = {r["index"]: r for r in diff["rows"]}
+    assert sorted(rows) == [1, 2, 3] and diff["stale"] == 0, diff
+    assert rows[1]["before"] == "Yes!" and rows[1]["after"] == "(laugh) Yes!" and rows[1]["layers"] == ["event"]
+    assert rows[1]["event"] == {"tag": "(laugh)", "source": "narration", "strength": 3}
+    assert rows[2]["layers"] == ["breeze rewrite"] and rows[2]["at_end"] and "event" not in rows[2]
+    assert rows[3]["layers"] == ["rewrite"] and not rows[1]["at_end"]
+    assert [r["after"] for r in diff["rows"]] == [narration._read_script(vault, BOOK, "1", "breeze")[i]["text"]
+                                                  for i in (1, 2, 3)], "exactly what narration reads"
+
+    [chapter] = ve.chapters(vault, BOOK, ["1"])
+    assert chapter == {"label": "1", "status": "done", "events": 1, "implied": 0, "at_end": 1}, chapter
+    status = ve.status(vault, BOOK, ["1", "2"])
+    assert (status["done"], status["missing"], status["events"]) == (1, 1, 1), status
+    assert [c["label"] for c in status["chapters"]] == ["1", "2"]
+
+    # The line under an event changes: the event is no longer narrated, and the
+    # view says so instead of showing it.
+    lines[1]["text"] = "No!"
+    (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
+    diff = ve.chapter_diff(vault, BOOK, "1")
+    assert 1 not in {r["index"] for r in diff["rows"]} and diff["stale"] == 1, diff
+    assert ve.chapters(vault, BOOK, ["1"])[0]["status"] == "stale"
+
+
+def test_a_sound_at_the_end_of_a_line():
+    assert ve.ends_on_event("Fine. (sigh)") and ve.ends_on_event("“Fine. (Sigh)”") and ve.ends_on_event("Go (laugh)!")
+    assert not ve.ends_on_event("(sigh) Fine.") and not ve.ends_on_event("Fine (see page 3)")
+    assert not ve.ends_on_event("") and not ve.ends_on_event(None)
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

@@ -58,7 +58,7 @@ def test_an_empty_completed_pass_is_reported_and_accepting_it_records_it():
     se.add_prompt(vault, BOOK, "Say darn.")
     _run(vault)
     status = se.status(vault, BOOK, ["1"])
-    assert status["pending"] == {"chapters": [], "lines": 0, "completed": ["1"], "retracts": []}, status["pending"]
+    assert status["pending"] == {"chapters": [], "lines": 0, "echoed": 0, "completed": ["1"], "retracts": []}, status["pending"]
     assert status["incremental"]["to_run"] == 1, "not applied until accepted"
     se.accept(vault, BOOK)
     status = se.status(vault, BOOK, ["1"])

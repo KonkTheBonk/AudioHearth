@@ -43,7 +43,7 @@ class _Calls:
     def __init__(self):
         self.seen = []
 
-    def __call__(self, lines, batch, instruction, effort, model, scope="both"):
+    def __call__(self, lines, batch, instruction, effort, model, scope="both", **_):
         self.seen.append(lines[batch[0]]["text"])
         if scope == "breeze":
             return {}, None, []

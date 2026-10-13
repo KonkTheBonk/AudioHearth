@@ -525,6 +525,10 @@ WAIT_RECHECK = 5.0             # a waiting call re-plans at least this often
 _pool_lock = threading.Lock()
 _pool_cond = threading.Condition(_pool_lock)
 _own_calls = threading.local()  # this thread's calls per url, for release
+# Whether this thread's last chat() stopped at its max_tokens cap: what
+# chat_with_retry(stop_on_truncation=True) reads to tell a runaway from a
+# malformed answer (chat() itself returns only the text).
+_last_call = threading.local()
 # Serializes make_room: ten workers starting together must not each decide to
 # unload, and the second must see what the first already cleared.
 _room_lock = threading.Lock()
@@ -883,6 +887,7 @@ def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperatu
     except (AttributeError, IndexError):
         pass
     hit_cap = finish_reason == "length"
+    _last_call.hit_cap = hit_cap
     reasoning_tokens = int(reasoning_chars / CHARS_PER_TOKEN) if reasoning_chars else 0
 
     # Only answers long enough for the speed to mean something.
@@ -911,14 +916,37 @@ def _chat_on(url, prompt, system, model, max_tokens, reasoning_effort, temperatu
 
 
 def _embedded_json(cleaned: str, opener: str, closer: str):
-    """Parse the outermost opener..closer span inside `cleaned`.
+    """The answer inside a response that is not JSON as a whole.
 
     Strict parsing requires the WHOLE response to be JSON, so a single line
     of preamble ("Here is the JSON:") throws away an otherwise perfect
-    answer -- the retry usually produces the same shape, and the stage then
-    splits or falls back. Only tried after strict parsing fails, so a clean
-    response is unaffected.
+    answer. The fallback used to be only the span from the FIRST opener to
+    the LAST closer, which a runaway breaks (issue #80): the rewrite pass's
+    model wrote a correct array, then kept going in prose until the token cap
+    -- "Wait, I apologize, I missed line 289..." with more brackets -- and
+    that span was no JSON, so a complete answer at the start of the response
+    was thrown away and retried at full cost.
+
+    So first: the first COMPLETE value from an opener (raw_decode stops at
+    its end, whatever follows) that looks like an answer -- an object, or a
+    NON-EMPTY array of objects (every array stage answers with one). Prose
+    brackets ("line [289]", "[]") never qualify: taken as an answer, a
+    runaway would read as "nothing to change" and a chapter would count as
+    done with no edits (#71). Then the old span, so nothing that parsed
+    before stops parsing. Only tried after strict parsing fails, and every
+    stage still checks what it takes.
     """
+    decoder = json.JSONDecoder()
+    position = cleaned.find(opener)
+    while position != -1:
+        try:
+            value, _ = decoder.raw_decode(cleaned, position)
+        except json.JSONDecodeError:
+            value = None
+        if (opener == "{" and isinstance(value, dict)) or (
+                opener == "[" and isinstance(value, list) and value and all(isinstance(v, dict) for v in value)):
+            return value
+        position = cleaned.find(opener, position + 1)
     start, end = cleaned.find(opener), cleaned.rfind(closer)
     if start == -1 or end == -1 or end <= start:
         return None
@@ -1109,7 +1137,8 @@ class Rejected(Exception):
     answer's first fields, never the one that failed (2026-10-09)."""
 
 
-def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, parse_fn, **chat_kwargs):
+def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, parse_fn,
+                    stop_on_truncation: bool = False, outcome: dict = None, **chat_kwargs):
     """chat() + parse_fn(response), retried on a parse failure or transient
     API error -- except a context-exceeded error, which means the prompt
     itself is too large for the model's context window and retrying the
@@ -1117,6 +1146,12 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
     to the user immediately (clear feedback on *why*) instead of silently
     burning through every retry first. Returns parse_fn's result, or None
     if every attempt failed.
+
+    `stop_on_truncation`: an answer that hit the max_tokens cap AND did not
+    parse is not retried -- the same prompt runs away the same way, at the
+    full cap each time (issue #80: ~5 minutes per attempt on a rewrite batch).
+    `outcome` (a dict, if given) then gets "truncated": True, so the caller
+    can change the request instead (the rewrite pass splits the batch).
     """
     # Before spending retries: a name the router does not serve can never
     # succeed, and the resulting silent fallback is far more expensive to
@@ -1147,6 +1182,7 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
     for attempt in range(max_retries):
         if _abort_generation != generation:
             raise Aborted(f"{label}: the LLM was force-stopped")
+        _last_call.hit_cap = False
         try:
             response = chat(prompt, max_tokens=max_tokens, label=label, **chat_kwargs)
         except APIError as e:
@@ -1163,6 +1199,7 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
             if isinstance(e, APIConnectionError) and attempt + 1 < max_retries:
                 time.sleep(CONNECTION_BACKOFF_SECONDS * (attempt + 1))
             continue
+        truncated = bool(getattr(_last_call, "hit_cap", False))
         try:
             parsed = parse_fn(response)
         except Rejected as e:
@@ -1174,6 +1211,16 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
             continue
         if parsed is not None:
             return parsed
+        if truncated and stop_on_truncation:
+            note = (f"  {label}: the answer ran to the {max_tokens}-token cap with nothing usable in it -- "
+                    f"not retried unchanged")
+            if chat_kwargs.get("progress_callback"):
+                chat_kwargs["progress_callback"]({"message": note, "parse_failure": True})
+            else:
+                print(note)
+            if outcome is not None:
+                outcome["truncated"] = True
+            return None
         # A parse failure used to be completely silent: the response was
         # discarded, the attempt retried, and the only visible consequence
         # was a stage giving up much later (scene chunking splitting a chunk
