@@ -1,0 +1,21 @@
+You are casting the narrator of an audiobook. The book has been read part by part, and for each part you get how it is narrated. Decide the ONE narration voice for the whole book.
+
+BOOK: {book}
+HOW THE BOOK IS NARRATED: {mode}
+
+PART BY PART (part: point of view; who narrates or whom it follows; told looking back or as it happens; how the narration sounds):
+{readings}
+
+THE NARRATING CHARACTERS, as the book describes them:
+{narrators}
+
+Write:
+- "sex": "male", "female" or "unknown": of the voice telling the story. When one character narrates the book in the first person, it is that character's sex.
+- "age": the age of the TELLER, in words ("early twenties", "middle-aged", "elderly"). Someone telling their own story from much later in life tells it at the age they are then, not the age they were in the events: say that age when the parts show the story is told looking back. Otherwise the narrating character's own age. For a narrator outside the story, the age that suits the book's narration.
+- "voice_description": at most 40 words: the narration voice as one fixed sound, for a voice designer. Who is telling it (sex, age), its resting manner, and the narrative tone the parts share -- "A man in his twenties telling his own story: wry, quick and conversational, self-deprecating, with a dry edge." A voice, not a plot summary: no events, no emotional state of one scene, nothing that applies only when something happens.
+- "summary": at most 30 words, for the people directing each narrated line: who narrates and how -- "Told in the first person by Iven as it happens; a wry, conversational inner voice."
+
+When several characters narrate different parts, write ONE voice that fits the whole book -- usually that of the character who narrates most of it -- and say in "summary" that the narrator changes from part to part.
+
+Respond with ONLY a JSON object:
+{"sex": "...", "age": "...", "voice_description": "...", "summary": "..."}

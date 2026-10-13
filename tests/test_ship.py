@@ -150,6 +150,29 @@ def test_a_release_shipped_before_the_github_step_gets_its_page_by_resuming():
     assert names(p)[-1] == "github" and "appimage" not in names(p) and "build" not in names(p), names(p)
 
 
+def test_the_tests_step_runs_the_whole_python_suite():
+    # 0.4.3 shipped a failing test_entrypoints: the gate ran 3 Python files only.
+    assert "every tests/test_*.py" in dict(ship.plan(facts())["steps"])["tests"]
+
+    class Result:
+        def __init__(self, code):
+            self.returncode, self.stdout, self.stderr = code, "OK -- 0 failure(s)" if not code else "boom", ""
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(Path(argv[1]).name)
+        assert kw["env"] == {"PATH": "/bin"} and kw["timeout"] == ship.SUITE_TIMEOUT_S
+        if argv[1].endswith("test_ship.py"):
+            raise ship.subprocess.TimeoutExpired(argv, 1)
+        return Result(1 if argv[1].endswith("test_entrypoints.py") else 0)
+
+    failed = ship.full_suite("python", {"PATH": "/bin"}, run=run)
+    assert len(seen) == len(list((ROOT / "tests").glob("test_*.py"))) and "test_frozen_cast.py" in seen, seen
+    assert failed == ["test_entrypoints.py", "test_ship.py"], failed
+    # Nothing answering on the port is not a running job.
+    assert ship.studio_jobs("http://127.0.0.1:9/api/identity") == []
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

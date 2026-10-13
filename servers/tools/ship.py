@@ -19,7 +19,8 @@ Options:
                    servers/releases/<release>.md if it exists, else --notes).
                    Kept under servers/ on purpose: docs/ is a studio image
                    input, so a notes file there would make the image stale.
-    --skip-tests   do not run scripts/run_hardening_tests.py first
+    --skip-tests   do not run the tests first (the hardening gate, then the
+                   whole Python suite in a clean environment)
     --yes          do not ask before starting
 
 It runs images.py's steps in the order its docstring gives (push the images,
@@ -47,6 +48,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -178,7 +180,8 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
         sys.exit("Cannot ship:\n- " + "\n- ".join(problems))
     steps = [("preflight", "podman, node, npm and gh present; podman logged in to docker.io, gh to GitHub")]
     if not skip_tests:
-        steps.append(("tests", "scripts/run_hardening_tests.py (Python fixtures + the desktop suite)"))
+        steps.append(("tests", "scripts/run_hardening_tests.py (isolated fixtures + the desktop suite), "
+                               "then every tests/test_*.py in a clean environment"))
     if bump:
         steps.append(("version", f"desktop/package.json version {f['app_now']} -> {app}"))
     if wanted:
@@ -221,6 +224,42 @@ def release_body(p, notes, notes_text, with_app):
     return f"{header}\n\n{(notes_text or '').strip() or '- ' + notes}\n"
 
 
+# A test file that has not finished by then is a failure, not a wait.
+SUITE_TIMEOUT_S = 600
+
+
+def studio_jobs(url="http://127.0.0.1:8000/api/identity"):
+    """What the Studio on this machine is running ([] when none answers): the
+    full suite must not compete with a job (some tests reach real services)."""
+    try:
+        with urllib.request.urlopen(url, timeout=3) as r:
+            identity = json.loads(r.read())
+    except (OSError, ValueError):
+        return []
+    if identity.get("app") != "audiobook-studio":
+        return []
+    return list(identity.get("jobs") or []) + ([identity["busy"]] if identity.get("busy") else [])
+
+
+def full_suite(python, env, run=subprocess.run):
+    """Every tests/test_*.py, each on its own; the failed ones' names. Exit code
+    is the only signal (the healthy summary line contains "failure")."""
+    failed = []
+    for test in sorted((REPO_ROOT / "tests").glob("test_*.py")):
+        try:
+            r = run([str(python), str(test)], cwd=REPO_ROOT, env=env, capture_output=True, text=True,
+                    timeout=SUITE_TIMEOUT_S)
+            ok = r.returncode == 0
+            output = (r.stdout or "") + (r.stderr or "")
+        except subprocess.TimeoutExpired:
+            ok, output = False, f"timed out after {SUITE_TIMEOUT_S} s"
+        print(f"  {'ok  ' if ok else 'FAIL'} {test.name}", flush=True)
+        if not ok:
+            failed.append(test.name)
+            print("\n".join(output.strip().splitlines()[-15:]), flush=True)
+    return failed
+
+
 def appimage_of(p):
     return REPO_ROOT / "desktop" / "dist" / f"Audiobook-Studio-{p['app']}-x86_64.AppImage"
 
@@ -247,7 +286,15 @@ def execute(p, notes, notes_text=None):
             python = REPO_ROOT / ".venv" / "bin" / "python"
             # A clean environment: an exported state dir or project leaks into tests (CLAUDE.md).
             env = {k: v for k, v in os.environ.items() if not k.startswith("AUDIOBOOK_")}
-            sh([str(python if python.exists() else sys.executable), "scripts/run_hardening_tests.py"], env=env)
+            python = python if python.exists() else Path(sys.executable)
+            busy = studio_jobs()
+            if busy:
+                sys.exit(f"The Studio on this machine is running {', '.join(map(str, busy))}: the test suite must not "
+                         "compete with it. Run this again when it is done.")
+            sh([str(python), "scripts/run_hardening_tests.py"], env=env)
+            failed = full_suite(python, env)
+            if failed:
+                sys.exit(f"{len(failed)} test file(s) failed: {', '.join(failed)}")
         elif name == "version":
             PACKAGE_JSON.write_text(set_app_version(PACKAGE_JSON.read_text(), p["app"]))
         elif name == "build":

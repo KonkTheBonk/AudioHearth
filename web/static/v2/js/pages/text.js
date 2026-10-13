@@ -75,7 +75,8 @@ async function castRefresh() {
     api("/api/book/status").catch(() => null),
     api("/api/characters/proposals").catch(() => ({ proposals: [] })),
     loadReadiness(),
-  ]);
+    api("/api/narrator").catch(() => null),
+  ]).then(r => { cast.narrator = r[4]; return r; });
   cast.proposals = proposals.proposals || [];
   cast.characters = chars.characters || [];
   cast.stats = chars.stats;
@@ -99,12 +100,15 @@ function proposalsCallout() {
   const open = cast.proposals || [];
   if (!open.length) return "";
   const row = p => {
-    const text = p.kind === "identity"
+    const text = p.kind === "narrator"
+      ? `<b>${esc(p.name)}</b>, read from the book: <span class="mono">${esc(p.proposed.sex)}, ${esc(p.proposed.age)}</span> -- ${esc(p.proposed.voice_description)}
+         <span class="small muted">applying it casts the narrator again (Enrich), then Regenerate its voice on the Voices step</span>`
+      : p.kind === "identity"
       ? `<b>${esc(p.name)}</b>: ${esc(p.field)} <span class="mono">${esc(p.current ?? "unknown")}</span> → <span class="mono">${esc(p.proposed)}</span>
          <span class="small muted">${app.backend === "breeze" ? "applying it casts the Breeze voice again" : "applying it redoes the voice profile"}</span>`
       : p.kind === "duplicate" ? `<b>${esc(p.names.join("</b> and <b>"))}</b> may be one person <span class="small muted">(${esc(p.evidence || "")})</span>`
       : `New <b>${esc(p.name)}</b> looks like established <b>${esc(p.candidate)}</b> <span class="small muted">(${esc(p.evidence || "")})</span>`;
-    const action = p.kind === "identity" ? `<button class="btn sm" data-prop-apply="${esc(p.id)}">Apply</button>`
+    const action = p.kind === "identity" || p.kind === "narrator" ? `<button class="btn sm" data-prop-apply="${esc(p.id)}">Apply</button>`
       : `<button class="btn sm" data-prop-merge="${esc(p.id)}" title="Opens Merge with both selected; the voiced one is kept unless you pick the other">Merge…</button>`;
     return `<div class="row" style="gap:8px;margin-top:6px;flex-wrap:nowrap"><div style="flex:1;min-width:0">${text}</div>${action}
       <button class="btn sm ghost" data-prop-dismiss="${esc(p.id)}">Dismiss</button></div>`;
@@ -268,11 +272,36 @@ function inspector(i) {
         ? `${esc(c.voice_transfer.from)}'s clips still need to be copied to this character. No job is running for this book; retry to finish the copy.`
         : `${esc(c.voice_transfer.from)}'s clips are pending while a job is running for this book. Refresh when it finishes.`}</span>
       ${c.voice_transfer.retryable ? `<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
-    <div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
+    ${isNarrator(c) ? narratorSection(c) : `<div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
         ? "The next extraction re-derives this character's age, sex and description from the text, once. The name and voice stay."
         : "Frozen: extraction adds aliases and chapters but never changes the name, age, sex or voice."}</span>
-      <button class="btn sm" id="insp-rederive" title="Unfreeze for the next extraction only">${c.rederive_from_text ? "Keep frozen" : "Re-derive from text"}</button></div>
+      <button class="btn sm" id="insp-rederive" title="Unfreeze for the next extraction only">${c.rederive_from_text ? "Keep frozen" : "Re-derive from text"}</button></div>`}
   </aside>`;
+}
+
+// The Narrator treated as a character (lib/narrator_analysis.py): off by
+// default, and off is exactly the fixed, neutral narrator of before.
+const isNarrator = c => (c?.name || "").trim().toLowerCase() === "narrator";
+
+function narratorSection(c) {
+  const st = cast.narrator || {}, on = !!c.treat_as_character, prof = st.profile;
+  const reads = st.readings || { current: 0, total: 0 }, dirs = st.directions || { chapters: 0, lines: 0 };
+  return `<div class="insp-sec">
+    <div class="row"><b style="flex:1">Treat as a character</b>
+      <button class="switch ${on ? "on" : ""}" id="insp-narrator-toggle" aria-label="Treat the narrator as a character"></button></div>
+    <div class="small muted" style="margin-top:4px">${on
+      ? "Extraction also reads how each part of the book is narrated -- point of view, who \"I\" is, looking back or as it happens, the tone -- and casts the narrator from that. Chunking directs narrator lines in that voice. About a minute or two more per extraction."
+      : "Off: a fixed, neutral narrator that nothing in the book shapes. On: the narrator is cast from how the book is told, and its lines are directed as a performance."}</div>
+    ${on ? `<dl class="kv" style="margin-top:8px">
+      <dt>read</dt><dd>${reads.current} of ${reads.total} part(s)</dd>
+      ${prof ? `<dt>narration</dt><dd>${esc(prof.mode_text || "")}</dd><dt>voice</dt><dd>${esc(prof.voice_description || "")} <span class="muted small">(${esc(prof.sex)}, ${esc(prof.age)})</span></dd>`
+        : `<dt></dt><dd class="small muted">Not analysed yet.</dd>`}</dl>
+      <div class="row" style="gap:8px;margin-top:6px">
+        <button class="btn sm" id="insp-narrator-analyse" title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>
+        <button class="btn sm" id="insp-narrator-directions" ${dirs.chapters ? "" : "disabled"}
+          title="Rewrite the direction of NARRATOR lines only, in chapters chunked before this narration. Those lines re-render; nothing else changes.">Redo narrator directions${dirs.chapters ? ` (${dirs.chapters} chapter${dirs.chapters === 1 ? "" : "s"}, ${dirs.lines} lines)` : ""}</button>
+      </div>` : ""}
+  </div>`;
 }
 
 // -- cast modals ---------------------------------------------------------------
@@ -524,9 +553,13 @@ async function castClick(e) {
   if (hit("#merge-open")) { mergeModal(); return true; }
   if ((b = hit("[data-prop-apply]"))) {
     const p = cast.proposals.find(x => x.id === b.dataset.propApply);
-    if (!(await confirmDialog({ title: `Change ${p.name}'s ${p.field}?`, confirm: "Apply",
-      text: `${p.field} becomes “${p.proposed}” (now “${p.current ?? "unknown"}”). ${app.backend === "breeze" ? "Enrich then casts the Breeze voice again, and the Voices step redoes it." : "Enrich then redoes the voice profile."}` }))) return true;
-    try { await api(`/api/characters/proposals/${encodeURIComponent(p.id)}/apply`, { method: "POST" }); log(`${p.name}: ${p.field} is now ${p.proposed}.`, "ok"); }
+    const narrator = p.kind === "narrator";
+    if (!(await confirmDialog(narrator
+      ? { title: "Use the narrator read from the book?", confirm: "Apply",
+          text: `The Narrator becomes: ${p.proposed.sex}, ${p.proposed.age} -- ${p.proposed.voice_description}\n\nIts current design is dropped: Enrich casts it again, then Regenerate the Narrator on the Voices step. Every narrator line re-renders with the new voice.` }
+      : { title: `Change ${p.name}'s ${p.field}?`, confirm: "Apply",
+          text: `${p.field} becomes “${p.proposed}” (now “${p.current ?? "unknown"}”). ${app.backend === "breeze" ? "Enrich then casts the Breeze voice again, and the Voices step redoes it." : "Enrich then redoes the voice profile."}` }))) return true;
+    try { await api(`/api/characters/proposals/${encodeURIComponent(p.id)}/apply`, { method: "POST" }); log(narrator ? "Narrator: the voice read from the book is applied -- run Enrich next." : `${p.name}: ${p.field} is now ${p.proposed}.`, "ok"); }
     catch (err) { toast(err.message); }
     await castRefresh(); draw(); loadSummary();
     return true;
@@ -553,6 +586,31 @@ async function castClick(e) {
       await attach(r.job_id, "voice_import", `Moving ${c.voice_transfer.from}'s voice to ${c.name}`);
     } catch (err) { toast(err.message); }
     await castRefresh(); draw();
+    return true;
+  }
+  if ((b = hit("#insp-narrator-toggle"))) {
+    const c = cast.characters[cast.selected];
+    b.disabled = true;
+    try { cast.narrator = await api("/api/narrator/toggle", { json: { on: !c.treat_as_character } }); await castRefresh(); draw(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  if ((b = hit("#insp-narrator-analyse"))) {
+    b.disabled = true;
+    const payload = await start(`/api/narrator/analyse?reasoning_effort=${cast.think?.cook ? "low" : "none"}`, {}, "narrator").catch(err => { toast(err.message); return null; });
+    const r = payload?.result;
+    if (r?.outcome === "proposed") log("Narrator: the voice read from the book is proposed on the Cast tab (the Narrator already has a voice).", "ok");
+    else if (r?.outcome === "applied") log("Narrator: the voice read from the book is applied -- run Enrich to cast it.", "ok");
+    await castRefresh(); draw(); loadSummary();
+    return true;
+  }
+  if ((b = hit("#insp-narrator-directions"))) {
+    const dirs = cast.narrator?.directions || {};
+    if (!(await confirmDialog({ title: "Redo the narrator's directions?", confirm: "Redo directions",
+      text: `${dirs.lines} narrator line(s) in ${dirs.chapters} chapter(s) get a new direction for this narrator. Only their direction changes: those lines re-render, and every other line and finished chapter stays as it is.` }))) return true;
+    b.disabled = true;
+    await start(`/api/narrator/directions?reasoning_effort=${cast.think?.cook ? "low" : "none"}`, {}, "narrator_directions").catch(err => { toast(err.message); return null; });
+    await castRefresh(); draw(); loadSummary();
     return true;
   }
   if ((b = hit("#insp-rederive"))) {
@@ -1278,7 +1336,7 @@ document.addEventListener("input", e => {
 on("job-done", async ({ kind }) => {
   if (!root?.isConnected) return;
   const waitingForClips = tab === "cast" && cast.characters.some(c => c.voice_transfer);
-  if ((waitingForClips || ["extract", "enrich", "extend_directions", "reconsolidate", "vocal_events", "chunk", "resolve_speakers", "orphan_speakers"].includes(kind)) && BUILT[tab]?.refresh) {
+  if ((waitingForClips || ["extract", "narrator", "narrator_directions", "enrich", "extend_directions", "reconsolidate", "vocal_events", "chunk", "resolve_speakers", "orphan_speakers"].includes(kind)) && BUILT[tab]?.refresh) {
     await BUILT[tab].refresh(); draw();
   }
 });

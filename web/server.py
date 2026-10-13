@@ -41,6 +41,7 @@ import breeze_extend
 import audio_setup
 import cards
 import cast_proposals
+import narrator_analysis
 import audio_qc
 import chapters
 import character_modeling
@@ -51,6 +52,7 @@ import crawler
 import emotion_conversion
 import endpoints
 import export
+import errlog
 import fileio
 import generic_cast
 import generic_pool
@@ -3436,14 +3438,105 @@ def extract_characters(req: ExtractRequest = ExtractRequest()):
             skip_existing=not req.force, cancel_event=cancel_event, reasoning_effort=req.reasoning_effort,
             model=req.model, workers=workers,
         )
-        return character_modeling.run_phase_b(
+        result = character_modeling.run_phase_b(
             vault, name, progress_callback=progress_callback,
             skip_existing=not req.force, force=req.force, cancel_event=cancel_event,
             reasoning_effort=req.reasoning_effort,
         )
+        _narrator_step(name, text, detected, progress_callback, cancel_event, req.reasoning_effort, req.model, workers)
+        return result
 
     job_id = _start_job(run, name, kind="extract")
     return {"job_id": job_id}
+
+
+def _narrator_step(name, text, detected, progress_callback, cancel_event, reasoning_effort, model=None, workers=None):
+    """The extraction job's last step when the Narrator is treated as a
+    character (narrator_analysis). Never fatal: Phase B's cast is already
+    written, and a narrator reading that failed is simply read next time."""
+    path = _characters_path(name)
+    if (cancel_event is not None and cancel_event.is_set()) or not path.is_file():
+        return
+    if not narrator_analysis.enabled(json.loads(path.read_text(encoding="utf-8"))):
+        return
+    try:
+        narrator_analysis.analyse(path, config.vault_path(), name, text, detected, progress_callback=progress_callback,
+                                  cancel_event=cancel_event, reasoning_effort=reasoning_effort, model=model,
+                                  workers=workers)
+    except Exception as e:
+        errlog.record("narrator", "narrator analysis failed", exc=e)
+        progress_callback({"message": f"Narrator: the analysis failed ({e!r}); the cast is kept. Analyse now "
+                                      f"(Narrator card) tries again."})
+
+
+# -- the Narrator treated as a character (lib/narrator_analysis.py) ------------
+
+def _narrator_inputs():
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet -- run Extract characters first.")
+    return name, path, _book_text_path(name).read_text(encoding="utf-8"), _read_chapters(name)
+
+
+@app.get("/api/narrator")
+def narrator_status():
+    name, path, text, detected = _narrator_inputs()
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    return narrator_analysis.status(config.vault_path(), name, text, detected, characters)
+
+
+class NarratorToggle(BaseModel):
+    on: bool
+
+
+@app.post("/api/narrator/toggle")
+def narrator_toggle(req: NarratorToggle):
+    """"Treat as a character", on the Narrator's own entry: off by default,
+    and off is exactly the old behaviour."""
+    name, path, _, _ = _narrator_inputs()
+    _refuse_while_cast_rewritten(name)
+    with fileio.path_lock(path):
+        characters = json.loads(path.read_text(encoding="utf-8"))
+        characters, _ = character_modeling.ensure_narrator(characters)
+        narrator_analysis.narrator_entry(characters)[narrator_analysis.TOGGLE] = req.on
+        fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
+    return narrator_status()
+
+
+@app.post("/api/narrator/analyse")
+def narrator_analyse(reasoning_effort: str = "low"):
+    """Analyse now: the narrator step on its own, without an extraction."""
+    name, path, text, detected = _narrator_inputs()
+    if not narrator_analysis.enabled(json.loads(path.read_text(encoding="utf-8"))):
+        raise HTTPException(409, "Turn on \"Treat as a character\" on the Narrator card first.")
+
+    def run(progress_callback, cancel_event):
+        return narrator_analysis.analyse(path, config.vault_path(), name, text, detected,
+                                         progress_callback=progress_callback, cancel_event=cancel_event,
+                                         reasoning_effort=reasoning_effort)
+
+    return {"job_id": _start_job(run, name, kind="narrator")}
+
+
+@app.post("/api/narrator/directions")
+def narrator_directions(reasoning_effort: str = "low"):
+    """The narrator-directions pass: `direction` on NARRATOR lines only, for
+    the chapters directed before the current narration. Their narrator lines
+    re-render (Breeze); nothing else changes."""
+    name, path, text, detected = _narrator_inputs()
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    if not narrator_analysis.enabled(characters):
+        raise HTTPException(409, "Turn on \"Treat as a character\" on the Narrator card first.")
+    if not narrator_analysis.read(config.vault_path(), name)["profile"]:
+        raise HTTPException(409, "No narrator analysis yet -- Analyse now first.")
+
+    def run(progress_callback, cancel_event):
+        return narrator_analysis.direct_narration(config.vault_path(), name, text, detected, characters,
+                                                  progress_callback=progress_callback, cancel_event=cancel_event,
+                                                  reasoning_effort=reasoning_effort)
+
+    return {"job_id": _start_job(run, name, kind="narrator_directions")}
 
 
 # Below this, "words per extracted character" is flagged as suspiciously low
@@ -5003,7 +5096,7 @@ def apply_cast_proposal(proposal_id: str):
     proposal = next((p for p in cast_proposals.open_ones(vault_path, name) if p.get("id") == proposal_id), None)
     if proposal is None:
         raise HTTPException(404, "No such open proposal.")
-    if proposal.get("kind") != "identity":
+    if proposal.get("kind") not in ("identity", "narrator"):
         raise HTTPException(400, "Merge the two characters to apply this one.")
     if jobs.active_for_book(name):
         raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
@@ -5013,7 +5106,13 @@ def apply_cast_proposal(proposal_id: str):
         target = next((c for c in cast if c.get("name") == proposal["name"]), None)
         if target is None:
             raise HTTPException(404, f"No character named {proposal['name']!r} any more.")
-        target[proposal["field"]] = proposal["proposed"]
+        if proposal["kind"] == "narrator":
+            # The narration voice read from the book: its old design goes, so
+            # Enrich casts it again; the voice is regenerated on Step 3.
+            target.update(proposal["proposed"])
+            narrator_analysis.reset_voice_fields(target)
+        else:
+            target[proposal["field"]] = proposal["proposed"]
         _backup_characters(path)
         fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
     return {"proposal": cast_proposals.set_status(vault_path, name, proposal_id, "applied"), "character": target}

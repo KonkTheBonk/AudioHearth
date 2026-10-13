@@ -8,6 +8,7 @@ from pathlib import Path
 import character_modeling
 import fileio
 import llm
+import narrator_analysis
 import pacing
 import resource_monitor
 import speaker_matching
@@ -197,7 +198,7 @@ def _tail_context(rolling_tail: list) -> str:
 
 def run_chunk(
     chunk_text: str, characters: list, chapter_label: str, rolling_tail: list, model: str = None,
-    progress_callback=None, reasoning_effort: str = "none",
+    progress_callback=None, reasoning_effort: str = "none", narration: str = None,
 ) -> list:
     """Resolve one chunk into a list of {speaker, text, emotion} lines.
 
@@ -225,6 +226,10 @@ def run_chunk(
         f"KNOWN CHARACTERS IN THIS CHAPTER:\n{_character_context(characters, chapter_label)}\n\n"
         f"PREVIOUS LINES (for continuity):\n{_tail_context(rolling_tail)}"
     )
+    if narration:
+        # The Narrator treated as a character (narrator_analysis): how this
+        # chapter is narrated. None -- the toggle off -- is the old prompt.
+        context = f"{narration}\n\n{context}"
     prompt = _RUN_CHUNK_USER_TEMPLATE.replace("{context}", context).replace("{chunk}", chunk_text)
     chat_kwargs = {"reasoning_effort": reasoning_effort, "system": _RUN_CHUNK_SYSTEM_PROMPT, "progress_callback": progress_callback}
     if model:
@@ -310,7 +315,7 @@ def _drop_bad_directions(lines: list, progress_callback=None) -> None:
 
 def run_chapter_chunks(
     text: str, unit: dict, characters: list, model: str = None, progress_callback=None, cancel_event=None,
-    reasoning_effort: str = "none",
+    reasoning_effort: str = "none", narration: str = None,
 ) -> list:
     """Resolve one extraction unit's chunks in order, sequentially -- each
     chunk's prompt gets the previous chunk's already-resolved tail, so
@@ -340,7 +345,8 @@ def run_chapter_chunks(
             # this event is sent as chunk i STARTS.
             progress_callback({"message": message, "current": i, "total": len(chunk_texts), "unit": label,
                                "done": i - 1})
-        lines = run_chunk(chunk_text, characters, label, rolling_tail, model, progress_callback, reasoning_effort)
+        lines = run_chunk(chunk_text, characters, label, rolling_tail, model, progress_callback, reasoning_effort,
+                          narration=narration)
         resolved.extend(lines)
         if lines:
             rolling_tail = lines[-ROLLING_TAIL_LINES:]
@@ -506,9 +512,10 @@ def run_phase_4(
     def process(unit):
         label = unit["label"]
         unit_text = text[unit["start"]:unit["end"]]
+        narration = narrator_analysis.chunking_context(vault_path, book_name, characters, label, unit_text)
         lines, complete = run_chapter_chunks(
             text, unit, characters, model=model, progress_callback=progress_callback, cancel_event=cancel_event,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=reasoning_effort, narration=narration[0] if narration else None,
         )
         # A cancelled unit is DISCARDED, never written. The write below stores
         # the script together with a hash of the source span, and _unit_done
@@ -533,6 +540,10 @@ def run_phase_4(
         pacing.mark_chapter_starts(lines, unit, chapters, text)
         fileio.atomic_write_text(_script_path(script_dir, label), json.dumps(lines, indent=2, ensure_ascii=False))
         fileio.atomic_write_text(_script_hash_path(script_dir, label), _hash_text(unit_text))
+        if narration:
+            # Its narrator lines are directed for this narration already: the
+            # narrator-directions pass need not redo them.
+            narrator_analysis.record_directed(vault_path, book_name, label, narration[1])
         return label, lines
 
     start = time.monotonic()
