@@ -580,7 +580,11 @@ async function startUpdatedStudio(install) {
     return r.identity;
   }, id => id && id.busy !== "start the model servers", "Studio did not finish starting its model servers.",
   { timeoutMs: 300000, sleep: backend.sleep });
-  if (identity.stack_error || identity.stack_warning) throw new Error(identity.stack_error || identity.stack_warning);
+  // Only a start that FAILED fails the update. A warning (the servers run, but
+  // not quite as the project's setup asks -- e.g. a worker computer that is off)
+  // is the normal start screen's to show after the update: failing on it made
+  // an update that could never finish while that worker stayed off (2026-10-13).
+  if (identity.stack_error) throw new Error(identity.stack_error);
   s.onExit = code => { if (server === s) serverLost(`The server stopped (exit code ${code}).`); };
 }
 

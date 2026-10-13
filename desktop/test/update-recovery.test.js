@@ -308,11 +308,17 @@ test("desktop update orchestration passes runtime checks before stamp and report
   assert.deepEqual(calls, ["update", "failed"]);
 });
 
-test("Studio orchestration rejects stack startup warnings before update success", async () => {
-  const context = { server: null, newServer: () => ({ start: async () => {}, waitReady: async () => ({}) }),
+test("Studio orchestration rejects a failed model-server start but not a warning", async () => {
+  // A warning means the servers run, just not quite as the project's setup
+  // asks (2026-10-13: a worker computer that was off). Failing the update on
+  // it made one that could never finish while that worker stayed off; the
+  // normal start screen shows the warning after the update instead.
+  const context = identity => ({ server: null, newServer: () => ({ start: async () => {}, waitReady: async () => ({}) }),
     ensureController: async () => {}, updates, backend: { PORT: 8000, sleep: async () => {},
-      probe: async () => ({ state: "studio", identity: { stack_warning: "injected model startup warning" } }) } };
-  await assert.rejects(mainFunction("startUpdatedStudio", context)({}), /model startup warning/);
+      probe: async () => ({ state: "studio", identity }) } });
+  await assert.rejects(mainFunction("startUpdatedStudio", context({ stack_error: "injected model startup error" }))({}),
+    /model startup error/);
+  await mainFunction("startUpdatedStudio", context({ stack_warning: "a worker is offline" }))({});
 });
 
 test("pending update check offers local retry before any registry fetch", async () => {
