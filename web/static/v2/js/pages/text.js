@@ -106,7 +106,7 @@ function proposalsCallout() {
       : p.kind === "identity"
       ? `<b>${esc(p.name)}</b>: ${esc(p.field)} <span class="mono">${esc(p.current ?? "unknown")}</span> → <span class="mono">${esc(p.proposed)}</span>
          <span class="small muted">${app.backend === "breeze" ? "applying it casts the Breeze voice again" : "applying it redoes the voice profile"}</span>`
-      : p.kind === "duplicate" ? `<b>${esc(p.names.join("</b> and <b>"))}</b> may be one person <span class="small muted">(${esc(p.evidence || "")})</span>`
+      : p.kind === "duplicate" ? `${p.names.map(n => `<b>${esc(n)}</b>`).join(" and ")} may be one person <span class="small muted">(${esc(p.evidence || "")})</span>`
       : `New <b>${esc(p.name)}</b> looks like established <b>${esc(p.candidate)}</b> <span class="small muted">(${esc(p.evidence || "")})</span>`;
     const action = p.kind === "identity" || p.kind === "narrator" ? `<button class="btn sm" data-prop-apply="${esc(p.id)}">Apply</button>`
       : `<button class="btn sm" data-prop-merge="${esc(p.id)}" title="Opens Merge with both selected; the voiced one is kept unless you pick the other">Merge…</button>`;
