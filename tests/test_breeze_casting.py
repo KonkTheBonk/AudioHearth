@@ -86,6 +86,28 @@ def test_a_name_built_like_a_title_is_not_a_personal_name():
     assert bc._name_tokens({"name": "Yula Frostweaver"}) == {"Yula", "Frostweaver"}
 
 
+def test_the_two_zenith_characters_that_failed_every_retry():
+    """2026-10-14, from the job log: "Female Voice" (an unnamed speaker) could
+    never pass, because its design must say "Female"; and Publius, a man in
+    his eighties, was refused "shaky" -- an old voice's resting tremor."""
+    voice = {"name": "Female Voice", "sex": "female", "age": "unknown"}
+    answer = {**GOOD, "design": "Female, late 20s. Clear, warm voice. Steady manner. Village resident.",
+              "role": "village resident"}
+    assert check(answer, character=voice, stated=None), "the sex is not the character's name"
+    assert bc._name_tokens({"name": "Female Voice"}) == set() and bc._name_tokens({"name": "Old Man Jenkins"}) == {"Jenkins"}
+
+    publius = {"name": "Publius", "sex": "male", "age": "eighties"}
+    old = {**GOOD, "sex": "male", "age": "eighties", "age_bucket": "senior", "age_number": 85, "pitch": "high",
+           "manner": ["humble", "devoted"], "role": "devoted elder",
+           "design": "Male, eighties. A shaky, raspy voice with a high-pitched register. Humble and devoted. Devoted elder."}
+    assert check(old, character=publius, stated="senior"), "a senior's tremor is his resting voice"
+    assert check({**old, "design": old["design"].replace("shaky", "trembling")}, character=publius, stated="senior")
+    young = {**old, "age": "mid 20s", "age_bucket": "young_adult", "age_number": 25,
+             "design": old["design"].replace("eighties", "mid 20s")}
+    assert check(young, character={**publius, "age": "mid 20s"}, stated="young_adult") is None, "in a young voice it is a moment"
+    assert check({**old, "design": old["design"].replace("shaky", "sobbing")}, character=publius, stated="senior") is None
+
+
 def test_a_name_that_is_an_ordinary_noun_may_be_the_role():
     scout = {"name": "Scout", "sex": "male", "age": "unknown"}
     answer = {**GOOD, "sex": "male", "design": "Male, early 20s. A light, breathy, high voice. Alert manner. Forest scout.",

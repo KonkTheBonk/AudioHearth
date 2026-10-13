@@ -53,6 +53,9 @@ _STATES = re.compile(
     r"\b(sob\w*|cry\w*|cries|tearful|weep\w*|angr\w*|furious|enraged|rag(?:e|ing)|panick\w*|terrified|"
     r"frightened|scared|hysteric\w*|desperate|griev\w*|shak(?:y|ing|en)|trembl\w*|scream\w*|shout\w*|yell\w*|"
     r"whisper\w*|exhausted|drunk\w*|breathless|out of breath|in tears|on the verge)\b", re.I)
+# A tremor that age gives a voice: its resting sound for a senior, a moment for anyone else.
+# Publius ("Male, eighties. A shaky, raspy voice") failed every retry on it (2026-10-14).
+_AGED_TEXTURE = re.compile(r"\b(shak(?:y|ing)|trembl\w*|tremulous|quaver\w*)\b", re.I)
 _FEMALE = re.compile(r"\b(female|woman|women|feminine|girl|lady|she|her|matron|grandmother|mother)\b", re.I)
 _MALE = re.compile(r"\b(male|man|men|masculine|boy|gentleman|he|his|him|grandfather|father)\b", re.I)
 # Music words: Breeze sings the line (user, 2026-10-09: every design with "song-like" was sung).
@@ -116,7 +119,10 @@ def _name_tokens(character: dict) -> set:
     name = character.get("name") or ""
     if re.search(r"\s(of|of the)\s", name, re.I):
         return set()
-    return {t for t in re.findall(r"[A-Z][\w'’-]{2,}", name) if t.lower() not in _NAME_STOP}
+    # Nor a word the design must say anyway: "Female Voice", an unnamed speaker,
+    # failed every retry because its design has to say "Female" (2026-10-14).
+    return {t for t in re.findall(r"[A-Z][\w'’-]{2,}", name)
+            if t.lower() not in _NAME_STOP and t.lower() != "voice" and not _FEMALE.fullmatch(t) and not _MALE.fullmatch(t)}
 
 
 def _validate(response: str, character: dict, others: list, stated_bucket: str = None):
@@ -166,7 +172,9 @@ def _validate(response: str, character: dict, others: list, stated_bucket: str =
         if not isinstance(words, list) or not 1 <= len(words) <= most \
                 or not all(isinstance(w, str) and w.strip() and len(w.split()) <= 4 for w in words):
             reject("timbre/manner missing or malformed")
-    state = _STATES.search(design) or next((m for m in (_STATES.search(w) for w in manner) if m), None)
+    aged = r["age_bucket"] == "senior"
+    state = next((m for text in (design, *manner) for m in _STATES.finditer(text)
+                  if not (aged and _AGED_TEXTURE.fullmatch(m.group(0)))), None)
     if state:
         reject(f"an emotional state or moment ({state.group(0)!r}), not a resting voice")
     if validation.situational(" ".join(manner)):
