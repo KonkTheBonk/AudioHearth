@@ -190,22 +190,73 @@ def test_a_breeze_project_runs_the_workers_breeze_servers_and_stops_its_qwen():
     assert {"start": [], "stop": ["qwen3-tts-amd0"]} in calls, "the other backend's server is stopped"
 
 
-def test_a_worker_that_is_off_is_reported_per_card_and_never_raises():
+GONE = {"id": "10.0.0.9", "address": "http://127.0.0.1:9", "token": TOKEN, "label": "gone",
+        "services": [{"service": "llm-nvidia0", "kind": "llm", "label": "RTX", "vendor": "nvidia", "path": "/s/llm-nvidia0"},
+                     {"service": "breeze-tts-nvidia0", "kind": "breeze", "label": "RTX", "vendor": "nvidia",
+                      "path": "/s/breeze-tts-nvidia0"}]}
+
+
+def test_a_worker_that_is_off_is_offline_not_a_problem():
+    # 2026-10-13: the workstation's app was closed, and the studio's start
+    # stopped on eight copies of "connection refused". Offline is a state.
     _reset()
-    gone = {"id": "10.0.0.9", "address": "http://127.0.0.1:9", "token": TOKEN, "label": "gone",
-            "services": [{"service": "llm-nvidia0", "kind": "llm", "label": "RTX", "vendor": "nvidia",
-                          "path": "/s/llm-nvidia0"}]}
     saved = workers.load()
-    workers._save(saved + [gone])
+    workers._save(saved + [GONE])
+    found = []
+    worker_setup.on_missed, hook = (lambda: found.append(1)), worker_setup.on_missed
     try:
         key = "127.0.0.1:9/llm-nvidia0"
         results = worker_setup.apply_llm({"ctx_per_worker": 60000, "cards": {key: {"enabled": True, "workers": 2}}})
-        assert len(results) == 1 and "did not answer" in results[0]["error"], results
+        assert len(results) == 1 and results[0]["offline"] is True and "error" not in results[0], results
+        results += worker_setup.apply_services("breeze", {"127.0.0.1:9/breeze-tts-nvidia0": {"enabled": True}})
+        assert worker_setup.summarize(results) == [], "offline is not a problem"
+        assert worker_setup.missed() == ["http://127.0.0.1:9"] and found == [1], "catch-up started once"
         d = llm_setup.describe(PROJECT)
         card = next(c for c in d["cards"] if c["service"] == key)
-        assert card["reachable"] is False and "did not answer" in card["error"]
+        assert card["reachable"] is False and card["offline"] is True and card["error"] is None, card
+        machine = next(m for m in worker_setup.topology(__import__("cards").load(), [], {})["machines"]
+                       if m["address"] == "http://127.0.0.1:9")
+        assert (machine["reachable"], machine["offline"], machine["error"]) == (False, True, None), machine
     finally:
+        worker_setup.on_missed = hook
+        worker_setup._mark("http://127.0.0.1:9", False)
         workers._save(saved)
+
+
+def test_a_worker_that_answers_with_an_error_is_one_line_per_error():
+    results = [{"label": f"{card} on ws", "error": "the worker at ws runs an older Audiobook Studio"}
+               for card in ("RTX", "Radeon", "RTX", "Radeon")] + [{"label": "RTX on other", "offline": True}]
+    assert worker_setup.summarize(results) == ["RTX on ws, Radeon on ws: the worker at ws runs an older Audiobook Studio"]
+
+
+def test_a_worker_that_comes_back_gets_the_projects_setup():
+    import server
+    pushed = []
+    saved = (server.WORKER_CATCH_UP_SECONDS, server._push_workers, worker_setup.answers)
+    server.WORKER_CATCH_UP_SECONDS = 0
+    server._push_workers = lambda path, only=None: pushed.append(only) or []
+    worker_setup.answers = lambda address: address == "http://w1"
+    worker_setup._mark("http://w1", True)
+    worker_setup._mark("http://w2", True)
+    try:
+        done = threading.Event()
+
+        def run():
+            server._catch_up_workers()
+            done.set()
+        threading.Thread(target=run, daemon=True).start()
+        for _ in range(200):
+            if pushed:
+                break
+            done.wait(0.01)
+        assert pushed and set(pushed) == {"http://w1"}, "only the worker that answers, only to it"
+        assert worker_setup.missed() == ["http://w2"]
+        worker_setup._mark("http://w2", False)
+        assert done.wait(2), "the loop ends when nothing is missing"
+    finally:
+        server.WORKER_CATCH_UP_SECONDS, server._push_workers, worker_setup.answers = saved
+        worker_setup._mark("http://w1", False)
+        worker_setup._mark("http://w2", False)
 
 
 def test_the_topology_shows_every_computer_its_cards_and_what_each_server_is_doing():
@@ -232,7 +283,7 @@ def test_the_emergency_stop_reaches_every_worker_and_one_that_is_off_is_only_rep
     try:
         out = {r["worker"]: r for r in worker_setup.emergency_stop("llm")}
         assert out[ADDRESS]["restarted"] == ["llm-nvidia0", "llm-amd0"], out
-        assert "did not answer" in out["http://127.0.0.1:9"]["error"]
+        assert "offline" in out["http://127.0.0.1:9"]["error"]
         assert ("/setup/restart", {"kind": "llm"}) in sent
     finally:
         workers._save(saved)

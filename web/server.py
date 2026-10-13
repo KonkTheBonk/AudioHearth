@@ -697,23 +697,64 @@ def _apply_project_files(path) -> tuple:
     return extra, stop, note, changed
 
 
-def _push_workers(path) -> list:
-    """The project's setup for the workers' cards, sent to them: the LLM
-    cards it stored (no measuring -- a worker whose presets are unchanged only
-    confirms), and the audio servers on or off per backend. Best effort: a
-    worker that is off keeps what it has, and each problem comes back as text."""
-    problems = []
+def _push_workers(path, only: str = None) -> list:
+    """The project's setup for the workers' cards, sent to them (`only`: to
+    that one worker): the LLM cards it stored (no measuring -- a worker whose
+    presets are unchanged only confirms), and the audio servers on or off per
+    backend. Best effort. An OFFLINE worker is not a problem (2026-10-13: one
+    whose app was closed stopped the whole studio's start with eight copies of
+    "connection refused"): it keeps what it has, its cards read Offline, and
+    _catch_up_workers sends it this setup when it answers again. A worker that
+    answers and refuses is one -- one line per distinct error."""
+    problems, results = [], []
     try:
         if llm_setup.stored(path):
-            problems += [f"{r['label']}: {r['error']}" for r in worker_setup.apply_llm(llm_setup.current(path), measure=False)
-                         if r.get("error")]
+            results += worker_setup.apply_llm(llm_setup.current(path), measure=False, only=only)
     except (llm_setup.SetupError, OSError) as e:
         problems.append(f"LLM: {e}")
     try:
-        problems += audio_setup.push_workers(path)
+        results += audio_setup.worker_results(path, only=only)
     except (audio_setup.SetupError, OSError) as e:
         problems.append(f"audio: {e}")
-    return problems
+    return problems + worker_setup.summarize(results)
+
+
+# How often an offline worker is looked for, while one is missing its setup.
+WORKER_CATCH_UP_SECONDS = 30
+_catch_up_thread = None
+_catch_up_lock = threading.Lock()
+# Any push that finds a worker offline -- a project load, an LLM/TTS Setup Apply.
+worker_setup.on_missed = lambda: _start_worker_catch_up()
+
+
+def _start_worker_catch_up():
+    global _catch_up_thread
+    with _catch_up_lock:
+        if _catch_up_thread is None or not _catch_up_thread.is_alive():
+            _catch_up_thread = threading.Thread(target=_catch_up_workers, name="worker-catch-up", daemon=True)
+            _catch_up_thread.start()
+
+
+def _catch_up_workers():
+    """While a worker that was offline when the project's setup went out is
+    still missing it: look for it, and send it the setup -- to that worker
+    only -- once it answers. Not under the switch lock and not refused by a
+    running job: nothing of this studio runs on a worker that was offline,
+    and the others are not touched. A project switch in progress waits a tick
+    (it sends every worker the new setup itself)."""
+    log = logging.getLogger("uvicorn.error")
+    while worker_setup.missed():
+        time.sleep(WORKER_CATCH_UP_SECONDS)
+        active = projects.active_project()
+        if active is None or jobs.exclusive_holder():
+            continue
+        for address in worker_setup.missed():
+            if not worker_setup.answers(address):
+                continue
+            problems = _push_workers(active, only=address)
+            worker_setup._mark(address, False)     # it answered: whatever it said is in the log
+            log.info(f"Worker {address} is back: sent it {active.name}'s setup"
+                     + (f" ({'; '.join(problems)})" if problems else "") + ".")
 
 
 def _switch_project(path: Path) -> dict:

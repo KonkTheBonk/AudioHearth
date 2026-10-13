@@ -20,7 +20,12 @@ const machineHeading = (cards, i) => {
   if (!cards.some(x => x.worker) || (prev && prev.worker === c.worker)) return "";
   return `<div class="small muted" style="margin:14px 0 4px;text-transform:uppercase;letter-spacing:.06em">${c.worker ? `Worker ${esc(c.worker)}` : "This computer"}</div>`;
 };
-const workerTrouble = c => c.error ? `<div class="note warn">${esc(c.error)} -- its cards keep what they have.</div>` : "";
+// A worker that does not answer at all is Offline, not a problem: the pools
+// leave its cards out, and it gets this project's setup when it is back.
+const OFFLINE = '<span class="tag">Offline</span>';
+const workerTrouble = c => c.offline ? `<div class="note">${OFFLINE} Its computer is off, or Audiobook Studio is not lending its cards there. Nothing waits for it: it gets this project's setup when it is back.</div>`
+  : c.error ? `<div class="note warn">${esc(c.error)} -- its cards keep what they have.</div>` : "";
+const offlineResult = c => `${esc(c.label)}: ${OFFLINE} -- gets this setup when it is back.`;
 
 // Every panel locks itself while a request is in flight and reports into #setup-result.
 async function busy(el, promise, text) {
@@ -59,7 +64,7 @@ export async function llmSetup(onChange) {
         <div class="note">${lim.min_ctx.toLocaleString()} to ${lim.max_ctx.toLocaleString()}. Below ${lim.min_ctx / 1000}k the largest calls (a long chapter in extraction, speaker resolution) no longer fit.</div></div>
       <div style="margin-top:14px">${LEGEND("this setup's model (estimate)")}</div>
       ${d.cards.map((c, i) => `${machineHeading(d.cards, i)}<div class="card-row" style="grid-template-columns:1fr auto">
-        <div><b>${esc(c.label)}</b><div class="small muted mono">${esc(c.worker ? c.service.split("/").pop() : c.service)}${c.reachable ? "" : ' · <span style="color:var(--danger)">not answering</span>'}</div>${workerTrouble(c)}</div>
+        <div><b>${esc(c.label)}</b><div class="small muted mono">${esc(c.worker ? c.service.split("/").pop() : c.service)}${c.reachable || c.offline ? "" : ' · <span style="color:var(--danger)">not answering</span>'}</div>${workerTrouble(c)}</div>
         <button class="switch ${c.enabled ? "on" : ""}" data-llm-on="${c.service}" title="Take this card out to keep it free for something else" aria-label="Use this card"></button>
         <div style="grid-column:1/-1"><div class="field"><label>Workers</label><input class="input mono" type="number" min="1" max="${lim.max_workers}" value="${c.workers}" data-llm-workers="${c.service}" style="width:90px"></div>
           ${bar(c.service, "llm")}
@@ -99,6 +104,7 @@ export async function llmSetup(onChange) {
   });
   const report = r => {
     el.querySelector("#setup-result").innerHTML = `<div class="callout info"><div class="body">${r.cards.map(c => !c.enabled ? `${esc(c.label)}: not used.`
+      : c.offline ? offlineResult(c)
       : c.error ? `<span style="color:var(--danger)">${esc(c.label)}: ${esc(c.error)}</span>`
       : `${esc(c.label)}: ${c.workers} workers, measured <b>${c.measured_mib != null ? gb(c.measured_mib) : "?"} GB</b> (estimated ${gb(c.estimate_mib)} GB)${c.restarted ? "" : " -- unchanged, not restarted"}.`).join("<br>")}</div></div>`;
     onChange?.();
@@ -151,7 +157,7 @@ export async function audioSetup(kind, onChange) {
           ${bar(c.service, "au")}
           ${c.greedy ? `<div class="note">ROCm also takes spare memory for kernel workspaces while this card works, so real use can climb above the estimate.</div>` : ""}
           ${c.measured?.error ? `<div class="note warn">Last applied: ${esc(c.measured.error)}</div>` : c.measured?.peak_mib != null ? `<div class="note">Last applied: peak ${gb(c.measured.peak_mib)} GB at ${c.measured.lines} lines per batch${c.measured.lines_per_second ? `, ${c.measured.lines_per_second} lines/s` : ""}.</div>` : ""}
-          ${c.enabled && !c.running && !c.error ? `<div class="note warn">Its container is not running -- Apply starts it.</div>` : ""}
+          ${c.enabled && !c.running && !c.error && !c.offline ? `<div class="note warn">Its container is not running -- Apply starts it.</div>` : ""}
           ${c.worker && tts ? `<div class="note">On a worker: not measured -- the estimate is from this kind of card.</div>` : ""}</div>
       </div>`).join("")}
       ${kind === "breeze" ? `<div class="card-row" style="grid-template-columns:1fr"><div class="field"><label>Direction cfg</label>
@@ -180,7 +186,8 @@ export async function audioSetup(kind, onChange) {
     }
   };
   const report = r => {
-    el.querySelector("#setup-result").innerHTML = `<div class="callout info"><div class="body">${r.cards.map(c => c.error ? `<span style="color:var(--danger)">${esc(c.label)}: ${esc(c.error)}</span>`
+    el.querySelector("#setup-result").innerHTML = `<div class="callout info"><div class="body">${r.cards.map(c => c.offline ? offlineResult(c)
+      : c.error ? `<span style="color:var(--danger)">${esc(c.label)}: ${esc(c.error)}</span>`
       : tts && c.enabled && c.peak_mib != null ? `${esc(c.label)}: ${c.lines} lines per batch, peak <b>${gb(c.peak_mib)} GB</b> (estimated ${gb(c.estimate_mib)} GB), ${c.lines_per_second} lines/s.`
       : `${esc(c.label)}: ${c.stopped ? "off, container stopped" : c.started ? "on, container started" : c.enabled ? "on" : "off"}${c.note ? ` -- ${esc(c.note)}` : ""}.`).join("<br>")}</div></div>`;
     onChange?.();
@@ -280,10 +287,10 @@ export async function endpointsSetup() {
       if (!box.isConnected) return;
       box.classList.remove("muted");
       box.innerHTML = machines.map(m => `<div class="card-row" style="grid-template-columns:1fr">
-        <div class="row"><span style="color:${m.reachable ? "var(--ok)" : "var(--danger)"}">${m.reachable ? "●" : "○"}</span><b>${esc(m.name)}</b>
+        <div class="row"><span style="color:${m.reachable ? "var(--ok)" : m.offline ? "var(--muted)" : "var(--danger)"}">${m.reachable ? "●" : "○"}</span><b>${esc(m.name)}</b>
           ${m.address ? `<span class="small muted mono">${esc(m.address)}</span>` : ""}<span class="spacer"></span>
           <button class="btn sm ghost" data-ro-ok data-test-conn="${esc(m.address || "")}">Test connection</button>
-          ${m.address ? `<span class="small muted">${m.reachable ? (m.in_flight ? `${m.in_flight} request(s) running` : "idle") : "not answering"}</span>
+          ${m.address ? `<span class="small muted">${m.reachable ? (m.in_flight ? `${m.in_flight} request(s) running` : "idle") : m.offline ? OFFLINE : "not answering"}</span>
             ${app.readOnly ? "" : `<button class="btn sm ghost" data-wk-remove="${esc(m.address)}">Remove</button>`}` : ""}</div>
         ${testLine(m.address || "")}
         ${m.error ? `<div class="note warn">${esc(m.error)}</div>` : ""}
