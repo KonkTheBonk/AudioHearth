@@ -9,6 +9,7 @@ channel must come after every image push and the AppImage build, and nothing
 may run from a dirty or stale checkout.
 """
 # hardening-gate: isolated
+import json
 import sys
 from pathlib import Path
 
@@ -166,11 +167,34 @@ def test_the_tests_step_runs_the_whole_python_suite():
             raise ship.subprocess.TimeoutExpired(argv, 1)
         return Result(1 if argv[1].endswith("test_entrypoints.py") else 0)
 
-    failed = ship.full_suite("python", {"PATH": "/bin"}, run=run)
+    printed = []
+    failed = ship.full_suite("python", {"PATH": "/bin"}, run=run, echo=lambda *a, **k: printed.append(a[0]))
     assert len(seen) == len(list((ROOT / "tests").glob("test_*.py"))) and "test_frozen_cast.py" in seen, seen
     assert failed == ["test_entrypoints.py", "test_ship.py"], failed
-    # Nothing answering on the port is not a running job.
-    assert ship.studio_jobs("http://127.0.0.1:9/api/identity") == []
+    assert "  FAIL test_entrypoints.py" in printed and "boom" in printed, printed
+
+    # The running-job check, without a socket (the hardening gate blocks them).
+    def refused(url, timeout):
+        raise OSError("connection refused")
+
+    class Answer:
+        def __init__(self, body):
+            self.body = json.dumps(body).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return self.body
+
+    assert ship.studio_jobs(urlopen=refused) == [], "nothing answering is not a running job"
+    busy = {"app": "audiobook-studio", "jobs": ["narration_batch"], "busy": None}
+    assert ship.studio_jobs(urlopen=lambda url, timeout: Answer(busy)) == ["narration_batch"]
+    other = {"app": "something-else", "jobs": ["x"]}
+    assert ship.studio_jobs(urlopen=lambda url, timeout: Answer(other)) == []
 
 
 if __name__ == "__main__":
