@@ -1509,6 +1509,29 @@ def speaker_map_for(book_name: str, label: str, lines: list, characters: list, p
     return speaker_map, unmatched
 
 
+def clip_cuts(book_name: str, label: str, lines: list, characters: list, presence: dict = None):
+    """{line index: [character offsets in its text where a new clip starts
+    inside it]} for the narrated `lines` -- where generation cuts a line into
+    several clips, for the script view. Built from the same chunk list
+    resolve_chapter_units narrates. None when the clips cannot be mapped
+    back onto the lines (text_chunking.clip_starts)."""
+    folded = text_chunking.fold_silent_lines([{**line, "_i": i} for i, line in enumerate(lines)])
+    if audio_backend.active() == "breeze":
+        import breeze_narration
+        speaker_map, _ = speaker_map_for(book_name, label, lines, characters, presence)
+        chunks = [c for _, part in breeze_narration.clip_chunks(lines, speaker_map, min_chunk_chars()) for c in part]
+    else:
+        chunks = text_chunking.chunk_script_lines(text_chunking.fold_silent_lines(lines), min_chars=min_chunk_chars())
+    starts = text_chunking.clip_starts([line["text"] for line in folded], [c[0] for c in chunks])
+    if starts is None:
+        return None
+    cuts = {}
+    for position, offset in starts:
+        if offset:
+            cuts.setdefault(folded[position]["_i"], []).append(offset)
+    return cuts
+
+
 def resolve_chapter_units(book_name: str, label: str, lines: list, characters: list,
                           registered_voices: set, presence: dict = None) -> dict:
     """Turn one chapter's raw script lines into TTS-ready synthesis units.

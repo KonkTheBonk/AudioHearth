@@ -574,6 +574,10 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   (or lone brackets) than it had -- counted, so an edit inside the book's own box ("[STR. 10]" -> "[Strength 10]") passes;
   in the breeze scope a VOCAL_EVENTS tag does not count. Counted in `rejected` (was a silent drop, Breeze only).
   Generation time only. The Vocal events tab's chapter diff (`vocal_events.chapter_diff`) shows every layer as narrated.
+  SCRIPT VIEW (Step 2 Script / Step 5 booth, `shared.showScript`): narrated text, only ADDED words marked (green rewrite,
+  orange vocal event; `script_marks.js`, node-tested) and a red bar where a clip starts inside a line
+  (`narration.clip_cuts` -> `text_chunking.clip_starts`, from the SAME chunk list narration renders:
+  `breeze_narration.clip_chunks` is what resolve_units uses -- change chunking there, never in a copy).
   ECHOED NAME AT READ TIME (guard 2): `flatten()` reads an accepted edit through `unechoed` -- a speaker name / batch
   number the model echoed in front ("RONALD Get down!", accepted before the bare-name rule) is left out unless the line
   itself starts that way; any other edit's text is used EXACTLY as stored (whitespace too -- a changed text is a new

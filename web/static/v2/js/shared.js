@@ -2,6 +2,7 @@
 // warning (Step 2's Script tab and Step 5's QC report both offer them).
 
 import { I, api, app, closeModal, confirmDialog, esc, openModal } from "./core.js";
+import { narratedHtml } from "./script_marks.js";
 
 // Every Re-chunk asks through here (issue #48): what a fresh script throws
 // away lives nowhere else, so the warning has to say so before the click.
@@ -25,20 +26,27 @@ export async function showScript(label) {
     el.querySelector(".modal-h p").textContent = `Couldn't load it: ${e.message}`;
     return;
   }
-  // Shown as NARRATED: the chunker's line with the accepted rewrites applied,
-  // the original beneath a changed one. The file alone looked unedited.
+  // Shown as NARRATED: the chunker's line with every accepted layer applied.
+  // Only the words a layer ADDED are coloured -- green a rewrite's, orange a
+  // vocal event's -- and a red bar marks where generation starts a new clip
+  // inside a line. A rewritten line keeps its original, struck through, below.
   const spoken = i => data.narrated?.[i] ?? data.lines[i].text;
-  const changed = data.lines.filter((l, i) => spoken(i) !== l.text).length;
+  const before = i => data.rewritten?.[i] ?? spoken(i);
+  const cutsOf = i => data.cuts?.[i] || [];
+  const rewrites = data.lines.filter((l, i) => before(i) !== l.text).length;
+  const events = data.lines.filter((l, i) => spoken(i) !== before(i)).length;
+  const split = data.lines.filter((l, i) => cutsOf(i).length).length;
   const stale = new Set(data.stale || []);
-  el.querySelector(".modal-h p").textContent = `${data.line_count} lines · speakers: ${data.speakers.map(([n, c]) => `${n} (${c})`).join(", ") || "none"}`
-    + (data.narrated ? ` · showing the narrated text: ${changed} line(s) rewritten` : "")
+  el.querySelector(".modal-h p").innerHTML = esc(`${data.line_count} lines · speakers: ${data.speakers.map(([n, c]) => `${n} (${c})`).join(", ") || "none"}`)
+    + (data.narrated ? ` · showing the narrated text: <mark class="rw">${rewrites} rewritten</mark> <mark class="ev">${events} with vocal events</mark>` : "")
+    + (data.cuts ? ` · <span class="clip-cut"></span>${split} line${split === 1 ? "" : "s"} split across clips` : "")
     + (stale.size ? ` · ${stale.size} accepted edit(s) no longer apply` : "");
   el.insertAdjacentHTML("beforeend", `<div class="modal-b">
     <div class="search" style="margin-bottom:10px">${I.search}<input class="input" id="script-filter" placeholder="Filter by speaker, emotion or text"></div>
     <div id="script-lines" style="max-height:60vh;overflow-y:auto;border:1px solid var(--border);border-radius:10px">
       ${data.lines.map((l, i) => `<div class="sline" style="grid-template-columns:44px 150px 90px minmax(0,1fr)">
         <span class="ix">${i}</span><span class="sp"><span>${esc(l.speaker)}</span></span><span><span class="tag">${esc(l.emotion || "-")}</span></span>
-        <span>${esc(spoken(i))}${spoken(i) !== l.text ? ` <span class="tag accent">rewritten</span><span class="dir" style="text-decoration:line-through">${esc(l.text)}</span>` : ""}${stale.has(i) ? ` <span class="tag warn" title="The accepted rewrite for this line no longer matches it, so the original is narrated.">edit not applied</span>` : ""}${l.direction ? `<span class="dir">${esc(l.direction)}</span>` : ""}</span></div>`).join("")}
+        <span>${narratedHtml(l.text, before(i), spoken(i), cutsOf(i))}${before(i) !== l.text ? `<span class="dir" style="text-decoration:line-through">${esc(l.text)}</span>` : ""}${stale.has(i) ? ` <span class="tag warn" title="The accepted rewrite for this line no longer matches it, so the original is narrated.">edit not applied</span>` : ""}${l.direction ? `<span class="dir">${esc(l.direction)}</span>` : ""}</span></div>`).join("")}
     </div></div>`);
   const input = el.querySelector("#script-filter");
   input.addEventListener("input", () => {
