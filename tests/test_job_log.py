@@ -90,6 +90,36 @@ def test_a_log_that_cannot_be_written_never_stops_the_job():
     assert job.status == "done" and job.result == 7 and job.log_path is None
 
 
+def test_a_running_job_streams_its_events_to_the_page():
+    """What the page reads (GET /api/jobs/<id>/events -> stream_events). 0.4.7
+    put _open_log between Job's methods, so history_from became a function
+    nested in it: every job's stream died, and the page said "Lost the
+    connection to the server" (the serial check, 2026-10-13). Nothing here
+    streamed a job, so no test saw it."""
+    import asyncio
+    folder = Path(tempfile.mkdtemp())
+    release = threading.Event()
+
+    def work(progress_callback, cancel_event):
+        progress_callback({"message": "first"})
+        release.wait(5)
+        progress_callback({"message": "second"})
+        return 1
+
+    job_id = jobs.start(work, book_name="B6", kind="crawl_check", log_dir=folder)
+
+    async def read():
+        seen = []
+        async for event in jobs.stream_events(job_id):
+            seen.append(event.get("message"))
+            if event.get("message") == "first":
+                release.set()
+        return seen
+    seen = asyncio.run(read())
+    assert seen[:2] == ["first", "second"], seen
+    assert _wait(job_id).status == "done"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
