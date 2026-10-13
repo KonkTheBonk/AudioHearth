@@ -3,6 +3,7 @@
 // Step 4. A Breeze project never reaches this page (the step is greyed).
 
 import { I, api, app, avatar, esc, on, tip, toast } from "../core.js";
+import { clipPlayer } from "../clip_player.js";
 import { start } from "../jobs.js";
 import { loadSummary } from "../shell.js";
 
@@ -11,18 +12,19 @@ let root = null;
 const st = { characters: [], statuses: [], pool: null, defaults: { v1: {}, v2: {} }, f0: null,
              open: new Set(), query: "", checks: {}, thresholds: {}, engine: {} };
 
-// One player for the page.
-const player = new Audio();
+// One player for the page (see clip_player.js).
 let playing = null;
+const player = clipPlayer(() => { playing = null; draw(); });
 function play(name, emotion) {
   const key = `${name}:${emotion}`;
-  if (playing === key && !player.paused) { player.pause(); playing = null; draw(); return; }
-  player.src = `/api/voice-samples/audio?character=${encodeURIComponent(name)}&emotion=${encodeURIComponent(emotion)}&t=${Date.now()}`;
-  player.play().catch(e => toast(`Couldn't play it: ${e.message}`));
+  if (playing === key) { player.stop(); playing = null; draw(); return; }
   playing = key;
   draw();
+  player.play(`/api/voice-samples/audio?character=${encodeURIComponent(name)}&emotion=${encodeURIComponent(emotion)}`).catch(e => {
+    if (playing === key) { playing = null; draw(); }
+    toast(`Couldn't play it: ${e.message}`);
+  });
 }
-player.addEventListener("ended", () => { playing = null; draw(); });
 
 export async function render(container) {
   root = container;
