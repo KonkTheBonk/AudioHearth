@@ -184,6 +184,60 @@ def test_rederive_unfreezes_for_exactly_one_run():
     assert [p["proposed"] for p in cast_proposals.open_ones(v, "book")] == ["elderly"]
 
 
+def test_rederive_survives_a_run_that_did_not_reach_the_character():
+    # Spent only by a FINISHED run, and never on a character whose own
+    # consolidation failed or was dropped by a cancel (review 2026-10-13).
+    kell = {"name": "Kell", "aliases": [], "sex": "male", "age": "child", "voice_seed": 3, cm.REDERIVE_KEY: True}
+    idle = {"name": "Idle", "aliases": [], "sex": "male", "age": "adult", cm.REDERIVE_KEY: True}   # no notes
+
+    class Failing(Stubs):
+        def consolidate(self, member_notes, *a, **k):
+            if member_notes[0]["character"] == "Kell":
+                raise RuntimeError("model gave up")
+            return super().consolidate(member_notes, *a, **k)
+
+    v = _book({"1": [("Kell", [], {"sex": "female"}), ("Anna", [], {})]}, [kell, idle])
+    cast, _ = Failing().run(v)
+    assert cast["Kell"].get(cm.REDERIVE_KEY) is True, "its consolidation failed: the next run re-derives it"
+    assert (cast["Kell"]["sex"], cast["Kell"]["age"]) == ("male", "child")
+    assert cm.REDERIVE_KEY not in cast["Idle"], "a finished run spends it on a character with no notes"
+
+    # Cancelled during B2: nothing is spent but what was consolidated.
+    import threading
+    cancel = threading.Event()
+
+    class Cancelling(Stubs):
+        def consolidate(self, member_notes, *a, **k):
+            cancel.set()
+            return super().consolidate(member_notes, *a, **k)
+
+    v = _book({"1": [("Kell", [], {"sex": "female"})]}, [dict(kell), dict(idle)])
+    stubs = Cancelling()
+    saved = cm.cluster_aliases, cm.consolidate_character, cm.resource_monitor.ensure_tts_not_loaded
+    cm.cluster_aliases, cm.consolidate_character = stubs.cluster, stubs.consolidate
+    cm.resource_monitor.ensure_tts_not_loaded = lambda *a, **k: None
+    try:
+        cm.run_phase_b(v, "book", progress_callback=lambda e: None, skip_existing=True, cancel_event=cancel)
+    finally:
+        cm.cluster_aliases, cm.consolidate_character, cm.resource_monitor.ensure_tts_not_loaded = saved
+    cast = {c["name"]: c for c in json.loads((v / "book" / "characters.json").read_text())}
+    assert cast["Idle"].get(cm.REDERIVE_KEY) is True, "a cancelled run is not 'the next extraction'"
+
+
+def test_a_shared_surname_is_not_a_duplicate():
+    john = {"name": "John Smith", "aliases": ["Smith"], "sex": "male", "age": "adult", "voice_seed": 1}
+    mary = {"name": "Mary Smith", "aliases": ["Smith"], "sex": "female", "age": "adult", "voice_seed": 2}
+    notes = [{"character": "John Smith", "aliases": ["Smith"], "chapter": "1"},
+             {"character": "Mary Smith", "aliases": ["Smith"], "chapter": "1"}]
+    assignment, duplicates = cm.assign_to_frozen(notes, [john, mary])
+    assert assignment == {0: "John Smith", 1: "Mary Smith"}, assignment
+    assert duplicates == [], duplicates
+    # One owner of the alias is still evidence (the Yula case).
+    yula = [{"character": "Yula", "aliases": [], "chapter": "1"}]
+    _, duplicates = cm.assign_to_frozen(yula, [YULA, FROSTWEAVER])
+    assert [d["names"] for d in duplicates] == [["Yula", "Yula Frostweaver"]], duplicates
+
+
 def test_only_leftover_notes_reach_b1_and_a_lookalike_is_a_link_proposal():
     jack = {"name": "Jack Sanguis", "aliases": [], "sex": "male", "age": "adult", "voice_seed": 1}
     v = _book({"1": [("Jack Sanguis", [], {}), ("Jax Sanguis", [], {}), ("Orin", [], {})]}, [jack])
@@ -235,6 +289,24 @@ def test_a_dismissed_proposal_stays_dismissed():
     note.write_text(note.read_text().replace("They spoke.", "They spoke again."))
     Stubs().run(v)
     assert cast_proposals.open_ones(v, "book") == []
+
+
+def test_the_latest_reading_replaces_an_older_open_one_even_when_dismissed():
+    v = Path(tempfile.mkdtemp())
+    (v / "book").mkdir()
+    reading = lambda value, field="sex": {"kind": "identity", "name": "Mira", "field": field,
+                                          "current": "unknown", "proposed": value}
+    cast_proposals.add(v, "book", [reading("male")])
+    cast_proposals.set_status(v, "book", cast_proposals.open_ones(v, "book")[0]["id"], "dismissed")
+    cast_proposals.add(v, "book", [reading("female"), reading("adult", "age")])
+    first = {p["field"]: p for p in cast_proposals.open_ones(v, "book")}
+    assert first["sex"]["proposed"] == "female", first
+
+    cast_proposals.add(v, "book", [reading("female")])          # the same reading again: the same entry
+    assert {p["id"] for p in cast_proposals.open_ones(v, "book")} == {p["id"] for p in first.values()}
+
+    cast_proposals.add(v, "book", [reading("male")])            # latest = the value the user dismissed
+    assert [p["field"] for p in cast_proposals.open_ones(v, "book")] == ["age"], cast_proposals.open_ones(v, "book")
 
 
 if __name__ == "__main__":

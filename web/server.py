@@ -4748,6 +4748,7 @@ def merge_characters(req: MergeRequest):
     path = _characters_path(book)
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
+    _refuse_while_cast_rewritten(book)
     outcome = {}
 
     def apply():
@@ -4801,6 +4802,23 @@ def merge_characters(req: MergeRequest):
             # so (PENDING_VOICE) and the transfer can be retried.
             outcome["transfer_pending"] = True
     return {**{k: v for k, v in outcome.items() if k != "transfer"}, "job_id": job_id}
+
+
+# Jobs that write characters.json from the copy they read when they started
+# (Phase B writes its whole cast after every character it consolidates) or
+# relabel it: a cast edit made meanwhile is silently undone by their next
+# write -- a merge's absorbed characters came back (review 2026-10-13). Edits
+# are refused while one runs; any other job leaves the cast to these routes.
+CAST_REWRITING_JOBS = {"extract": "Character extraction", "migrate": "The migration",
+                       "crawl_apply": "Adding chapters", "crawl_chapter": "Refreshing a chapter"}
+
+
+def _refuse_while_cast_rewritten(book: str) -> None:
+    busy = [j for j in jobs.active_for_book(book) if j.kind in CAST_REWRITING_JOBS]
+    if busy:
+        raise HTTPException(409, f"{CAST_REWRITING_JOBS[busy[0].kind]} is running for {book!r} and rewrites the cast "
+                                 f"when it saves, which would undo this change. Wait for it to finish (or cancel it), "
+                                 f"then try again.")
 
 
 # A voice transfer that has not finished, on the character receiving it:
@@ -4928,6 +4946,7 @@ def fold_page(req: FoldPage):
     vault_path, name = config.vault_path(), config.book_name()
     if req.page not in character_modeling.orphan_pages(vault_path, name):
         raise HTTPException(400, f"{req.page!r} is not a leftover page.")
+    _refuse_while_cast_rewritten(name)
     path = _characters_path(name)
     outcome = {}
 
@@ -5016,6 +5035,7 @@ def update_character(index: int, updates: dict):
     path = _characters_path(config.book_name())
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet.")
+    _refuse_while_cast_rewritten(config.book_name())
     with fileio.path_lock(path):
         all_characters = json.loads(path.read_text(encoding="utf-8"))
         if not (0 <= index < len(all_characters)):

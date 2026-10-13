@@ -71,10 +71,13 @@ def _page(name):
 class _Busy:
     """Another job holding the book (a narration, say) while the test runs."""
 
+    def __init__(self, kind="narration_batch"):
+        self.kind = kind
+
     def __enter__(self):
         self.release = threading.Event()
         self.job = jobs.start(lambda progress_callback, cancel_event: self.release.wait(10),
-                              book_name=config.book_name(), kind="narration_batch")
+                              book_name=config.book_name(), kind=self.kind)
         return self
 
     def __exit__(self, *exc):
@@ -123,6 +126,28 @@ def test_a_busy_book_refuses_the_fold_before_anything_changes():
         response = client.post("/api/characters/fold-page", json={"page": "Yula", "into": "Yula Frostweaver"})
     assert response.status_code == 409, response.text
     assert [path.read_bytes(), page.exists(), destination.exists()] == before
+
+
+def test_no_cast_edit_while_extraction_would_overwrite_it():
+    """Review 2026-10-13: Phase B writes the cast it read when it started after
+    every character, so a merge made meanwhile came undone -- its absorbed
+    characters back. Clip-less edits are refused while such a job runs, and
+    still allowed beside any other job."""
+    anna = {"name": "Anna", "aliases": [], "sex": "female", "age": "adult"}
+    path = _cast([dict(FROSTWEAVER), anna])
+    page = _page("Yula")
+    before = [path.read_bytes(), page.exists()]
+    with _Busy("extract"):
+        merged = client.post("/api/characters/merge", json={"indices": [0, 1], "merged": dict(anna)})
+        folded = client.post("/api/characters/fold-page", json={"page": "Yula", "into": "Anna"})
+        edited = client.patch("/api/characters/1", json={"age": "elderly"})
+    for response in (merged, folded, edited):
+        assert response.status_code == 409 and "Character extraction" in response.text, response.text
+    assert [path.read_bytes(), page.exists()] == before, "a refused edit changed something"
+
+    with _Busy("narration_batch"):
+        assert client.patch("/api/characters/1", json={"age": "elderly"}).status_code == 200
+        assert client.post("/api/characters/merge", json={"indices": [0, 1], "merged": dict(anna)}).status_code == 200
 
 
 def test_a_failed_voice_transfer_is_recorded_and_can_be_retried():

@@ -395,3 +395,26 @@ test("repair refuses path escapes and symlinked destinations/partials without to
   }
   assert.equal(f.requests.length, 0);
 });
+
+test("a models folder that is itself a link works; links inside it are still refused", async t => {
+  // Review 2026-10-13: <install>/models linked to another disk failed every file.
+  const f = await fixture(t);
+  const real = f.args.modelsDir;
+  const link = `${real}-link`;
+  fs.symlinkSync(real, link);
+  t.after(() => fs.rmSync(link, { force: true }));
+  const args = { ...f.args, modelsDir: link };
+  const file = models.files(args.lock, args.kinds, link)[0];
+  const states = [];
+  const first = await models.download({ ...args, onProgress: p => states.push(p.state) });
+  assert.equal(first.ok, true, first.failed.join("\n"));
+  assert.deepEqual(fs.readFileSync(path.join(real, "fixture", "weights.bin")), bytes);
+
+  // A legacy record (a bare checksum): re-hashed once, and said so first.
+  fs.writeFileSync(path.join(real, ".verified.json"), JSON.stringify({ "fixture/weights.bin": file.sha256 }));
+  states.length = 0;
+  const again = await models.download({ ...args, onProgress: p => states.push(p.state) });
+  assert.equal(again.ok, true);
+  assert.deepEqual(states, ["verifying", "present"]);
+  assert.equal(f.requests.length, 1, "nothing downloaded twice");
+});

@@ -57,8 +57,10 @@ def key(proposal: dict) -> tuple:
 
 def add(vault_path: Path, book_name: str, proposals: list) -> int:
     """Record new proposals; returns how many were new. One already recorded
-    (any status) is left alone. A new identity proposal supersedes an OPEN one
-    for the same character and field: only the latest reading is offered."""
+    (any status) is left alone. A new identity reading supersedes an OPEN one
+    for the same character and field with another value: only the latest
+    reading is offered -- and when the user already dismissed that latest
+    value, nothing is (review 2026-10-13: the older one stayed open)."""
     if not proposals:
         return 0
     target = path(vault_path, book_name)
@@ -67,19 +69,26 @@ def add(vault_path: Path, book_name: str, proposals: list) -> int:
         existing = read(vault_path, book_name)
         known = {key(p) for p in existing}
         added = 0
+        superseded = 0
         for proposal in proposals:
-            if proposal.get("kind") not in KINDS or key(proposal) in known:
+            if proposal.get("kind") not in KINDS:
                 continue
             if proposal["kind"] == "identity":
-                existing = [p for p in existing
-                            if not (p.get("kind") == "identity" and p.get("status") == "open"
-                                    and p.get("name") == proposal.get("name")
-                                    and p.get("field") == proposal.get("field"))]
+                kept = [p for p in existing
+                        if not (p.get("kind") == "identity" and p.get("status") == "open"
+                                and p.get("name") == proposal.get("name")
+                                and p.get("field") == proposal.get("field")
+                                and key(p) != key(proposal))]
+                superseded += len(existing) - len(kept)
+                existing = kept
+                known = {key(p) for p in existing}
+            if key(proposal) in known:
+                continue
             existing.append({"id": uuid.uuid4().hex[:12], **proposal, "status": "open",
                              "created_at": datetime.now(timezone.utc).isoformat()})
             known.add(key(proposal))
             added += 1
-        if added:
+        if added or superseded:
             fileio.atomic_write_text(target, json.dumps(existing, indent=2, ensure_ascii=False))
     return added
 

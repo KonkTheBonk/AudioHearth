@@ -208,7 +208,7 @@ api.onProgress(p => {
   if (p.phase === "models") {
     const pct = p.total ? (100 * p.done / p.total) : 0;
     $("models-bar").style.width = `${pct.toFixed(1)}%`;
-    $("models-text").textContent = `${gb(p.done)} of ${gb(p.total)} -- ${p.file.split("/").pop()}`;
+    $("models-text").textContent = `${gb(p.done)} of ${gb(p.total)} -- ${p.state === "verifying" ? "checking " : ""}${p.file.split("/").pop()}`;
     return;
   }
   if (p.phase === "check") {

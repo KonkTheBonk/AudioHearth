@@ -83,11 +83,14 @@ function ownedRelative(modelsDir, file) {
   }
   return relative;
 }
+// models/ itself may be a link -- the user's way of keeping the models on
+// another disk (review 2026-10-13: refused, every file failed and so did the
+// update). Everything inside it is the installer's own and is never a link.
 function ownedPath(modelsDir, file) {
   const root = path.resolve(modelsDir);
   const relative = ownedRelative(modelsDir, file);
   let current = root;
-  for (const component of ["", ...relative.split(path.sep)]) {
+  for (const component of relative.split(path.sep)) {
     current = path.join(current, component);
     try {
       if (fs.lstatSync(current).isSymbolicLink()) throw new Error(`Model path is a symbolic link: ${current}`);
@@ -210,6 +213,10 @@ async function download({ lock, kinds, modelsDir, onProgress = () => {}, signal,
       }
       // Revoke BEFORE hashing/network work, including on a failed repair.
       if (Object.hasOwn(verified, key)) { delete verified[key]; saveVerified(modelsDir, verified); }
+      // Hashing a file already here takes minutes for the big ones and moves
+      // no bytes -- the first update after 0.4.3 does it for every file once
+      // (older records hold no file identity). Said, so it is not read as a hang.
+      if (stat?.size === String(f.size)) onProgress({ done, total, file: key, state: "verifying" });
       const present = await verifiedStat(f, f.dest, signal);
       if (present) {
         verified[key] = recordFor(f, present);
