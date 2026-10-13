@@ -1,9 +1,9 @@
 {
  "appimage": {
-  "version": "0.3.9",
-  "ref": "docker.io/konkthebonk/audiobook-studio@sha256:b1ca01bafd4867204f1b40cafb451294edb13f0d36aab0ed2f8a4662a59dc88d",
-  "file": "Audiobook-Studio-0.3.9-x86_64.AppImage",
-  "sha256": "8c706d9fe3a7708990ff68ed4c74dff1a04a01696dbe864a300104484c1de7d8",
-  "size": 125120218
+  "version": "0.3.10",
+  "ref": "docker.io/konkthebonk/audiobook-studio@sha256:5cfedb3f27e314886e8d12efb4a1d480e9cae9414e2792e05f53d4791b1428ba",
+  "file": "Audiobook-Studio-0.3.10-x86_64.AppImage",
+  "sha256": "67a674884d0d34267db18a4ed968a58d3c470c7b6709fd2a56e2a2d3adc1ef46",
+  "size": 125120264
  }
 }
