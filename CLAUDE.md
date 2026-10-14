@@ -263,6 +263,12 @@ kept apart on disk.
   (`breeze_narration.NARRATION_DIRECTION` / `EMOTION_INSTRUCTIONS`), consecutive same-fallback lines merge; prompts say
   never ""; Extend treats "" as missing. No cfg below `breeze_tts.CFG_MIN` = 2 (clamped where payloads are built). Only
   the runaway repair's last resort is still a plain clone.
+  CLIP ENDINGS (2026-10-14, `lib/clip_ending.py`): Breeze sometimes ends a clip with a burst after the line (thump,
+  "vinyl skip", invented yelp) -- in the RAW output; pacing keeps it. Detected by WHERE it sits: the last piece of sound
+  reaches the cut (<50 ms), follows a dip (>=30 ms) and is <=250 ms. Set by the user's ear: 10/10 on Zenith, 6/6 on
+  Reluctantly Isekai'd (2.0% / 6.4% of clips); a pitch/spectrum rule missed 4 of 5 real ones. Render time:
+  `breeze_narration.retry_ending` (seed+1, seed+2; keeps the unit hash, like _repair). Rendered chapters: QC check
+  `clip_endings` + POST /api/narration/repair-endings (`repair_clip_endings`, re-assembles only changed chapters).
 - "Extend to Breeze" for data made before: `voice_enrichment.extend_character` (cast; never moves a
   Qwen field) and `lib/breeze_extend.py` (scripts; writes `direction` and nothing else, per batch,
   under the path lock, only onto lines whose text is unchanged). UI: banner atop Step 2 in Breeze mode.

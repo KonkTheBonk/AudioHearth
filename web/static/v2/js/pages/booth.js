@@ -130,7 +130,7 @@ function skippedCallout() {
 function qcCard() {
   if (!qc) {
     return `<div class="card card-pad" style="margin-bottom:16px"><div class="row"><h3>QC pass</h3>
-      ${tip("Runs every check across every chapter at once: what still needs rendering, failed or skipped lines, text missing from a script, and a doubled-clip scan of the finished chapters. Reports only -- nothing is regenerated.")}
+      ${tip("Runs every check across every chapter at once: what still needs rendering, failed or skipped lines, text missing from a script, and scans of the finished chapters for doubled clips and noise at clip ends. Reports only -- nothing is regenerated.")}
       <span class="small muted">Not run in this session yet. Results are not kept between sessions.</span></div></div>`;
   }
   const s = qc.summary, dirty = dirtyLabels();
@@ -139,10 +139,12 @@ function qcCard() {
     if (!byCheck.has(p.check)) byCheck.set(p.check, { label: p.label, severity: p.severity, rows: [] });
     byCheck.get(p.check).rows.push({ ...p, chapter: ch.label });
   }
-  const sections = [...byCheck.values()].map(sec => `
+  const sections = [...byCheck.entries()].map(([id, sec]) => `
     <div class="qc-sec"><div class="row" style="margin-bottom:6px"><b>${esc(sec.label)}</b>
       <span class="tag ${sec.severity === "info" ? "" : "warn"}">${sec.rows.length} chapter${sec.rows.length === 1 ? "" : "s"}</span>
-      ${sec.severity === "info" ? '<span class="small muted">a note, not a fault</span>' : ""}</div>
+      ${sec.severity === "info" ? '<span class="small muted">a note, not a fault</span>' : ""}
+      ${id === "clip_endings" ? `<span class="spacer"></span><button class="btn sm" id="qc-repair-endings" data-labels="${esc(JSON.stringify(sec.rows.map(r => r.chapter)))}"
+        title="Render each of these clips again on another seed, then rebuild only the chapters that changed. Chapters marked finished are left alone.">Repair clip endings</button>` : ""}</div>
       ${sec.rows.map(r => `<div class="qc-row"><b>${esc(r.chapter)}</b><span style="flex:1;min-width:240px">${esc(r.detail)}${
           (r.items || []).slice(0, 3).map(i => ` <span class="muted">#${i.index} “${esc(i.text)}”</span>`).join("")}</span>
         ${r.action === "rechunk" ? `<button class="btn sm" data-rechunk="${esc(r.chapter)}">Re-chunk</button>` : ""}</div>`).join("")}</div>`).join("");
@@ -285,6 +287,12 @@ document.addEventListener("click", async e => {
     await run("/api/narration/generate-chapters", { labels: dirtyLabels() }, "narration_batch", `Regenerating ${dirtyLabels().length} chapters`);
     return;
   }
+  if (hit("#qc-repair-endings")) {
+    const labels = JSON.parse(hit("#qc-repair-endings").dataset.labels || "[]");
+    hit("#qc-repair-endings").disabled = true;
+    await run("/api/narration/repair-endings", { labels }, "repair_endings", `Repairing clip endings in ${labels.length} chapter${labels.length === 1 ? "" : "s"}`);
+    return;
+  }
   if (hit("#orphans")) {
     hit("#orphans").disabled = true;
     await run("/api/narration/resolve-orphan-speakers", {}, "orphan_speakers");
@@ -353,7 +361,14 @@ on("job-done", ({ kind, payload }) => {
     qc = { ...payload.result, when: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), expanded: false };
     if (root?.isConnected) draw();
   }
+  // The repair changed what the last QC pass reported: its findings are gone
+  // from the report rather than shown stale; a new pass re-checks.
+  if (kind === "repair_endings" && payload?.result) {
+    const r = payload.result;
+    if (qc) for (const ch of qc.chapters) ch.problems = ch.problems.filter(p => p.check !== "clip_endings");
+    toast(`Clip endings: ${r.fixed} of ${r.found} fixed${r.kept?.length ? `, ${r.kept.length} still noisy` : ""}; ${r.rebuilt?.length || 0} chapter(s) rebuilt.`);
+  }
   if (!root?.isConnected) return;
-  if (["narration", "narration_batch", "orphan_speakers", "reassemble"].includes(kind)) refresh();
+  if (["narration", "narration_batch", "orphan_speakers", "reassemble", "repair_endings"].includes(kind)) refresh();
 });
 on("summary", () => { if (root?.isConnected) draw(); });

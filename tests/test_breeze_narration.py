@@ -33,6 +33,7 @@ import errlog              # noqa: E402
 import audio_setup         # noqa: E402
 import breeze_narration    # noqa: E402
 import breeze_tts          # noqa: E402
+import clip_ending         # noqa: E402
 import export              # noqa: E402
 import narration           # noqa: E402
 import projects            # noqa: E402
@@ -235,6 +236,71 @@ def test_a_runaway_is_retried_alone_then_as_a_plain_clone():
         warnings = errlog.recent(kind="narration_warning", path=projects.logs_dir(project) / "errors.jsonl")
         assert len(warnings) == 1 and "plain clone" in warnings[0]["message"], warnings
         assert warnings[0]["label"] == "1" and warnings[0]["chunk"] == 0 and warnings[0]["character"] == "Anna"
+
+
+def _junk_ending(path: Path):
+    """A clip that ends in a burst after the line: tone, a dip, a short burst at the cut."""
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        tone = lambda s, hz=220: b"".join(int(6000 * math.sin(2 * math.pi * hz * i / 24000)).to_bytes(2, "little", signed=True)
+                                          for i in range(int(24000 * s)))
+        w.writeframes(tone(1.0) + b"\0\0" * int(24000 * 0.3) + tone(0.06, 90))
+
+
+def _junk_on(seeds):
+    """Wrap the fixture's synthesize_items: clips rendered on `seeds` end in a burst."""
+    working = breeze_tts.synthesize_items
+    calls = []
+
+    def synthesize_items(items, base_url=None):
+        out = working(items, base_url)
+        for item in items:
+            calls.append(item["seed"])
+            if item["seed"] in seeds:
+                _junk_ending(Path(os.environ["AUDIOBOOK_BREEZE_OUTPUT"]) / f"{item['output_path']}.wav")
+        return out
+    return synthesize_items, calls
+
+
+def test_a_clip_ending_in_noise_is_rendered_again_on_another_seed():
+    """2026-10-14: Breeze sometimes ends a clip with a thump or a yelp after the
+    line. The same seed gives the same burst, so the line goes alone on the next."""
+    with _project([_line("ANNA", "Go home.", "weary", "Tired, gentle.")]) as (project, requests):
+        breeze_tts.synthesize_items, calls = _junk_on({1001})
+        result = narration.generate_chapter_narration(project, BOOK, "1", CAST)
+        assert result["status"] == "done", result
+        assert calls == [1001, 1002], calls
+        raw = narration._local_output_dir(BOOK, "1") / "raw" / "0000.wav"
+        assert clip_ending.check_file(raw) is None, "the clean retake replaced the noisy clip"
+        warnings = errlog.recent(kind="narration_warning", path=projects.logs_dir(project) / "errors.jsonl")
+        assert any("clean on seed 1002" in w["message"] for w in warnings), warnings
+
+
+def test_a_clip_noisy_on_every_seed_is_kept_and_logged():
+    with _project([_line("ANNA", "Go home.", "weary", "Tired, gentle.")]) as (project, requests):
+        breeze_tts.synthesize_items, calls = _junk_on({1001, 1002, 1003})
+        result = narration.generate_chapter_narration(project, BOOK, "1", CAST)
+        assert result["status"] == "done" and calls == [1001, 1002, 1003], (result, calls)
+        warnings = errlog.recent(kind="narration_warning", path=projects.logs_dir(project) / "errors.jsonl")
+        assert any("kept as it was" in w["message"] for w in warnings), warnings
+
+
+def test_repair_fixes_a_chapter_rendered_before_and_rebuilds_it():
+    lines = [_line("ANNA", "Go home.", "weary", "Tired, gentle."), _line("BO", "No.", "neutral", "Flat.")]
+    with _project(lines) as (project, requests):
+        assert narration.generate_chapter_narration(project, BOOK, "1", CAST)["status"] == "done"
+        raw = narration._local_output_dir(BOOK, "1") / "raw"
+        _junk_ending(raw / "0001.wav")                      # as if rendered before the check existed
+        narration.reassemble_chapters(project, BOOK, CAST, ["1"], skip_finished=False)
+        chapter = narration._chapter_wav_path(project, BOOK, "1")
+        noisy = chapter.read_bytes()
+        result = breeze_narration.repair_clip_endings(project, BOOK, CAST, ["1"])
+        assert result["found"] == 1 and result["fixed"] == 1 and result["rebuilt"] == ["1"], result
+        assert clip_ending.check_file(raw / "0001.wav") is None and clip_ending.check_file(raw / "0000.wav") is None
+        assert chapter.read_bytes() != noisy, "the chapter was rebuilt from the clean clip"
+        assert breeze_narration.repair_clip_endings(project, BOOK, CAST, ["1"])["found"] == 0, "nothing left to repair"
 
 
 def test_the_rocm_batch_bug_falls_back_to_one_line_at_a_time():
