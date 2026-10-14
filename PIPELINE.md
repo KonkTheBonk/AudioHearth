@@ -206,6 +206,7 @@ Breeze doesn't need this step. It takes the delivery as a text direction when it
 **Runaways.**
 - Autoregressive TTS sometimes loops or trails into noise. Each clip's length is checked against what its text can take; a clip that ran into its cap is a runaway.
 - Runaways are re-rendered with new seeds. On Breeze, the last resort drops the direction and renders a plain clone.
+- On Breeze, a clip that ends in a short burst of noise after the line (a thump, a skip, an invented yelp: a short piece of sound right at the cut, after a dip) is rendered again on another seed, up to two more, and kept as it was if every seed does it.
 - Each recovery is written to the project's error log, so a finished render can be checked afterwards for what it worked around.
 
 **Assembly.**
@@ -255,6 +256,7 @@ Thirty hours of audio can't be checked by listening. The failures that matter ar
 | stale patch | a rewrite whose line positions no longer match the script |
 | stale accept | a chapter marked finished, then changed |
 | doubled clips | the same clip twice in one chapter |
+| noise at clip ends (Breeze) | a burst after the line, right at the clip's cut; **Repair clip endings** renders those clips again on other seeds and rebuilds only the chapters that changed |
 
 These make up the **QC pass**. It reports and changes nothing.
 

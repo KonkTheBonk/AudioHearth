@@ -48,6 +48,7 @@ from pathlib import Path
 
 import audio_setup
 import breeze_tts
+import clip_ending
 import character_modeling
 import errlog
 import generic_cast
@@ -342,6 +343,93 @@ def _repair(unit: dict, local_dir: Path, output_path_base: str, base_url: str, p
     return False
 
 
+# Seeds tried, beyond the unit's own, for a clip that ends in a burst (clip_ending).
+ENDING_RETRIES = 2
+
+
+def retry_ending(unit: dict, clip_path: Path, output_path_base: str, base_url: str, progress_callback=None) -> bool:
+    """A clip that ends in junk (lib/clip_ending.py): the line alone on
+    ENDING_RETRIES other seeds; the first clean one replaces `clip_path`.
+    The same seed would give the same burst. False -- the clip left as it
+    was, and logged -- when every try still ends in one, cannot finish, or
+    the server cannot be asked. Like _repair, the clip keeps the unit's hash:
+    its voice and text are unchanged, so nothing downstream re-renders."""
+    found = clip_ending.check_file(clip_path)
+    for n in range(1, ENDING_RETRIES + 1):
+        seed = unit["seed"] + n
+        name = f"{output_path_base}_end{unit['index']:04d}_{n}"
+        try:
+            clip = breeze_tts.synthesize_items([_item(unit, name, seed=seed)], base_url=base_url)["clips"][0]
+        except tts.TTSError:
+            break
+        piece = clip_path.parent / f"{Path(name).name}.wav"
+        if clip and not is_runaway(unit["text"], clip.get("seconds"), clip.get("truncated", False)) \
+                and not clip_ending.check_file(piece):
+            piece.replace(clip_path)
+            if progress_callback:
+                progress_callback({"message": f"chunk {unit['index']}: noise at the clip's end -- clean on seed {seed}."})
+            narration._warn(f"noise at the clip's end, clean on seed {seed}", unit, server=base_url, seed=seed,
+                            burst=found)
+            return True
+        piece.unlink(missing_ok=True)
+    narration._warn(f"noise at the clip's end on {ENDING_RETRIES + 1} seeds -- kept as it was", unit,
+                    server=base_url, burst=found)
+    return False
+
+
+def repair_clip_endings(vault_path: Path, book_name: str, characters: list, labels: list, *,
+                        skip_finished: bool = True, progress_callback=None, cancel_event=None) -> dict:
+    """For chapters already rendered: every clip that ends in junk
+    (lib/clip_ending.py) gets retry_ending, and each chapter with a fixed
+    clip is re-assembled. Clips are found by content hash, as re-assembly
+    finds them; chapters marked finished are left alone unless asked."""
+    def report(message, **extra):
+        if progress_callback:
+            progress_callback({"message": message, **extra})
+
+    import resource_monitor
+    resource_monitor.wait_until_llm_unloaded(progress_callback=progress_callback)
+    servers = pool(progress_callback)
+    registered = narration._registered_voices()
+    finished = {l for l in labels if narration.accepted_state(vault_path, book_name, l) == narration.ACCEPTED_YES}
+    found = fixed = 0
+    kept, rebuilt, cancelled = [], [], False
+    for i, label in enumerate(labels, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            break
+        if skip_finished and label in finished:
+            continue
+        try:
+            lines = narration._read_script(vault_path, book_name, label)
+        except narration.ChapterNotReadyError:
+            continue
+        units = narration.resolve_chapter_units(book_name, label, lines, characters, registered)["units"]
+        clips = narration.rendered_clip_paths(vault_path, book_name, label, units)
+        flagged = [u for u in units if u["index"] in clips and clip_ending.check_file(clips[u["index"]])]
+        report(f"[{i}/{len(labels)}] {label}: {len(flagged)} clip(s) end in noise", current=i, total=len(labels))
+        changed = 0
+        for n, unit in enumerate(flagged):
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            found += 1
+            if retry_ending({**unit, "label": label}, clips[unit["index"]],
+                            f"narration/{book_name}/{label}/raw/_ending", servers[n % len(servers)], progress_callback):
+                fixed += 1
+                changed += 1
+            else:
+                kept.append({"label": label, "index": unit["index"], "text": unit["text"][:120]})
+        if changed:
+            narration.reassemble_chapters(vault_path, book_name, characters, [label], skip_finished=False)
+            rebuilt.append(label)
+        if cancelled:
+            break
+    report(f"Clip endings: {fixed} of {found} fixed on another seed, {len(kept)} still noisy; "
+           f"{len(rebuilt)} chapter(s) rebuilt" + (" (cancelled)" if cancelled else "") + ".")
+    return {"found": found, "fixed": fixed, "kept": kept, "rebuilt": rebuilt, "cancelled": cancelled}
+
+
 def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max_retries: int = 3,
                      progress_callback=None, base_url: str = None) -> list:
     """One /v1/synthesize_items request for `batch` on `base_url`; every clip
@@ -436,6 +524,10 @@ def synthesize_batch(batch: list, local_dir: Path, output_path_base: str, *, max
                                           f"runaway generation ({clip.get('seconds')}s for {len(unit['text'])} chars) "
                                           f"on every seed and as a plain clone"))
                 continue
+            if clip_ending.check_file(dst):
+                if progress_callback:
+                    progress_callback({"message": f"chunk {unit['index']}: noise at the clip's end -- retrying it alone..."})
+                retry_ending(unit, dst, output_path_base, base_url, progress_callback)
             entries.append(_entry(unit, "done"))
         return entries
 

@@ -27,7 +27,9 @@ positives invisibly.
 """
 import difflib
 
+import audio_backend
 import audio_qc
+import clip_ending
 import validation
 import character_modeling
 import narration
@@ -231,9 +233,28 @@ def _check_stale_clips(ctx: dict) -> dict | None:
             "count": missing}
 
 
+def _check_clip_endings(ctx: dict) -> dict | None:
+    """Clips that end in a burst of noise after the line (lib/clip_ending.py)
+    -- "Repair clip endings" renders them again on other seeds. Breeze only:
+    the rule was measured on Breeze clips, and only Breeze can repair them."""
+    if audio_backend.active() != "breeze":
+        return None
+    flagged = []
+    for unit in ctx["units"]:
+        path = ctx["clip_path_for"](unit["index"])
+        found = clip_ending.check_file(path) if path else None
+        if found:
+            flagged.append({"index": unit["index"], "text": unit["text"], **found})
+    if not flagged:
+        return None
+    return {"detail": f"{len(flagged)} clip(s) end in a burst of noise after the line",
+            "count": len(flagged), "items": flagged[:20]}
+
+
 AUDIO_CHECKS = [
     {"id": "stale_clips", "label": "Would be re-synthesized", "severity": "info", "run": _check_stale_clips},
     {"id": "doubled_clips", "label": "Doubled clips", "severity": "warn", "run": _check_doubled},
+    {"id": "clip_endings", "label": "Noise at clip ends", "severity": "warn", "run": _check_clip_endings},
 ]
 
 

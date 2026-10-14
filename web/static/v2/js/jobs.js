@@ -18,7 +18,7 @@ const KIND_LABELS = {   // every kind web/server.py passes to _start_job
   pool_clip_batch: "Generating the emotion pool", emotion_pack: "Converting an emotion pack",
   emotion_pack_batch: "Converting emotion packs", emotion_pack_clip: "Converting one emotion clip",
   narration: "Narrating a chapter", narration_batch: "Narrating", qc_pass: "QC pass",
-  reassemble: "Re-assembling chapters", export: "Exporting", noise_check: "Checking noise in pauses",
+  reassemble: "Re-assembling chapters", repair_endings: "Repairing clip endings", export: "Exporting", noise_check: "Checking noise in pauses",
   denoise: "Denoising pauses",
 };
 export const jobLabel = kind => KIND_LABELS[kind] || (kind ? kind.replace(/_/g, " ") : "Job");

@@ -4661,6 +4661,35 @@ def generate_chapters_endpoint(req: GenerateChaptersRequest):
     return {"job_id": job_id}
 
 
+class RepairEndingsRequest(BaseModel):
+    labels: list[str] | None = None     # None = every chapter
+    skip_finished: bool = True
+
+
+@app.post("/api/narration/repair-endings")
+def repair_clip_endings(req: RepairEndingsRequest = RepairEndingsRequest()):
+    """Render again, on other seeds, every clip that ends in a burst of noise
+    after its line (lib/clip_ending.py), then rebuild those chapters. Breeze
+    only. New renders do this as they go (breeze_narration.retry_ending);
+    this is for chapters rendered before."""
+    if audio_backend.active() != "breeze":
+        raise HTTPException(400, "Clip-ending repair is for Breeze projects.")
+    name = config.book_name()
+    path = _characters_path(name)
+    if not path.is_file():
+        raise HTTPException(400, "No characters.json yet.")
+    characters = json.loads(path.read_text(encoding="utf-8"))
+    vault = config.vault_path()
+    labels = req.labels or _all_unit_labels(name)
+    import breeze_narration
+
+    def run(progress_callback, cancel_event):
+        return breeze_narration.repair_clip_endings(vault, name, characters, labels, skip_finished=req.skip_finished,
+                                                    progress_callback=progress_callback, cancel_event=cancel_event)
+
+    return {"job_id": _start_job(run, name, kind="repair_endings"), "chapters": len(labels)}
+
+
 @app.post("/api/narration/qc-pass")
 def narration_qc_pass():
     """Run every quality check over every chapter in one background job.
