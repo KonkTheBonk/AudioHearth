@@ -38,6 +38,7 @@ import audio_backend
 import audio_mastering
 import breeze_casting
 import breeze_extend
+import breeze_tts
 import audio_setup
 import cards
 import cast_proposals
@@ -2172,15 +2173,44 @@ def get_status():
         result["llm_model"] = ", ".join(llm.loaded_models()) or None
     except Exception:
         pass
-    try:
-        result["tts_model"] = tts.loaded_model()
-    except Exception:
-        pass
-    try:
-        result["seed_vc_available"] = seed_vc.is_available()
-    except Exception:
-        pass
+    result.update(_audio_status())
     return result
+
+
+# Seconds a status check waits for one model server. The UI polls every 3 s.
+STATUS_PROBE_TIMEOUT = 3
+
+
+def _audio_status() -> dict:
+    """The TTS light: whether a model is resident on the ACTIVE backend's
+    servers that are switched on -- nothing else is asked (2026-10-14).
+
+    It asked Qwen's server in a Breeze project, where that container is
+    stopped: its name no longer resolves on the container network, so every
+    /api/status waited 2.5-5 s for the lookup to fail. The UI's 3 s poll then
+    stacked them (7 in flight, up to 21 s each), they filled Chromium's
+    per-server request slots, and the page's audio -- the lowest priority --
+    never got one: voice samples and chapters stopped playing after a few."""
+    if audio_backend.active() == "breeze":
+        loaded = None
+        for url in breeze_tts.servers():
+            try:
+                loaded = breeze_tts.loaded_model(url, timeout=STATUS_PROBE_TIMEOUT)
+            except Exception:
+                continue
+            if loaded:
+                break
+        return {"tts_model": loaded, "seed_vc_available": None}     # Breeze has no seed-vc
+    out = {"tts_model": None, "seed_vc_available": None}
+    try:
+        out["tts_model"] = tts.loaded_model(timeout=STATUS_PROBE_TIMEOUT)
+    except Exception:
+        pass
+    try:
+        out["seed_vc_available"] = seed_vc.is_available(timeout=STATUS_PROBE_TIMEOUT)
+    except Exception:
+        pass
+    return out
 
 
 # Jobs that run on the LLM -- what "Force-stop LLM" cancels. TTS, export and

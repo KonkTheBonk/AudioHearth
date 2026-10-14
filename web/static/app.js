@@ -2006,7 +2006,11 @@ function renderCodeStale(stale) {
   }
 }
 
+// One status call at a time (see v2 shell.js pollStatus).
+let statusOut = false;
 async function pollStatus() {
+  if (statusOut) return;
+  statusOut = true;
   try {
     const s = await api("/api/status");
     if (s.gpus && s.gpus.length) {
@@ -2036,6 +2040,8 @@ async function pollStatus() {
     renderCodeStale(s.code_stale);
   } catch (e) {
     // Backend unreachable (e.g. mid emergency-stop) -- just leave the panel stale, don't spam errors.
+  } finally {
+    statusOut = false;
   }
 }
 setInterval(pollStatus, 3000);
