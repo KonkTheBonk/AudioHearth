@@ -134,10 +134,10 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
         raise TTSError(str(e))
 
 
-def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict[str, Any]:
+def _get(path: str, base_url: str = None, params: Dict[str, str] = None, timeout: float = 30) -> Dict[str, Any]:
     base_url = _resolve(base_url)
     try:
-        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30, headers=workers.headers(base_url))
+        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=timeout, headers=workers.headers(base_url))
         response.raise_for_status()
     except httpx.HTTPError as e:
         raise TTSError(f"Cannot reach the TTS server at {base_url} ({e})")
@@ -190,8 +190,8 @@ def list_models(base_url: str = None) -> List[Dict[str, Any]]:
     return _get("/v1/models", base_url)["data"]
 
 
-def loaded_model(base_url: str = None) -> Optional[str]:
-    return _get("/health", base_url)["loaded_model"]
+def loaded_model(base_url: str = None, timeout: float = 30) -> Optional[str]:
+    return _get("/health", base_url, timeout=timeout)["loaded_model"]
 
 
 def unload(base_url: str = None) -> bool:

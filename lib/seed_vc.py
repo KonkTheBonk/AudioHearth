@@ -82,9 +82,9 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
         raise SeedVCError(str(e))
 
 
-def is_available(base_url: str = None) -> bool:
+def is_available(base_url: str = None, timeout: float = 10) -> bool:
     try:
-        httpx.get(f"{_resolve(base_url)}/health", timeout=10, headers=workers.headers(_resolve(base_url))).raise_for_status()
+        httpx.get(f"{_resolve(base_url)}/health", timeout=timeout, headers=workers.headers(_resolve(base_url))).raise_for_status()
         return True
     except httpx.HTTPError:
         return False

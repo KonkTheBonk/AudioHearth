@@ -453,8 +453,15 @@ $("#stale-dismiss").addEventListener("click", () => {
   banner.classList.add("hidden");
 });
 
+// One status call at a time: a slow answer used to be overtaken by the next
+// 3 s tick, and the calls stacked (7 in flight, 21 s each) until they filled
+// the browser's slots for this server and audio could not load (2026-10-14).
+let statusOut = false;
 async function pollStatus() {
+  if (statusOut) return;
+  statusOut = true;
   try { renderStatus(await api("/api/status")); } catch { /* server restarting: keep the last reading */ }
+  finally { statusOut = false; }
 }
 
 function serviceMenu(id, kind) {

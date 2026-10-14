@@ -100,10 +100,10 @@ def _post(path: str, payload: Dict[str, Any], base_url: str = None) -> Dict[str,
         raise BreezeTTSError(str(e))
 
 
-def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict[str, Any]:
+def _get(path: str, base_url: str = None, params: Dict[str, str] = None, timeout: float = 30) -> Dict[str, Any]:
     base_url = _resolve(base_url)
     try:
-        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=30, headers=workers.headers(base_url))
+        response = httpx.get(f"{base_url}{path}", params=params or None, timeout=timeout, headers=workers.headers(base_url))
         response.raise_for_status()
     except httpx.HTTPError as e:
         raise BreezeTTSError(f"Cannot reach the Breeze server at {base_url} ({e})")
@@ -113,8 +113,8 @@ def _get(path: str, base_url: str = None, params: Dict[str, str] = None) -> Dict
 # -- server state ------------------------------------------------------------
 
 
-def health(base_url: str = None) -> Dict[str, Any]:
-    return _get("/health", base_url)
+def health(base_url: str = None, timeout: float = 30) -> Dict[str, Any]:
+    return _get("/health", base_url, timeout=timeout)
 
 
 def is_available(base_url: str = None) -> bool:
@@ -130,10 +130,10 @@ def available_servers() -> List[str]:
     return [url for url in servers() if is_available(url)]
 
 
-def loaded_model(base_url: str = None) -> Optional[str]:
+def loaded_model(base_url: str = None, timeout: float = 30) -> Optional[str]:
     """"breeze-tts-2" while the model is resident, else None -- the same
     question tts.loaded_model answers for Qwen."""
-    return "breeze-tts-2" if health(base_url).get("loaded") else None
+    return "breeze-tts-2" if health(base_url, timeout=timeout).get("loaded") else None
 
 
 def unload(base_url: str = None) -> bool:
