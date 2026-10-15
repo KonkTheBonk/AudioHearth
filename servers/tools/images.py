@@ -106,7 +106,7 @@ def run(argv, **kw):
     return subprocess.run(argv, cwd=REPO_ROOT, text=True, capture_output=True, **kw)
 
 
-SHARED_INPUTS = ["Legal", "LICENSE.md", "ATTRIBUTION.md", "servers/tools/legal.py", "servers/tools/images.py"]
+SHARED_INPUTS = ["Legal", "LICENSE", "LICENSING.md", "ATTRIBUTION.md", "servers/tools/legal.py", "servers/tools/images.py"]
 
 
 def input_groups(image):

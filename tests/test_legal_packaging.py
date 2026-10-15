@@ -23,7 +23,7 @@ def test_each_artifact_has_only_its_selected_texts_and_verbatim_licences():
             assert (dest / 'licenses/Inter-OFL.txt').exists() == (kind == 'studio')
             assert (dest / 'licenses/upstream/breeze-code/LICENSE').exists() == (kind == 'breeze')
             assert (dest / 'licenses/upstream/llama-cpp/LICENSE').exists() == (kind == 'llm')
-            assert '(../LICENSE.md)' not in (dest / 'USER_FREEDOM.md').read_text()
+            assert '(../LICENSING.md)' not in (dest / 'USER_FREEDOM.md').read_text()
 
 def test_image_absolute_symlinks_never_read_host_files():
     with tempfile.TemporaryDirectory() as tmp:
@@ -46,7 +46,7 @@ def test_source_bundle_includes_shared_build_metadata():
     # a valid archive; this guards against omitting the manifests needed by the builder.
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode='w') as tar:
-        item = tarfile.TarInfo('LICENSE.md'); item.size = 7
+        item = tarfile.TarInfo('LICENSE'); item.size = 7
         tar.addfile(item, io.BytesIO(b'fixture'))
     with tempfile.TemporaryDirectory() as tmp:
         with patch.object(legal.subprocess, 'check_output', return_value=raw.getvalue()) as git:
@@ -59,7 +59,7 @@ def test_source_bundle_includes_shared_build_metadata():
 def test_manifest_builder_does_not_drop_llama_or_its_driver_requirement():
     assert {i['id'] for i in images.IMAGES} == {'studio', 'breeze-tts-cuda', 'breeze-tts-rocm', 'qwen3-tts-cuda', 'qwen3-tts-rocm', 'seed-vc-cuda', 'seed-vc-rocm', 'llm-cuda', 'llm-rocm'}
     for image in images.IMAGES:
-        assert {'Legal', 'LICENSE.md', 'ATTRIBUTION.md', 'servers/tools/legal.py'} <= set(images.inputs(image))
+        assert {'Legal', 'LICENSE', 'LICENSING.md', 'ATTRIBUTION.md', 'servers/tools/legal.py'} <= set(images.inputs(image))
     assert next(i for i in images.IMAGES if i['id'] == 'llm-cuda')['min_driver'] == 580
 
 def test_studio_shared_changes_survive_context_exclusions():

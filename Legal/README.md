@@ -1,7 +1,8 @@
 # Legal information
 
 Start with [Attribution](../ATTRIBUTION.md) for component credits and
-[the project licence](../LICENSE.md) for the original-code grant.
+[the project licence](../LICENSING.md) for the original-code grant;
+[LICENSE](../LICENSE) is the complete AGPL text.
 
 - [Source information](SOURCES.md): upstream revisions, modifications and source access.
 - [Model terms](MODEL_TERMS.md): separately downloaded models and output conditions.

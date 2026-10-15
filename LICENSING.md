@@ -30,7 +30,7 @@ Foundation, either version 3 of the License, or (at your option) any later versi
 
 SPDX identifier: **AGPL-3.0-or-later**.
 
-The [complete, unmodified licence text](Legal/licenses/AGPL-3.0.txt) is included
+The [complete, unmodified licence text](LICENSE) is included
 with this repository and governs the permissions and conditions of that grant. No additional use restrictions are imposed by the project-principles
 statements in this document or the linked development principles.
 

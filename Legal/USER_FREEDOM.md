@@ -3,7 +3,7 @@
 These are development principles for Audiobook Studio, recorded on 11 October
 2026. They explain the maintainer's intentions. They are not additional licence
 conditions, a privacy audit, a warranty, or a requirement imposed on downstream
-forks. The software licence is described in [LICENSE.md](../LICENSE.md).
+forks. The software licence is described in [the project licence](../LICENSING.md).
 
 ## Users control their computers
 
