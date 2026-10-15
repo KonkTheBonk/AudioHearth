@@ -3,14 +3,23 @@
 # so nothing here needs nvcc.
 FROM docker.io/pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime@sha256:393fa73fbcfd290b46483cebc29a284fcc10d5be493e3d4844f9781152c2daa4
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# The PyTorch base is never rebuilt for OS fixes, so this layer upgrades it: the
+# packages are whatever Ubuntu has when the layer is BUILT, and the build cache
+# keeps it until this line changes -- bump the date to take in security fixes.
+RUN : packages as of 2026-10-16 \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
         libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY requirements.txt requirements.lock.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt
+# The base image's own copies of these carry known vulnerabilities. Naming them
+# makes pip move them to the lock's versions (constraints alone never touch an
+# installed package nothing asks for). setuptools 81 keeps pkg_resources.
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt \
+        pillow urllib3 msgpack soupsieve wheel fsspec setuptools
 
 COPY server/ /app/
 

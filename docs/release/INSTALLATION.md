@@ -33,7 +33,7 @@ Compare the hash to the supplied candidate hash before launching. On every launc
 
 The app never changes system security settings itself. About shows whether the sandbox is on. Do not add `--no-sandbox` as a routine installation step. FUSE failures happen before this check; see [startup recovery](RECOVERY.md#startup-and-stopping).
 
-The repository and distribution images require access arrangements. The 2026-10-10 read-only audit found a private GitHub repository and prereleases; a GitHub release label alone does not mean it supplies an AppImage. See [visibility evidence](SUPPORT.md#distribution-visibility). If your maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
+The [GitHub repository](https://github.com/KonkTheBonk/Audiobook-Studio) and the images on Docker Hub (`konkthebonk/audiobook-studio`) are public: setup pulls the images without a login. Releases are GitHub prereleases, and only a release that changes the desktop app attaches an AppImage. If your maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
 
 ## Follow the wizard
 

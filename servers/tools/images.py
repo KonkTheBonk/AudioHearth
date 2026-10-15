@@ -161,11 +161,24 @@ def build(images):
 
 
 def frozen(tag):
-    """Installed packages in the image, name -> version (pip's normalised names)."""
-    r = run(["podman", "run", "--rm", "--entrypoint", "python", tag, "-m", "pip", "list", "--format=freeze"])
+    """Installed packages in the image, name -> version (pip's normalised names).
+
+    Read with importlib.metadata -- what `pip list` reads -- because the studio
+    image ships without pip (a build-only tool there). The FIRST copy of a name
+    wins, as in pip: seed-vc's PyTorch 2.4 base carries two sympy dist-infos
+    (1.12 imported, a stray 1.13.1)."""
+    script = ("import importlib.metadata as m\n"
+              "for d in m.distributions():\n"
+              "    if d.metadata['Name']: print(f\"{d.metadata['Name']}=={d.version}\")")
+    r = run(["podman", "run", "--rm", "--entrypoint", "python", tag, "-c", script])
     if r.returncode:
-        sys.exit(f"{tag}: pip list failed: {r.stderr[-500:]}")
-    return dict(_pin(line) for line in r.stdout.splitlines() if "==" in line)
+        sys.exit(f"{tag}: listing packages failed: {r.stderr[-500:]}")
+    found = {}
+    for line in r.stdout.splitlines():
+        if "==" in line:
+            name, version = _pin(line)
+            found.setdefault(name, version)
+    return found
 
 
 def _pin(line):

@@ -6,13 +6,17 @@
 # both images. Recipe = ai-stack's comfyui-image (the stack validated on this
 # R9700): plain Python + AMD's ROCm 10.0 torch wheels, which bundle the ROCm
 # runtime. ROCm 10, not 7.2: 7.2's fp32 GEMM corrupts results on gfx1201.
-FROM docker.io/library/python:3.12-slim-bookworm@sha256:1aaa65a85fda306ffb8b910824d4e93bdce61e212c7e87168123ea3073b41a1a
+FROM docker.io/library/python:3.12-slim-bookworm@sha256:34386ef0cb081344d7ec1c103ba398e6e9f64e9ab3a1509accc92a4e24a07258
 
 # libsndfile1/ffmpeg: soundfile + librosa (as in the CUDA images).
 # libatomic1: the ROCm torch wheel needs it and python:slim lacks it.
 # gcc/libc6-dev: ROCm 10's torch routes some eager ops to Triton, which compiles
 # a small C launcher on first use ("Failed to find C compiler" otherwise).
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Packages are whatever the distribution has when this layer is BUILT, and the
+# build cache keeps the layer until this line changes: bump the date to take in
+# its security fixes.
+RUN : packages as of 2026-10-16 \
+    && apt-get update && apt-get install -y --no-install-recommends \
         libsndfile1 ffmpeg libatomic1 gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
