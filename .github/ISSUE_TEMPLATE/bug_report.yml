@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in Audiobook Studio does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Security issues go through
+        [private reporting](https://github.com/KonkTheBonk/Audiobook-Studio/security/advisories/new), not here.
+
+        **Never post** book text, your uploads, audio of a book you may not share, recordings of
+        real people's voices, tokens (worker token, sharing link), passwords or private paths.
+        Logs can quote the book: trim them first.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: App version from Help → About, and the release you last updated to. From source, the commit.
+      placeholder: "App 0.3.10, release 0.4.16"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it is installed
+      options:
+        - AppImage with the setup wizard
+        - From source (run.sh)
+        - Other (say below)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Linux distribution and GPUs
+      placeholder: "Fedora 43, RTX 4070 + Radeon R9700"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Audio backend of the project
+      options:
+        - Breeze
+        - Qwen
+        - Not relevant
+    validations:
+      required: true
+  - type: input
+    id: step
+    attributes:
+      label: Which step
+      placeholder: "Step 3, Voices: Generate all"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The steps to make it happen again, if you know them.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Job log excerpt
+      description: The relevant lines from `<project>/Data/Logs/jobs/`, with any book text removed.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: This report contains no book text, private recordings, tokens or passwords.
+          required: true

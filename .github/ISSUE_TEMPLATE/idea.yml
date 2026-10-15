@@ -1,0 +1,26 @@
+name: Idea or suggestion
+description: Something that would make Audiobook Studio better.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome. This is a one-person project, so there is no promise that an idea will be
+        built, and pull requests are not accepted ([why](https://github.com/KonkTheBonk/Audiobook-Studio/blob/main/CONTRIBUTING.md)).
+        A short code excerpt in the issue is fine; anything you post is offered under the project's
+        licence, AGPL-3.0-or-later.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do that you can't now?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How you imagine it working
+  - type: input
+    id: version
+    attributes:
+      label: Version you are using
+      placeholder: "App 0.3.10, release 0.4.16"
