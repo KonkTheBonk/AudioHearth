@@ -7337,10 +7337,13 @@ document.getElementById("merge-btn").addEventListener("click", () => {
 function renderVocalEventsStatus(v) {
   const el = document.getElementById("vocal-events-status");
   if (!el || !v) return;
-  const total = v.done + v.stale + v.missing;
-  const todo = v.stale + v.missing;
-  el.innerHTML = `${v.done}/${total} chapter(s) done &mdash; ${v.events} event(s), ${v.implied} of them implied` +
-    (v.stale ? `; <b>${v.stale}</b> chapter(s) changed since and will be redone` : "") +
+  const reworded = v.reworded || 0, below = v.below || 0;
+  const total = v.done + reworded + below + v.stale + v.missing;
+  const todo = reworded + below + v.stale + v.missing;
+  el.innerHTML = `${v.done + reworded}/${total} chapter(s) done &mdash; ${v.events} event(s), ${v.implied} of them implied` +
+    (reworded ? `; <b>${reworded}</b> chapter(s) with reworded lines (only those are checked again)` : "") +
+    (below ? `; <b>${below}</b> chapter(s) need more for the density` : "") +
+    (v.stale ? `; <b>${v.stale}</b> chapter(s) re-chunked, redone whole` : "") +
     (v.missing ? `; ${v.missing} not done yet` : "") + ".";
   document.getElementById("vocal-events-btn").disabled = !todo;
 }

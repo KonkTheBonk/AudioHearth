@@ -284,6 +284,11 @@ kept apart on disk.
 - Rewrite passes have a `scope`: "both" or "breeze" (`script_patches/breeze/`, a second layer computed
   on the accepted "both" text and flattened by `narration._read_script` for Breeze only). Inline
   vocal events like "(laughing)" belong there -- Qwen would read them aloud.
+- **The vocal-events layer is tracked PER LINE** (2026-10-15): `line_shas` + `density`/`asked` in each events layer;
+  a rewrite accepted afterwards = "reworded" (only `_targets` of the changed lines are re-asked, `select(fixed=)` keeps
+  every other event byte-for-byte); another line count = whole redo. Layers without `line_shas` use the lines a rewrite
+  touches + lines whose event no longer fits (a retracted edit); most events (2+) off = re-chunked, whole. Density = manifest `vocal_events.density` (`DENSITY`, implied events per dialogue lines); lowering re-picks
+  from stored `proposed` (no LLM), above `asked` needs a run. The Rewrites tab comes BEFORE Vocal events.
 
 **The project name and the book name are independent** (history below; since the book layout no folder is named after the book any more -- the book name survives as a LABEL in file names, registry names and Clips paths, so it still must not be changed casually). Every notes path
 in the codebase is the same join — `vault_path / book_name / …`, in about twenty places — so what

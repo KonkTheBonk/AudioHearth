@@ -35,6 +35,17 @@ function titles() {
 function lineCounts() {
   return Object.fromEntries((summary.data.book?.phase_4 || []).map(u => [u.unit, u.line_count]));
 }
+// The report's counts after its problems changed in place -- the same rules as lib/qc.py's summary.
+function recountQc() {
+  const flagged = qc.chapters.filter(c => c.problems.some(p => p.severity === "warn"));
+  const notes = qc.chapters.filter(c => c.problems.length && !flagged.includes(c));
+  const s = qc.summary;
+  s.flagged = flagged.length;
+  s.informational = notes.length;
+  s.clean = s.chapters - flagged.length - notes.length - (s.excluded_finished || 0);
+  s.by_check = Object.fromEntries(Object.keys(s.by_check || {}).map(id =>
+    [id, qc.chapters.reduce((n, c) => n + c.problems.filter(p => p.check === id).length, 0)]));
+}
 const qcDoubled = label => qc?.chapters?.find(c => c.label === label)?.problems.find(p => p.check === "doubled_clips")?.count || 0;
 const doubledCount = label => doubled[label] ? doubled[label].flagged.length : qcDoubled(label);
 const flagged = c => !c.accepted && (c.failed_chunks?.length || skippedLines(c) || c.stale_patch?.length
@@ -143,7 +154,7 @@ function qcCard() {
     <div class="qc-sec"><div class="row" style="margin-bottom:6px"><b>${esc(sec.label)}</b>
       <span class="tag ${sec.severity === "info" ? "" : "warn"}">${sec.rows.length} chapter${sec.rows.length === 1 ? "" : "s"}</span>
       ${sec.severity === "info" ? '<span class="small muted">a note, not a fault</span>' : ""}
-      ${id === "clip_endings" ? `<span class="spacer"></span><button class="btn sm" id="qc-repair-endings" data-labels="${esc(JSON.stringify(sec.rows.map(r => r.chapter)))}"
+      ${id === "clip_endings" && sec.rows.some(r => !r.kept) ? `<span class="spacer"></span><button class="btn sm" id="qc-repair-endings" data-labels="${esc(JSON.stringify(sec.rows.map(r => r.chapter)))}"
         title="Render each of these clips again on another seed, then rebuild only the chapters that changed. Chapters marked finished are left alone.">Repair clip endings</button>` : ""}</div>
       ${sec.rows.map(r => `<div class="qc-row"><b>${esc(r.chapter)}</b><span style="flex:1;min-width:240px">${esc(r.detail)}${
           (r.items || []).slice(0, 3).map(i => ` <span class="muted">#${i.index} “${esc(i.text)}”</span>`).join("")}</span>
@@ -361,11 +372,22 @@ on("job-done", ({ kind, payload }) => {
     qc = { ...payload.result, when: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), expanded: false };
     if (root?.isConnected) draw();
   }
-  // The repair changed what the last QC pass reported: its findings are gone
-  // from the report rather than shown stale; a new pass re-checks.
+  // The repair changed what the last QC pass reported: its findings become
+  // the clips it could not fix, and the counts are redone (they stayed at
+  // "31 with problems" after a repair that fixed 336 of 343). A cancelled
+  // repair leaves the report alone; a new pass re-checks.
   if (kind === "repair_endings" && payload?.result) {
     const r = payload.result;
-    if (qc) for (const ch of qc.chapters) ch.problems = ch.problems.filter(p => p.check !== "clip_endings");
+    if (qc && !r.cancelled) {
+      for (const ch of qc.chapters) {
+        const old = ch.problems.find(p => p.check === "clip_endings");
+        ch.problems = ch.problems.filter(p => p.check !== "clip_endings");
+        const kept = (r.kept || []).filter(k => k.label === ch.label);
+        if (old && kept.length) ch.problems.push({ ...old, kept: true, count: kept.length, items: kept,
+          detail: `${kept.length} clip(s) still end in noise on every seed tried` });
+      }
+      recountQc();
+    }
     toast(`Clip endings: ${r.fixed} of ${r.found} fixed${r.kept?.length ? `, ${r.kept.length} still noisy` : ""}; ${r.rebuilt?.length || 0} chapter(s) rebuilt.`);
   }
   if (!root?.isConnected) return;

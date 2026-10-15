@@ -658,3 +658,7 @@ body.job-running :is([data-export], #gen-all, #qc-regen, #orphans, [data-generat
 mark.rw { background: var(--ok-soft); color: var(--ok); border-radius: 3px; padding: 0 1px; }
 mark.ev { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 0 1px; }
 .clip-cut { display: inline-block; width: 3px; height: 1.05em; margin: 0 4px; vertical-align: text-bottom; border-radius: 2px; background: var(--danger); }
+
+/* Cast inspector: remove an alias */
+.alias-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 2px; font-size: 13px; line-height: 1; opacity: .7; }
+.alias-x:hover { opacity: 1; }

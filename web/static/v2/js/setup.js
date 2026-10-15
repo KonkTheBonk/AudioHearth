@@ -231,7 +231,7 @@ function serviceChip(s) {
     <i style="width:7px;height:7px;border-radius:50%;background:${colour}"></i>${esc(KIND_LABEL[s.kind] || s.kind)}<span class="muted">${esc(state)}${s.in_pool ? "" : " · off"}</span></span>`;
 }
 
-export async function endpointsSetup() {
+export async function endpointsSetup(onChange) {
   let services;
   try { ({ services } = await api("/api/endpoints")); } catch (e) { openModal({ title: "Model servers", lede: esc(e.message), footer: `<button class="btn" data-close>Close</button>` }); return; }
   const el = openModal({
@@ -274,9 +274,13 @@ export async function endpointsSetup() {
     if (!t) return "";
     if (t.running) return `<div class="small muted">Testing…</div>`;
     const down = (t.services || []).filter(x => !x.ok && !x.off).map(x => x.service);
-    const up = (t.services || []).filter(x => x.ok).length, expected = (t.services || []).filter(x => !x.off).length;
+    // Counted over the servers this project uses: a Breeze project's worker
+    // also runs Qwen and seed-vc, and counting those read "8 of 4 servers up".
+    const used = (t.services || []).filter(x => !x.off), up = used.filter(x => x.ok).length;
+    const spare = (t.services || []).filter(x => x.off && x.ok).length;
     return `<div class="small" style="color:${t.ok ? "var(--ok)" : "var(--danger)"}">${t.ok ? "✓" : "✕"} ${t.error ? esc(t.error)
-      : `${t.ms != null ? `Answered in ${t.ms} ms · ` : ""}${up} of ${expected} server${expected === 1 ? "" : "s"} up${down.length ? ` -- not answering: ${esc(down.join(", "))}` : ""}`}
+      : `${t.ms != null ? `Answered in ${t.ms} ms · ` : ""}${up} of ${used.length} server${used.length === 1 ? "" : "s"} up`
+        + `${spare ? ` (${spare} more running, not used by this project)` : ""}${down.length ? ` -- not answering: ${esc(down.join(", "))}` : ""}`}
       <span class="muted">(${esc(t.at)})</span></div>`;
   };
   const drawTopology = async () => {
@@ -323,12 +327,13 @@ export async function endpointsSetup() {
         out.innerHTML = `<span style="color:var(--ok)">✓ Added ${esc(r.address)}: ${esc(r.services.join(", "))}. Its cards are now in LLM Setup and TTS Setup.</span>`;
         el.querySelector("#wk-token").value = "";
         drawTopology();
+        onChange?.();          // the sidebar's LLM / TTS counts include the new cards
       } catch (err) { out.innerHTML = `<span style="color:var(--danger)">✕ ${esc(err.message)}</span>`; }
       return;
     }
     const rm = e.target.closest("[data-wk-remove]");
     if (rm) {
-      try { await api("/api/workers/remove", { json: { address: rm.dataset.wkRemove } }); drawTopology(); }
+      try { await api("/api/workers/remove", { json: { address: rm.dataset.wkRemove } }); drawTopology(); onChange?.(); }
       catch (err) { el.querySelector("#wk-result").textContent = err.message; }
       return;
     }
@@ -435,7 +440,7 @@ export function openSetup(id, onChange) {
   if (id === "llm") return llmSetup(onChange);
   if (id === "tts") return audioSetup(app.backend === "breeze" ? "breeze" : "tts", onChange);
   if (id === "seedvc") return audioSetup("seed_vc", onChange);
-  if (id === "servers") return endpointsSetup();
+  if (id === "servers") return endpointsSetup(onChange);
   if (id === "prompts") return promptsView();
   if (id === "paths") return pathsView(onChange);
   return confirmDialog({ title: "Unknown panel", text: id });

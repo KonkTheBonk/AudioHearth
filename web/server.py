@@ -5392,9 +5392,10 @@ def vocal_events_diff(label: str):
 @app.post("/api/breeze/vocal-events")
 def add_vocal_events(reasoning_effort: str = "low", model: str | None = None, force: bool = False):
     """Put Breeze vocal events ("(laugh) Yes!") into the Breeze layer of every
-    chapter that has none for its current text -- or every chapter, `force`.
-    Narration-driven ones always; implied ones sparingly, capped in code. See
-    lib/vocal_events.py. Qwen never reads this layer."""
+    chapter that needs them -- new chapters whole, reworded ones around their
+    changed lines only -- or every chapter from scratch, `force`.
+    Narration-driven ones always; implied ones at the book's density, capped
+    in code. See lib/vocal_events.py. Qwen never reads this layer."""
     name = config.book_name()
     vault = config.vault_path()
     labels = _live_labels(name)
@@ -5411,6 +5412,26 @@ def add_vocal_events(reasoning_effort: str = "low", model: str | None = None, fo
                                 model=model, workers=workers, force=force)
 
     return {"job_id": _start_job(run, name, kind="vocal_events")}
+
+
+class VocalDensityRequest(BaseModel):
+    density: str
+
+
+@app.post("/api/breeze/vocal-events/density")
+def set_vocal_density(req: VocalDensityRequest):
+    """The book's vocal-events density. Applied at once where the stored
+    proposals allow it (no model call); chapters that need more than the
+    model was asked for are left for "Add vocal events"."""
+    if projects.active_project() is None:
+        raise HTTPException(409, "Load a project first.")
+    name = config.book_name()
+    if any(j.kind == "vocal_events" for j in jobs.active_for_book(name)):
+        raise HTTPException(409, "Vocal events are being added right now -- change the density when that finishes.")
+    try:
+        return vocal_events.set_density(config.vault_path(), name, _live_labels(name), req.density)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/characters/{index}/suggest")

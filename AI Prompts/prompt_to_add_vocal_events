@@ -9,9 +9,9 @@ THE EVENTS -- use only these, spelled exactly so:
 
 TWO KINDS OF EVENT:
 1. "narration": the narration around a line says the character voiced it with one of these sounds -- "he said, laughing", "she sighed", "between coughs", "he cleared his throat". Always add these, on that character's own spoken line, never on the narration.
-2. "implied": nothing in the text names the sound, but at a strong emotional peak a skilled performer would naturally make it -- a sigh of real relief or exhaustion, a laugh at something genuinely funny, a gasp of shock, a scoff of open contempt, a groan of pain. These must be RARE: only the clearest moments, never as a habit of a character, never just because a line is sad or happy. Most lines need nothing, and a calm stretch may need none at all.
+2. "implied": nothing in the text names the sound, but at a strong emotional peak a skilled performer would naturally make it -- a sigh of real relief or exhaustion, a laugh at something genuinely funny, a gasp of shock, a scoff of open contempt, a groan of pain. {how_often}
 
-BUDGET for this batch: at most {budget} "implied" event(s) -- fewer is fine, zero is fine. Spend them on the strongest moments only. "narration" events do not count against it. Across the whole book this works out to roughly one implied sound per {per} lines of dialogue, so a listener notices them as moments, not as a habit.
+BUDGET for this batch: at most {budget} "implied" event(s) -- fewer is fine, zero is fine. Spend them on the strongest moments only. "narration" events do not count against it. {book_rate}
 
 RULES:
 - Only lines spoken by a character. Never a NARRATOR line.
