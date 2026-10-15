@@ -109,6 +109,8 @@ Trust exit codes. None of these certifies GPU inference, a real container engine
 - **[Candidate acceptance](docs/release/CANDIDATE_ACCEPTANCE.md)**: a report to complete for one exact candidate.
 - **[AppImage sandbox](docs/appimage-sandbox.md)**: what the launcher checks and what to do when the sandbox is blocked.
 - **[Model servers and licences](servers/README.md)** and **[NOTICE](servers/NOTICE.md)**.
+- **[Contributing](CONTRIBUTING.md)**: issues are welcome, pull requests are not accepted, forks are encouraged.
+- **[Security policy](SECURITY.md)**: how to report a vulnerability privately.
 - Every UI step has a "What happens in this step?" panel.
 
 ## Scope and sharing
