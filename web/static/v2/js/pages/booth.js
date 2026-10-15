@@ -2,7 +2,7 @@
 // chapter, and find what still needs attention. Same endpoints as the
 // classic Step 5; the layout is the redesign's.
 
-import { I, api, app, esc, log, on, tip, toast } from "../core.js";
+import { I, api, app, html, log, on, tip, toast } from "../core.js";
 import { start } from "../jobs.js";
 import { confirmRechunk, showScript } from "../shared.js";
 import { loadSummary, summary } from "../shell.js";
@@ -66,7 +66,7 @@ async function refresh() {
     genericLabels = new Set(status.generic_labels || []);
     tts = setup;
   } catch (e) {
-    root.innerHTML = `<div class="callout warn">${I.warn}<div class="body">${esc(e.message)}</div></div>`;
+    root.innerHTML = html`<div class="callout warn">${I.warn}<div class="body">${e.message}</div></div>`;
     return;
   }
   draw();
@@ -82,7 +82,7 @@ function draw() {
   // finished chapter, every finished job and the minute's summary, and a new
   // <audio> stopped the one playing and sent it back to the start.
   const players = new Map([...root.querySelectorAll("[data-detail] audio")].map(a => [a.closest("[data-detail]").dataset.detail, a]));
-  root.innerHTML = `
+  root.innerHTML = html`
   <div class="page-head"><div><div class="kicker">Step 5</div><h1>Recording booth</h1>
     <p class="lede">Render every script line in its speaker's voice and assemble each chapter.</p></div></div>
 
@@ -112,11 +112,11 @@ function draw() {
 
 function cardTags() {
   const cards = (tts?.cards || []).filter(c => c.enabled);
-  if (!cards.length) return `<span class="tag">TTS setup not loaded</span>`;
-  return cards.map(c => `<span class="tag ${c.running === false ? "" : "ok"}" title="${esc(c.service)}">${esc(c.label.replace(/^(NVIDIA )?(GeForce )?/, "").replace(/ AI PRO/, ""))} · ${c.running === false ? "stopped" : "up"}</span>`).join("");
+  if (!cards.length) return html`<span class="tag">TTS setup not loaded</span>`;
+  return html`${cards.map(c => html`<span class="tag ${c.running === false ? "" : "ok"}" title="${c.service}">${c.label.replace(/^(NVIDIA )?(GeForce )?/, "").replace(/ AI PRO/, "")} · ${c.running === false ? "stopped" : "up"}</span>`)}`;
 }
 
-const chip = (key, label, n) => `<button class="chip ${filter === key ? "on" : ""}" data-ro-ok data-filter="${key}">${label} <span class="n">${n}</span></button>`;
+const chip = (key, label, n) => html`<button class="chip ${filter === key ? "on" : ""}" data-ro-ok data-filter="${key}">${label} <span class="n">${n}</span></button>`;
 
 let genericLabels = new Set();
 
@@ -129,18 +129,18 @@ function skippedCallout() {
   // different person line by line -- so only named labels can be auto-assigned.
   const generic = speakers.filter(s => genericLabels.has(s.toLowerCase().trim()));
   const named = speakers.length - generic.length;
-  return `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">
+  return html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">
       <b>${lines} line${lines === 1 ? "" : "s"} will be skipped, not narrated</b> -- ${speakers.length} speaker label${speakers.length === 1 ? "" : "s"}
-      (${esc(speakers.slice(0, 6).join(", "))}${speakers.length > 6 ? ", …" : ""}) resolve to no character, across ${affected.length} chapter${affected.length === 1 ? "" : "s"}.
+      (${speakers.slice(0, 6).join(", ")}${speakers.length > 6 ? ", …" : ""}) resolve to no character, across ${affected.length} chapter${affected.length === 1 ? "" : "s"}.
       Those chapters can still read “done”: the skipped lines are missing from both sides of the count.
-      ${generic.length ? `<div style="margin-top:6px">${esc(generic.join(", "))} ${generic.length === 1 ? "is a pronoun or title" : "are pronouns or titles"}: no single voice can stand in for ${generic.length === 1 ? "it" : "them"}. <b>Propose identities</b> on the Speakers tab decides each of those lines from its passage.</div>` : ""}</div>
+      ${generic.length ? html`<div style="margin-top:6px">${generic.join(", ")} ${generic.length === 1 ? "is a pronoun or title" : "are pronouns or titles"}: no single voice can stand in for ${generic.length === 1 ? "it" : "them"}. <b>Propose identities</b> on the Speakers tab decides each of those lines from its passage.</div>` : ""}</div>
     <button class="btn sm" data-ro-ok data-goto="text" data-tab="speakers">Review speakers</button>
-    ${named ? `<button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>`;
+    ${named ? html`<button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>`;
 }
 
 function qcCard() {
   if (!qc) {
-    return `<div class="card card-pad" style="margin-bottom:16px"><div class="row"><h3>QC pass</h3>
+    return html`<div class="card card-pad" style="margin-bottom:16px"><div class="row"><h3>QC pass</h3>
       ${tip("Runs every check across every chapter at once: what still needs rendering, failed or skipped lines, text missing from a script, and scans of the finished chapters for doubled clips and noise at clip ends. Reports only -- nothing is regenerated.")}
       <span class="small muted">Not run in this session yet. Results are not kept between sessions.</span></div></div>`;
   }
@@ -150,29 +150,29 @@ function qcCard() {
     if (!byCheck.has(p.check)) byCheck.set(p.check, { label: p.label, severity: p.severity, rows: [] });
     byCheck.get(p.check).rows.push({ ...p, chapter: ch.label });
   }
-  const sections = [...byCheck.entries()].map(([id, sec]) => `
-    <div class="qc-sec"><div class="row" style="margin-bottom:6px"><b>${esc(sec.label)}</b>
+  const sections = [...byCheck.entries()].map(([id, sec]) => html`
+    <div class="qc-sec"><div class="row" style="margin-bottom:6px"><b>${sec.label}</b>
       <span class="tag ${sec.severity === "info" ? "" : "warn"}">${sec.rows.length} chapter${sec.rows.length === 1 ? "" : "s"}</span>
-      ${sec.severity === "info" ? '<span class="small muted">a note, not a fault</span>' : ""}
-      ${id === "clip_endings" && sec.rows.some(r => !r.kept) ? `<span class="spacer"></span><button class="btn sm" id="qc-repair-endings" data-labels="${esc(JSON.stringify(sec.rows.map(r => r.chapter)))}"
+      ${sec.severity === "info" ? html`<span class="small muted">a note, not a fault</span>` : ""}
+      ${id === "clip_endings" && sec.rows.some(r => !r.kept) ? html`<span class="spacer"></span><button class="btn sm" id="qc-repair-endings" data-labels="${JSON.stringify(sec.rows.map(r => r.chapter))}"
         title="Render each of these clips again on another seed, then rebuild only the chapters that changed. Chapters marked finished are left alone.">Repair clip endings</button>` : ""}</div>
-      ${sec.rows.map(r => `<div class="qc-row"><b>${esc(r.chapter)}</b><span style="flex:1;min-width:240px">${esc(r.detail)}${
-          (r.items || []).slice(0, 3).map(i => ` <span class="muted">#${i.index} “${esc(i.text)}”</span>`).join("")}</span>
-        ${r.action === "rechunk" ? `<button class="btn sm" data-rechunk="${esc(r.chapter)}">Re-chunk</button>` : ""}</div>`).join("")}</div>`).join("");
-  return `<div class="card" style="margin-bottom:16px">
+      ${sec.rows.map(r => html`<div class="qc-row"><b>${r.chapter}</b><span style="flex:1;min-width:240px">${r.detail}${
+          (r.items || []).slice(0, 3).map(i => html` <span class="muted">#${i.index} “${i.text}”</span>`)}</span>
+        ${r.action === "rechunk" ? html`<button class="btn sm" data-rechunk="${r.chapter}">Re-chunk</button>` : ""}</div>`)}</div>`);
+  return html`<div class="card" style="margin-bottom:16px">
     <div class="card-head"><h2>Last QC pass</h2><span class="sub">${qc.when} · reports only, nothing regenerated</span><span class="spacer"></span>
-      ${byCheck.size ? `<button class="btn sm" data-ro-ok id="qc-toggle">${qc.expanded ? "Hide" : "Full"} report</button>` : ""}</div>
+      ${byCheck.size ? html`<button class="btn sm" data-ro-ok id="qc-toggle">${qc.expanded ? "Hide" : "Full"} report</button>` : ""}</div>
     <div class="card-pad">
       <div class="stats" style="grid-template-columns:repeat(4,1fr)">
         <div class="stat"><div class="v" style="color:var(--ok)">${s.clean}<small>/${s.chapters}</small></div><div class="k">chapters clean</div></div>
-        <div class="stat"><div class="v" ${s.flagged ? 'style="color:var(--warn)"' : ""}>${s.flagged || 0}</div><div class="k">with problems</div></div>
+        <div class="stat"><div class="v" ${s.flagged ? html`style="color:var(--warn)"` : ""}>${s.flagged || 0}</div><div class="k">with problems</div></div>
         <div class="stat"><div class="v">${s.informational || 0}</div><div class="k">with notes</div></div>
         <div class="stat"><div class="v">${s.excluded_finished || 0}</div><div class="k">finished (excluded)</div></div>
       </div>
-      ${dirty.length ? `<div class="row" style="margin-top:14px"><span class="tag warn">${dirty.length} would change if regenerated</span>
+      ${dirty.length ? html`<div class="row" style="margin-top:14px"><span class="tag warn">${dirty.length} would change if regenerated</span>
         <span class="small muted">Runs them in one batch; chapters marked finished are excluded.</span><span class="spacer"></span>
         <button class="btn primary" id="qc-regen">Regenerate ${dirty.length} flagged chapter${dirty.length === 1 ? "" : "s"}</button></div>` : ""}
-      ${qc.expanded ? `<div style="margin-top:14px">${sections}</div>` : ""}
+      ${qc.expanded ? html`<div style="margin-top:14px">${sections}</div>` : ""}
     </div></div>`;
 }
 
@@ -180,7 +180,7 @@ function chapterRows() {
   const t = titles(), lines = lineCounts();
   const shown = chapters.filter(c => filter === "all" || (filter === "flagged" && flagged(c))
     || (filter === "todo" && c.status !== "done") || (filter === "finished" && c.accepted));
-  if (!shown.length) return `<div class="empty">No chapters ${filter === "all" ? "yet -- run scene chunking in Step 2 first" : "match"}.</div>`;
+  if (!shown.length) return html`<div class="empty">No chapters ${filter === "all" ? "yet -- run scene chunking in Step 2 first" : "match"}.</div>`;
   // Group by book for a series ("Book 2 01-03"); a single book is one group.
   const groups = new Map();
   for (const c of shown) {
@@ -190,31 +190,31 @@ function chapterRows() {
     groups.get(key).push(c);
   }
   const dirty = new Set(dirtyLabels());
-  return [...groups].map(([book, list]) => `
-    ${book ? `<div class="group-h" style="cursor:default">${esc(book)}<span class="mono muted">${list.filter(c => c.status === "done").length}/${list.length}</span></div>` : ""}
-    ${list.map(c => row(c, t[c.label], lines[c.label], dirty.has(c.label))).join("")}`).join("");
+  return html`${[...groups].map(([book, list]) => html`
+    ${book ? html`<div class="group-h" style="cursor:default">${book}<span class="mono muted">${list.filter(c => c.status === "done").length}/${list.length}</span></div>` : ""}
+    ${list.map(c => row(c, t[c.label], lines[c.label], dirty.has(c.label)))}`)}`;
 }
 
 function row(c, title, lineCount, dirty) {
   const [cls, text] = c.accepted ? ["ok", "✓ finished"] : (STATUS[c.status] || ["", c.status]);
   const flags = [
-    c.failed_chunks?.length ? `<span class="tag warn">${c.failed_chunks.length} failed line${c.failed_chunks.length === 1 ? "" : "s"}</span>` : "",
-    skippedLines(c) ? `<span class="tag warn">${skippedLines(c)} skipped</span>` : "",
-    c.stale_patch?.length ? `<span class="tag warn" title="Accepted rewrites that no longer apply">rewrites not applied</span>` : "",
-    c.accepted_stale ? `<span class="tag warn" title="The chapter changed after it was marked finished">finished flag out of date</span>` : "",
-    dirty ? `<span class="tag warn">needs regeneration</span>` : "",
-    c.voice_changed?.length ? `<span class="tag warn" title="Redesigned since these lines were rendered: the next run re-renders them, nothing else">voice changed: ${esc(c.voice_changed.join(", "))}</span>` : "",
-    doubledCount(c.label) ? `<span class="tag warn">${doubledCount(c.label)} doubled clip${doubledCount(c.label) === 1 ? "" : "s"}</span>` : "",
-  ].join("");
+    c.failed_chunks?.length ? html`<span class="tag warn">${c.failed_chunks.length} failed line${c.failed_chunks.length === 1 ? "" : "s"}</span>` : "",
+    skippedLines(c) ? html`<span class="tag warn">${skippedLines(c)} skipped</span>` : "",
+    c.stale_patch?.length ? html`<span class="tag warn" title="Accepted rewrites that no longer apply">rewrites not applied</span>` : "",
+    c.accepted_stale ? html`<span class="tag warn" title="The chapter changed after it was marked finished">finished flag out of date</span>` : "",
+    dirty ? html`<span class="tag warn">needs regeneration</span>` : "",
+    c.voice_changed?.length ? html`<span class="tag warn" title="Redesigned since these lines were rendered: the next run re-renders them, nothing else">voice changed: ${c.voice_changed.join(", ")}</span>` : "",
+    doubledCount(c.label) ? html`<span class="tag warn">${doubledCount(c.label)} doubled clip${doubledCount(c.label) === 1 ? "" : "s"}</span>` : "",
+  ];
   const p = c.total_chunks ? Math.round((c.done_chunks / c.total_chunks) * 100) : 0;
   const isOpen = open.has(c.label);
-  return `
-  <div class="li ch-li ${isOpen ? "open" : ""}" data-chapter="${esc(c.label)}" style="grid-template-columns:40px minmax(0,1.4fr) minmax(0,1.2fr) 170px 28px">
-    ${c.has_audio ? `<button class="play" data-ro-ok data-play="${esc(c.label)}" title="Play the chapter">${I.play}</button>` : `<span class="play ghost" style="opacity:.35">${I.play}</span>`}
-    <div style="min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title || `Chapter ${c.label}`)}</div>
-      <div class="small muted mono">${esc(c.label)}${lineCount ? ` · ${lineCount} lines` : ""}</div></div>
-    <div class="row" style="gap:6px"><span class="tag ${cls}">${esc(text)}</span>${flags}</div>
-    <div>${c.total_chunks ? `<div class="prog ${c.status === "done" ? "ok" : ""}"><i style="width:${p}%"></i></div>
+  return html`
+  <div class="li ch-li ${isOpen ? "open" : ""}" data-chapter="${c.label}" style="grid-template-columns:40px minmax(0,1.4fr) minmax(0,1.2fr) 170px 28px">
+    ${c.has_audio ? html`<button class="play" data-ro-ok data-play="${c.label}" title="Play the chapter">${I.play}</button>` : html`<span class="play ghost" style="opacity:.35">${I.play}</span>`}
+    <div style="min-width:0"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title || `Chapter ${c.label}`}</div>
+      <div class="small muted mono">${c.label}${lineCount ? ` · ${lineCount} lines` : ""}</div></div>
+    <div class="row" style="gap:6px"><span class="tag ${cls}">${text}</span>${flags}</div>
+    <div>${c.total_chunks ? html`<div class="prog ${c.status === "done" ? "ok" : ""}"><i style="width:${p}%"></i></div>
       <div class="small muted mono" style="margin-top:3px">${c.done_chunks}/${c.total_chunks} chunks</div>` : ""}</div>
     <span class="muted" style="transform:rotate(${isOpen ? 90 : 0}deg);transition:transform .15s">${I.right}</span>
   </div>
@@ -226,27 +226,27 @@ function detail(c) {
   const unmatched = Object.entries(c.unmatched || {});
   const blocked = Object.entries(c.blocked || {});
   const d = doubled[c.label];
-  return `<div class="ch-detail" data-detail="${esc(c.label)}">
-    ${c.has_audio ? `<audio controls preload="none" style="width:100%" src="/api/narration/audio?label=${encodeURIComponent(c.label)}"></audio>` : ""}
+  return html`<div class="ch-detail" data-detail="${c.label}">
+    ${c.has_audio ? html`<audio controls preload="none" style="width:100%" src="/api/narration/audio?label=${encodeURIComponent(c.label)}"></audio>` : ""}
     <div class="row">
-      <label class="think"><button class="switch ${c.accepted ? "on" : ""}" data-accept="${esc(c.label)}" aria-label="Finished"></button>
+      <label class="think"><button class="switch ${c.accepted ? "on" : ""}" data-accept="${c.label}" aria-label="Finished"></button>
         <span>Finished <span class="n">· excluded from Generate all, QC findings and bulk regeneration. Reversible.</span></span></label>
       <span class="spacer"></span>
-      <button class="btn sm" data-ro-ok data-script="${esc(c.label)}">Open script</button>
-      <button class="btn sm" data-ro-ok data-doubled="${esc(c.label)}" ${c.done_chunks ? "" : "disabled"} title="Find clips that say their text twice">Check doubled</button>
-      <button class="btn sm primary" data-generate="${esc(c.label)}" ${notReady(c) ? "disabled" : ""}
+      <button class="btn sm" data-ro-ok data-script="${c.label}">Open script</button>
+      <button class="btn sm" data-ro-ok data-doubled="${c.label}" ${c.done_chunks ? "" : "disabled"} title="Find clips that say their text twice">Check doubled</button>
+      <button class="btn sm primary" data-generate="${c.label}" ${notReady(c) ? "disabled" : ""}
         title="${notReady(c) ? (c.status === "tts_unreachable" ? "Start the TTS server first" : "Run scene chunking for this chapter first (Step 2)") : ""}">${c.status === "done" || c.status === "partial" ? "Regenerate" : "Generate"} chapter</button>
     </div>
-    ${failed.length ? `<div class="qc-sec"><div class="row" style="margin-bottom:4px"><b>Failed lines</b><span class="tag warn">${failed.length}</span></div>
-      ${failed.map(f => `<div class="qc-row"><b>#${f.index}</b><span>${esc(f.error || "unknown error")}</span></div>`).join("")}
+    ${failed.length ? html`<div class="qc-sec"><div class="row" style="margin-bottom:4px"><b>Failed lines</b><span class="tag warn">${failed.length}</span></div>
+      ${failed.map(f => html`<div class="qc-row"><b>#${f.index}</b><span>${f.error || "unknown error"}</span></div>`)}
       <div class="small muted" style="margin-top:6px">Generate again to retry them; everything already rendered is kept.</div></div>` : ""}
-    ${unmatched.length ? `<div class="qc-sec"><div class="row" style="margin-bottom:4px"><b>Speakers with no voice</b><span class="tag warn">${skippedLines(c)} lines skipped</span></div>
-      ${unmatched.map(([s, n]) => `<div class="qc-row"><b>${esc(s)}</b><span>${n} line${n === 1 ? "" : "s"}</span></div>`).join("")}</div>` : ""}
-    ${blocked.length ? `<div class="qc-sec"><b>Blocked characters</b>${blocked.map(([who, why]) => `<div class="qc-row"><b>${esc(who)}</b><span>${esc(why)}</span></div>`).join("")}</div>` : ""}
-    ${d ? `<div class="qc-sec">${d.flagged.length
-      ? `<b>${d.flagged.length} clip${d.flagged.length === 1 ? "" : "s"} look doubled</b> <span class="small muted">(${d.checked} short clips checked) -- regenerate them by hand if they sound wrong</span>
-         ${d.flagged.map(f => `<div class="qc-row"><b>#${f.index}</b><span style="flex:1">${esc(f.text)}</span><span class="small muted mono">${f.seconds}s vs ${f.expected_seconds}s</span></div>`).join("")}`
-      : `<span class="small">No doubled clips found (${d.checked} short clips checked of ${d.total_units}).</span>`}</div>` : ""}
+    ${unmatched.length ? html`<div class="qc-sec"><div class="row" style="margin-bottom:4px"><b>Speakers with no voice</b><span class="tag warn">${skippedLines(c)} lines skipped</span></div>
+      ${unmatched.map(([s, n]) => html`<div class="qc-row"><b>${s}</b><span>${n} line${n === 1 ? "" : "s"}</span></div>`)}</div>` : ""}
+    ${blocked.length ? html`<div class="qc-sec"><b>Blocked characters</b>${blocked.map(([who, why]) => html`<div class="qc-row"><b>${who}</b><span>${why}</span></div>`)}</div>` : ""}
+    ${d ? html`<div class="qc-sec">${d.flagged.length
+      ? html`<b>${d.flagged.length} clip${d.flagged.length === 1 ? "" : "s"} look doubled</b> <span class="small muted">(${d.checked} short clips checked) -- regenerate them by hand if they sound wrong</span>
+         ${d.flagged.map(f => html`<div class="qc-row"><b>#${f.index}</b><span style="flex:1">${f.text}</span><span class="small muted mono">${f.seconds}s vs ${f.expected_seconds}s</span></div>`)}`
+      : html`<span class="small">No doubled clips found (${d.checked} short clips checked of ${d.total_units}).</span>`}</div>` : ""}
   </div>`;
 }
 

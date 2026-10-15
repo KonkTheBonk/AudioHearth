@@ -42,7 +42,13 @@ RUN pip install --no-cache-dir -r /tmp/requirements.lock.txt \
 
 COPY . /app
 
-ENV PYTHONPATH=/app/lib:/app/web \
+# The classic UI (web/classic/) is a developer option, left out unless built
+# with --build-arg CLASSIC_UI=1 (issue #30: it renders LLM output unescaped).
+ARG CLASSIC_UI=0
+RUN if [ "$CLASSIC_UI" != 1 ]; then rm -rf /app/web/classic; fi
+
+ENV AUDIOBOOK_CLASSIC_UI=$CLASSIC_UI \
+    PYTHONPATH=/app/lib:/app/web \
     PYTHONUNBUFFERED=1 \
     AUDIOBOOK_STATE_DIR=/state \
     QT_QPA_PLATFORM=offscreen

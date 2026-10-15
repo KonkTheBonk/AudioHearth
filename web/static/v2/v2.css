@@ -108,7 +108,6 @@ button { cursor: pointer; }
 }
 .side-link:hover { background: var(--surface-2); color: var(--text); }
 .side-link .meta { margin-left: auto; font-size: 11px; color: var(--muted); font-family: var(--mono); }
-.side-foot { margin-top: auto; padding-top: 14px; }
 
 /* ---------- top bar ---------- */
 .main { min-width: 0; display: flex; flex-direction: column; }
@@ -566,7 +565,7 @@ kbd { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border: 1px
   .steps { flex-direction: row; overflow-x: auto; gap: 6px; }
   .steps::before { display: none; }
   .step { min-width: 170px; }
-  .side-links, .side-foot, .nav-label.cfg { display: none; }
+  .side-links, .nav-label.cfg { display: none; }
   .content { padding: 18px 16px calc(90px + var(--dock-h)); }
   .topbar { padding: 0 16px; }
   .stats { grid-template-columns: 1fr 1fr; }

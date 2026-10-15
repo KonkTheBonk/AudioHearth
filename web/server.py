@@ -138,6 +138,9 @@ async def _lifespan(_app):
 app = FastAPI(title="Audiobook Studio backend", lifespan=_lifespan)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# The classic UI: a developer option, never served unless asked for (see index_classic).
+CLASSIC_DIR = Path(__file__).resolve().parent / "classic"
+CLASSIC_UI = os.environ.get("AUDIOBOOK_CLASSIC_UI") == "1" and (CLASSIC_DIR / "index.html").is_file()
 
 # Visitor log -- separate from uvicorn's access log, which records
 # cloudflared's address (127.0.0.1) for every tunnelled visitor alike and so
@@ -199,6 +202,8 @@ async def _gate_request(request: Request, call_next):
         if verdict == access.AUTH_NEW_LINK:
             _set_link_cookie(response, request)
 
+    for header, value in access.SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
     _log_visitor(request, response, verdict, time.monotonic() - started)
     return response
 
@@ -347,7 +352,7 @@ def _tts_containers() -> list:
 # -- helpers -----------------------------------------------------------
 
 
-def _book_dir(name: str) -> Path:
+def _book_dir(name: str, create: bool = True) -> Path:
     """One book's SOURCE data: its text, chapter and volume lists, uploads,
     covers, export settings, hygiene report (projects.source_dir --
     Data/Source_Data/ in the book layout). Notes, cast and scripts are
@@ -357,11 +362,40 @@ def _book_dir(name: str) -> Path:
     several endpoints ask about a book that is NOT the loaded one -- the
     resumability inventory takes `?name=`, and append/replace work on a
     volume of a named book.
+
+    The name reaches file names (`<name>.txt`) and, in older layouts, a
+    folder, so it must be one plain path component (issue #57: `?name=../..`
+    made folders and read .txt excerpts outside the project). `create=False`
+    for a read that must not leave a folder behind.
     """
+    _check_book_name(name)
     active = projects.active_project()
     path = projects.source_dir(active, name) if active is not None else config.output_dir()
-    path.mkdir(parents=True, exist_ok=True)
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _check_book_name(name) -> str:
+    if (not isinstance(name, str) or not name.strip() or name in (".", "..")
+            or any(ch in name for ch in "/\\\0")):
+        raise HTTPException(400, "Not a book name.")
+    return name
+
+
+def _asked_book(name: str | None) -> str:
+    """The book a GET's `?name=` asks about, or the loaded one without it.
+
+    A name other than the loaded book's must already have its text on disk:
+    these are reads, and none of them should answer for -- or create the
+    folder of -- a book that does not exist (#57).
+    """
+    if not name:
+        return config.book_name()
+    _check_book_name(name)
+    if name != config.load().get("book_name") and not (_book_dir(name, create=False) / f"{name}.txt").is_file():
+        raise HTTPException(404, f"No book named {name!r}.")
+    return name
 
 
 def _book_text_path(name: str) -> Path:
@@ -1352,7 +1386,7 @@ def list_prompts():
 @app.get("/api/pacing")
 def get_pacing(name: str = None):
     """This book's pacing settings, plus the defaults for a reset."""
-    name = name or config.book_name()
+    name = _asked_book(name)
     return {"book_name": name, "settings": pacing.load_settings(config.vault_path(), name),
             "defaults": pacing.DEFAULTS}
 
@@ -1571,7 +1605,7 @@ def _ensure_cover(name: str, entry: dict, values: dict) -> str | None:
 def export_cover_image(volume: int, name: str = None):
     """Serve a volume's cover for the panel's thumbnail. Path-guarded like
     every other file-serving route: the stored value is user-influenced."""
-    name = name or config.book_name()
+    name = _asked_book(name)
     stored = export.read_metadata(_book_dir(name), name).get(str(volume), {})
     target = _cover_file(name, stored)
     if target is None:
@@ -1584,7 +1618,7 @@ def export_cover_image(volume: int, name: str = None):
 def export_status(name: str = None):
     """Per-volume: what would be packaged, the editable metadata, and
     whatever has already been exported."""
-    name = name or config.book_name()
+    name = _asked_book(name)
     text_path = _book_text_path(name)
     if not text_path.is_file():
         return {"book_name": name, "volumes": []}
@@ -1795,7 +1829,7 @@ def export_chapters_endpoint(req: ExportRequest):
 @app.get("/api/export/download")
 def download_export(volume: int, name: str = None):
     """Serve a finished .m4b. Path-guarded like every other audio route."""
-    name = name or config.book_name()
+    name = _asked_book(name)
     stored = export.read_metadata(_book_dir(name), name)
     entry = next((v for v in _read_volumes(name) if (v.get("volume") or 1) == volume), None)
     if entry is None:
@@ -1882,7 +1916,7 @@ def _book_has_downstream_work(name: str) -> bool:
 def get_hygiene(name: str = None):
     """What's in the text that shouldn't be spoken. Read-only and always safe
     to call, whatever stage the book is at."""
-    name = name or config.book_name()
+    name = _asked_book(name)
     report = _hygiene_report(name)
     return {
         **report,
@@ -2486,9 +2520,9 @@ def llm_presets():
 def list_volumes(name: str = None):
     """The books making up this project. One entry for a normal single-book
     project (synthesized, not stored -- see _read_volumes)."""
-    name = name or config.load().get("book_name")
-    if not name:
+    if not name and not config.load().get("book_name"):
         return {"book_name": None, "volumes": []}
+    name = _asked_book(name)
     return {"book_name": name, "volumes": _read_volumes(name)}
 
 
@@ -2663,9 +2697,11 @@ def book_status(name: str = None):
     name = name or config.load().get("book_name")
     if not name:
         return {"book_name": None, "has_text": False}
-
-    has_text = _book_text_path(name).is_file()
-    has_chapters = _book_chapters_path(name).is_file()
+    # Asked BEFORE a book exists (a name collision check), so an unknown name
+    # is an answer, not a 404 -- but a read that creates nothing (#57).
+    _check_book_name(name)
+    has_text = (_book_dir(name, create=False) / f"{name}.txt").is_file()
+    has_chapters = (_book_dir(name, create=False) / f"{name}.chapters.json").is_file()
     result = {"book_name": name, "has_text": has_text, "has_chapters": has_chapters,
               "volumes": _read_volumes(name) if has_text else [],
               "phase_a": [], "phase_b": {"b1": "pending", "characters": []}, "phase_4": [], "characters_enriched": 0}
@@ -6299,21 +6335,28 @@ def index():
 
 @app.get("/v2")
 def index_classic():
-    """The classic UI, kept at /v2 since the redesign became the default
-    (2026-10-04). Same endpoints, same access rules.
+    """The classic UI, OFF unless asked for (2026-10-15, issue #30).
 
-    Served with a cache-busting version on its own asset links: the links on
-    disk stay clean ("/static/app.js"), and the version is stamped in per
-    request from the assets' mtimes, so editing app.js/style.css is enough to
-    invalidate a browser's copy. The page itself is sent no-store -- caching
-    it would pin the OLD version string. Added after a restart shipped new JS
-    while the browser kept running the cached file.
+    It built its pages from LLM output with ~160 innerHTML assignments, a
+    fraction of them escaped -- stored XSS from a crafted ebook. The default
+    UI does everything it did, so it is no longer served: it is a developer
+    option, AUDIOBOOK_CLASSIC_UI=1 from a checkout or the studio image built
+    with --build-arg CLASSIC_UI=1 (the shipped image leaves web/classic/ out).
+
+    When on: served with a cache-busting version on its own asset links (the
+    links on disk stay "/static/app.js"; the version is stamped in per request
+    from the assets' mtimes), the page itself no-store.
     """
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    if not CLASSIC_UI:
+        return HTMLResponse(
+            "<!doctype html><meta charset=utf-8><title>Classic interface</title>"
+            "<p>The classic interface is not part of this build. Use the main interface at "
+            "<a href=\"/\">/</a>.</p>", status_code=404)
+    html = (CLASSIC_DIR / "index.html").read_text(encoding="utf-8")
     version = 0
     for asset in ("app.js", "style.css"):
         try:
-            version = max(version, int((STATIC_DIR / asset).stat().st_mtime))
+            version = max(version, int((CLASSIC_DIR / asset).stat().st_mtime))
         except OSError:
             pass
     for asset in ("app.js", "style.css"):
@@ -6322,4 +6365,5 @@ def index_classic():
 
 
 app.mount("/ui", _RevalidatedStatic(directory=STATIC_DIR / "v2"), name="ui")
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if CLASSIC_UI:
+    app.mount("/static", StaticFiles(directory=CLASSIC_DIR), name="static")

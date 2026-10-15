@@ -2,7 +2,7 @@
 // setup links) and top bar (GPU meters, service pills, notices, stop).
 // Everything shown is read from the server; nothing is assumed.
 
-import { $, I, api, app, applyReadOnly, busy, closeMenus, closeModal, confirmDialog, emit, esc, log, on, openModal, toast } from "./core.js";
+import { $, I, api, app, applyReadOnly, busy, closeMenus, closeModal, confirmDialog, emit, html, joinHtml, log, on, openModal, toast } from "./core.js";
 import { anyRunning, attach } from "./jobs.js";
 import { pickFolder } from "./shared.js";
 import { openSetup } from "./setup.js";
@@ -126,27 +126,27 @@ function buildNotices() {
 
 // -- sidebar -------------------------------------------------------------
 function renderStepSelect() {
-  $("#step-select").innerHTML = STEPS.map(step => {
+  $("#step-select").innerHTML = joinHtml(STEPS.map(step => {
     const s = summary.steps[step.id] || {};
-    return `<option value="${step.id}" ${activeStep === step.id ? "selected" : ""} ${s.state === "skipped" ? "disabled" : ""}>`
-      + `${step.n} · ${step.title}${s.sub ? ` — ${esc(s.sub)}` : ""}</option>`;
-  }).join("");
+    return html`<option value="${step.id}" ${activeStep === step.id ? "selected" : ""} ${s.state === "skipped" ? "disabled" : ""}>${
+      step.n} · ${step.title}${s.sub ? html` — ${s.sub}` : ""}</option>`;
+  }), "");
 }
 $("#step-select").addEventListener("change", e => { location.hash = `#/${e.target.value}`; });
 
 export function renderSteps() {
   const nav = $("#steps");
-  nav.innerHTML = STEPS.map(step => {
+  nav.innerHTML = joinHtml(STEPS.map(step => {
     const s = summary.steps[step.id] || { sub: "", pct: 0, state: "" };
     const skipped = s.state === "skipped";
     const cls = ["step", s.state === "done" ? "done" : s.state === "partial" ? "partial" : "", skipped ? "skipped" : "",
                  activeStep === step.id ? "active" : ""].join(" ");
-    return `<button class="${cls}" data-step="${step.id}" ${skipped ? "disabled" : ""}>
+    return html`<button class="${cls}" data-step="${step.id}" ${skipped ? "disabled" : ""}>
       <span class="num">${s.state === "done" && activeStep !== step.id ? I.check : step.n}</span>
-      <span><span class="t">${step.title}</span><span class="s" style="display:block">${esc(s.sub)}</span>
-        ${skipped ? "" : `<span class="bar" style="display:block"><i style="width:${s.pct}%"></i></span>`}</span>
+      <span><span class="t">${step.title}</span><span class="s" style="display:block">${s.sub}</span>
+        ${skipped ? "" : html`<span class="bar" style="display:block"><i style="width:${s.pct}%"></i></span>`}</span>
     </button>`;
-  }).join("");
+  }), "");
 }
 
 export function setActiveStep(id) {
@@ -155,7 +155,7 @@ export function setActiveStep(id) {
   renderStepSelect();
   const step = STEPS.find(s => s.id === id);
   const project = app.projects?.projects?.find(p => p.path === app.projects.current);
-  $("#crumbs").innerHTML = `${esc(project?.name || "No project")}  /  <b>Step ${step.n} · ${step.title}</b>`;
+  $("#crumbs").innerHTML = html`${project?.name || "No project"}  /  <b>Step ${step.n} · ${step.title}</b>`;
 }
 
 function renderProjectCard() {
@@ -171,8 +171,8 @@ function renderProjectCard() {
 }
 
 function renderBackend() {
-  $("#backend-seg").innerHTML = [["qwen", "Qwen3 + seed-vc"], ["breeze", "Breeze 2"]].map(([id, label]) =>
-    `<button data-backend="${id}" class="${app.backend === id ? "on" : ""}">${label}</button>`).join("");
+  $("#backend-seg").innerHTML = joinHtml([["qwen", "Qwen3 + seed-vc"], ["breeze", "Breeze 2"]].map(([id, label]) =>
+    html`<button data-backend="${id}" class="${app.backend === id ? "on" : ""}">${label}</button>`), "");
   renderSideLinks();
 }
 
@@ -219,8 +219,8 @@ async function renderSideLinks() {
     // Only inside the desktop app (0.3+), which runs the check and its dialogs.
     ...(window.desktop?.checkUpdates ? [["updates", I.update, "Check for updates", ""]] : []),
   ];
-  $("#side-links").innerHTML = links.map(([id, icon, label, meta]) =>
-    `<button class="side-link" data-ro-ok data-setup="${id}" data-label="${label}">${icon}${label}${meta ? `<span class="meta">${esc(meta)}</span>` : ""}</button>`).join("");
+  $("#side-links").innerHTML = joinHtml(links.map(([id, icon, label, meta]) =>
+    html`<button class="side-link" data-ro-ok data-setup="${id}" data-label="${label}">${icon}${label}${meta ? html`<span class="meta">${meta}</span>` : ""}</button>`), "");
   summary.gpuLabels = Object.fromEntries((llm?.cards || []).map(c => [c.vendor, c.label]));
 }
 
@@ -233,9 +233,9 @@ $("#side-links").addEventListener("click", e => {
 // -- project menu --------------------------------------------------------
 $("#project-menu").addEventListener("menu-open", () => {
   const info = app.projects;
-  const items = (info?.projects || []).map(p =>
-    `<button data-load="${esc(p.path)}"${p.path === info.current ? ' disabled style="opacity:.6"' : ""}>📘 ${esc(p.name)}${p.path === info.current ? '<span class="spacer"></span><span class="tag">open</span>' : ""}</button>`).join("");
-  $("#project-menu").innerHTML = `<div class="mh">Projects</div>${items || '<div class="empty-note">No projects yet.</div>'}
+  const items = joinHtml((info?.projects || []).map(p =>
+    html`<button data-load="${p.path}"${p.path === info.current ? html` disabled style="opacity:.6"` : ""}>📘 ${p.name}${p.path === info.current ? html`<span class="spacer"></span><span class="tag">open</span>` : ""}</button>`), "");
+  $("#project-menu").innerHTML = html`<div class="mh">Projects</div>${items || html`<div class="empty-note">No projects yet.</div>`}
     <hr><button data-proj="new">＋ New project…</button><button data-proj="open">📂 Open from a folder…</button>
     <hr><button data-proj="archive" ${info?.current ? "" : "disabled"}>🗄 Archive this project…</button><button data-proj="restore">↩ Restore an archived project…</button>
     <hr><button data-proj="delete" class="danger" ${(info?.projects || []).some(p => p.path !== info.current) ? "" : "disabled"}>🗑 Delete a project…</button>`;
@@ -264,9 +264,9 @@ async function loadAndReload(path) {
 function pathModal({ title, lede, label, value, confirm, browse }) {
   return new Promise(resolve => {
     const el = openModal({ title, lede,
-      body: `<div class="field"><label>${label}</label><div class="row" style="flex-wrap:nowrap"><input class="input mono" id="pm-path" value="${esc(value || "")}">
-        ${browse ? `<button class="btn" data-ro-ok id="pm-browse">Browse…</button>` : ""}</div></div>`,
-      footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="pm-go">${esc(confirm)}</button>` });
+      body: html`<div class="field"><label>${label}</label><div class="row" style="flex-wrap:nowrap"><input class="input mono" id="pm-path" value="${value || ""}">
+        ${browse ? html`<button class="btn" data-ro-ok id="pm-browse">Browse…</button>` : ""}</div></div>`,
+      footer: html`<button class="btn" data-close>Cancel</button><button class="btn primary" id="pm-go">${confirm}</button>` });
     closeModal._pending = () => resolve(null);
     el.querySelector("#pm-go").addEventListener("click", () => { const v = el.querySelector("#pm-path").value.trim(); closeModal._pending = null; closeModal(); resolve(v || null); });
     el.querySelector("#pm-browse")?.addEventListener("click", async () => {
@@ -282,10 +282,10 @@ function pathModal({ title, lede, label, value, confirm, browse }) {
 // what was already typed.
 function newProjectModal(name, root) {
   const el = openModal({ title: "New project", lede: "One project is one folder; the book's own name is used inside it.",
-    body: `<div class="field"><label>Project name</label><input class="input" id="np-name" value="${esc(name)}" placeholder="e.g. The Long Watch"></div>
-      <div class="field" style="margin-top:10px"><label>Where it lives</label><div class="row" style="flex-wrap:nowrap"><input class="input mono" id="np-root" value="${esc(root)}"><button class="btn" data-ro-ok id="np-browse">Browse…</button></div></div>
+    body: html`<div class="field"><label>Project name</label><input class="input" id="np-name" value="${name}" placeholder="e.g. The Long Watch"></div>
+      <div class="field" style="margin-top:10px"><label>Where it lives</label><div class="row" style="flex-wrap:nowrap"><input class="input mono" id="np-root" value="${root}"><button class="btn" data-ro-ok id="np-browse">Browse…</button></div></div>
       <div class="note warn" id="np-error"></div>`,
-    footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="np-go">Create</button>` });
+    footer: html`<button class="btn" data-close>Cancel</button><button class="btn primary" id="np-go">Create</button>` });
   el.querySelector("#np-name").focus();
   el.querySelector("#np-browse").addEventListener("click", async () => {
     const typed = el.querySelector("#np-name").value, at = el.querySelector("#np-root").value;
@@ -313,15 +313,15 @@ function deleteProjectModal(chosen) {
   if (!others.length) return;
   const pick = others.find(p => p.path === chosen) || others[0];
   const el = openModal({ title: "Delete a project", lede: "Removes the project's folder from the disk: book text, notes, characters, scripts, voices, audio and exports. There is no undo.",
-    body: `<div class="field"><label>Project</label><select class="input" id="dp-path">${others.map(p =>
-        `<option value="${esc(p.path)}"${p === pick ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
-      <p class="note mono" id="dp-where">${esc(pick.path)}</p>
+    body: html`<div class="field"><label>Project</label><select class="input" id="dp-path">${others.map(p =>
+        html`<option value="${p.path}"${p === pick ? html` selected` : ""}>${p.name}</option>`)}</select></div>
+      <p class="note mono" id="dp-where">${pick.path}</p>
       <p class="note warn" id="dp-size">Measuring…</p>
-      <div class="field" style="margin-top:12px"><label>Type the name to confirm: <b id="dp-name" style="text-transform:none">${esc(pick.name)}</b></label>
+      <div class="field" style="margin-top:12px"><label>Type the name to confirm: <b id="dp-name" style="text-transform:none">${pick.name}</b></label>
         <input class="input" id="dp-confirm" autocomplete="off" spellcheck="false"></div>
       <div class="note warn" id="dp-error"></div>
       <p class="note">The loaded project is not listed -- open another one first to delete it.</p>`,
-    footer: `<button class="btn" data-close>Cancel</button><button class="btn danger" id="dp-go" disabled>Delete for good</button>` });
+    footer: html`<button class="btn" data-close>Cancel</button><button class="btn danger" id="dp-go" disabled>Delete for good</button>` });
   const go = el.querySelector("#dp-go"), typed = el.querySelector("#dp-confirm");
   const arm = () => { go.disabled = typed.value.trim() !== pick.name; };
   typed.addEventListener("input", arm);
@@ -398,13 +398,13 @@ async function migrationBanner() {
   let plan;
   try { plan = await api("/api/projects/migration-plan"); } catch { banner.classList.add("hidden"); return; }
   banner.classList.remove("hidden");
-  $("#migrate-text").innerHTML = `<b>This book is still spread across ${plan.moves.length} folders.</b> ${(plan.total_bytes / 1e9).toFixed(1)} GB would move into <code>${esc(plan.project_dir)}</code>.`;
+  $("#migrate-text").innerHTML = html`<b>This book is still spread across ${plan.moves.length} folders.</b> ${(plan.total_bytes / 1e9).toFixed(1)} GB would move into <code>${plan.project_dir}</code>.`;
   $("#migrate-review").onclick = async () => {
     const el = openModal({ title: "Move this book into one project folder", wide: true,
       lede: "Nothing is regenerated and nothing is deleted -- the two shared TTS folders are renamed aside, not emptied, so every other book stays where it is. The TTS containers restart at the end.",
-      body: `<dl class="kv small" style="grid-template-columns:200px 1fr">${plan.moves.map(m => `<dt>${esc(m.what)}</dt><dd class="mono" style="overflow-wrap:anywhere">${esc(m.from)}</dd>`).join("")}</dl>
-        ${plan.problems.length ? `<div class="callout warn" style="margin-top:10px"><div class="body"><b>Blocked:</b> ${esc(plan.problems.join("; "))}</div></div>` : ""}`,
-      footer: `<button class="btn" data-close>Not now</button><button class="btn primary" id="mg-go" ${plan.problems.length ? "disabled" : ""}>Move it</button>` });
+      body: html`<dl class="kv small" style="grid-template-columns:200px 1fr">${plan.moves.map(m => html`<dt>${m.what}</dt><dd class="mono" style="overflow-wrap:anywhere">${m.from}</dd>`)}</dl>
+        ${plan.problems.length ? html`<div class="callout warn" style="margin-top:10px"><div class="body"><b>Blocked:</b> ${plan.problems.join("; ")}</div></div>` : ""}`,
+      footer: html`<button class="btn" data-close>Not now</button><button class="btn primary" id="mg-go" ${plan.problems.length ? "disabled" : ""}>Move it</button>` });
     el.querySelector("#mg-go").addEventListener("click", async () => {
       closeModal();
       try {
@@ -426,11 +426,11 @@ function gpuName(g) {
 function renderStatus(s) {
   if (s.services) app.services = s.services;
   const gpus = s.gpus?.length ? s.gpus : (s.vram ? [{ name: "GPU", ...s.vram }] : []);
-  $("#gpus").innerHTML = gpus.map(g => {
+  $("#gpus").innerHTML = joinHtml(gpus.map(g => {
     const p = g.total ? Math.round((g.used / g.total) * 100) : 0;
-    return `<div class="gpu"><div class="l"><span>${esc(gpuName(g))}</span><b>${(g.used / 1024).toFixed(1)} / ${Math.round(g.total / 1024)} GB</b></div>
+    return html`<div class="gpu"><div class="l"><span>${gpuName(g)}</span><b>${(g.used / 1024).toFixed(1)} / ${Math.round(g.total / 1024)} GB</b></div>
       <div class="meter"><i style="width:${p}%;${p > 85 ? "background:var(--danger)" : ""}"></i></div></div>`;
-  }).join("");
+  }), "");
   $("#dot-llm").className = "dot " + (s.llm_model ? "busy" : "ok");
   $("#st-llm").textContent = s.llm_model ? "loaded" : "idle";
   $("#st-llm").parentElement.title = s.llm_model ? `Resident: ${s.llm_model}` : "No model loaded";
@@ -441,7 +441,7 @@ function renderStatus(s) {
   const stale = s.code_stale;
   const banner = $("#stale-banner");
   if (stale && banner.dataset.dismissed !== stale.message) {
-    $("#stale-text").innerHTML = `<b>Code changed on disk.</b> ${esc(stale.message)}`;
+    $("#stale-text").innerHTML = html`<b>Code changed on disk.</b> ${stale.message}`;
     banner.classList.remove("hidden");
   } else if (!stale) {
     banner.classList.add("hidden");
@@ -470,7 +470,7 @@ function serviceMenu(id, kind) {
   menu.addEventListener("menu-open", () => {
     const llm = kind === "llm";
     const names = (...kinds) => kinds.flatMap(k => (app.services?.[k] || []).map(e => e.service)).join(" + ") || "none";
-    menu.innerHTML = `<div class="mh">${llm ? `LLM · ${names("llm")}` : `TTS · ${app.backend === "breeze" ? names("breeze") : names("tts", "seed_vc")}`}</div>
+    menu.innerHTML = html`<div class="mh">${llm ? `LLM · ${names("llm")}` : `TTS · ${app.backend === "breeze" ? names("breeze") : names("tts", "seed_vc")}`}</div>
       <button data-svc="start"><span>▶</span><span>Start<span class="d">Bring ${llm ? "the LLM containers" : "the audio containers"} back up</span></span></button>
       <button data-svc="stop" class="danger"><span>⟲</span><span>Force-stop<span class="d">${llm ? "Cancel every text job and recreate the containers" : "Restart them, aborting any generation in flight"}</span></span></button>`;
   });
@@ -507,9 +507,9 @@ function renderNotices() {
   const badge = $("#notice-count");
   badge.textContent = n;
   badge.classList.toggle("hidden", !n);
-  $("#notice-menu").innerHTML = `<div class="mh">Needs a look</div>` + (n
-    ? summary.notices.map(x => `<button data-ro-ok data-goto="${x.step}"><span>${x.icon}</span><span>${esc(x.text)}<span class="d">${esc(x.where)}</span></span></button>`).join("")
-    : `<div class="empty-note">Nothing needs a look right now.</div>`);
+  $("#notice-menu").innerHTML = html`<div class="mh">Needs a look</div>${n
+    ? summary.notices.map(x => html`<button data-ro-ok data-goto="${x.step}"><span>${x.icon}</span><span>${x.text}<span class="d">${x.where}</span></span></button>`)
+    : html`<div class="empty-note">Nothing needs a look right now.</div>`}`;
 }
 $("#notice-menu").addEventListener("click", e => {
   const btn = e.target.closest("[data-goto]");
