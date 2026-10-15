@@ -843,8 +843,43 @@ def _requote_text_values(response: str) -> str:
     return _UNQUOTED_TEXT.sub(r'\1"', response)
 
 
+# Values that lost BOTH quotes: `{"i": 205, "text": one of the kids yelled at me.}`
+# next to `{"i": 204, "text": That was our pet!"}` -- Reluctantly Isekai'd,
+# 2026-10-15, the same instruction on a stretch of dialogue fragments; both
+# attempts failed and the chapter's other 16 edits were thrown away with it.
+_EDIT_OBJECT = re.compile(r'\{\s*"i"\s*:\s*(\d+)\s*,\s*"text"\s*:\s*(.*?)\s*\}(?=\s*(?:,|\]))', re.DOTALL)
+
+
+def _salvage_edits(response: str):
+    """The answer read object by object, a "text" value being everything up
+    to its object's closing brace (one quote either side dropped) -- the last
+    resort when neither the answer nor _requote_text_values parses. Only for
+    an array that CLOSES after its last object: a cut-off answer must stay a
+    failure, or the lines after the cut would read as "nothing to change"."""
+    found = list(_EDIT_OBJECT.finditer(response or ""))
+    if not found or "]" not in response[found[-1].end():]:
+        return None
+    out = []
+    for match in found:
+        value = match.group(2)
+        try:
+            text = json.loads(value)
+        except ValueError:
+            text = None
+        if not isinstance(text, str):
+            text = value[1:] if value.startswith('"') else value
+            text = (text[:-1] if text.endswith('"') and not text.endswith('\\"') else text).replace('\\"', '"')
+        out.append({"i": int(match.group(1)), "text": text})
+    return out
+
+
 class BatchFailed(RuntimeError):
     """A rewrite batch got no usable answer from the LLM."""
+
+
+# The second try of a batch that got no usable answer on a think-off run
+# (run_all sets it aside and retries it after the other batches).
+RETRY_EFFORT = "low"
 
 
 def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = "both", progress_callback=None):
@@ -866,6 +901,8 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
         parsed = llm.parse_json_array(response)
         if parsed is None and response:
             parsed = llm.parse_json_array(_requote_text_values(response))
+        if parsed is None and response:
+            parsed = _salvage_edits(response)
         return parsed
 
     outcome = {}
@@ -899,7 +936,8 @@ def _run_batch(lines, batch, instruction, reasoning_effort, model, scope: str = 
         # to change": returned as {} it counted the chapter as done with no
         # edits and recorded it in _covered.json (#71's failure again).
         # enhance_lines counts the exception as a failed batch.
-        raise BatchFailed(f"no usable answer for lines {batch[0]}-{batch[-1]}")
+        raise BatchFailed(f"no usable answer for lines {batch[0]}-{batch[-1]}"
+                          + (f" -- {outcome['error']}" if outcome.get("error") else ""))
     if not edits:
         return {}, None, []
 
@@ -947,16 +985,19 @@ class _Chapter:
         self.changes, self.rejected = {}, []
         self.seen = self.refused = self.failed = 0
         self.refusal_text = None
+        self.errors = []            # why each failed batch failed, in words
 
     def add(self, future) -> None:
         self.left -= 1
         self.seen += 1
         try:
             batch_changes, refusal, batch_rejected = future.result()
-        except Exception:
+        except Exception as e:
             # Counted, not swallowed: a chapter with a failed batch is not a
-            # chapter that "needed no changes" (issue #71).
+            # chapter that "needed no changes" (issue #71). Its reason is kept
+            # too -- the summary said only "part of them failed" (2026-10-15).
             self.failed += 1
+            self.errors.append(str(e) or type(e).__name__)
             return
         self.changes.update(batch_changes)
         self.rejected.extend(batch_rejected)
@@ -967,7 +1008,8 @@ class _Chapter:
 
     def result(self) -> dict:
         return {"changes": self.changes, "refused_batches": self.refused, "batches": self.seen,
-                "refusal_text": self.refusal_text, "failed_batches": self.failed, "rejected": self.rejected}
+                "refusal_text": self.refusal_text, "failed_batches": self.failed, "errors": self.errors,
+                "rejected": self.rejected}
 
 
 def _refusal_settled(refused: int, seen: int) -> bool:
@@ -1077,8 +1119,8 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
         _write_applied(vault_path, book_name, "pending", scope, applied)
     _record_completed()
 
-    tally = {"chapters": [], "total": 0, "incomplete": [], "rejected": 0, "refused": 0, "batches": 0,
-             "refusal_sample": None, "finished": 0}
+    tally = {"chapters": [], "total": 0, "incomplete": [], "incomplete_reasons": {}, "rejected": 0, "refused": 0,
+             "batches": 0, "refusal_sample": None, "finished": 0}
 
     def cancelled() -> bool:
         return cancel_event is not None and cancel_event.is_set()
@@ -1104,10 +1146,13 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
             # replace the accepted one wholesale and lose the edits in those
             # lines, so the chapter is left out of this run entirely.
             tally["incomplete"].append(label)
+            reason = (result["errors"] or [None])[0] or (f"refused: {result['refusal_text']}"
+                                                         if result["refusal_text"] else "no reason given")
+            tally["incomplete_reasons"][label] = reason[:300]
             if progress_callback:
                 progress_callback({"message": f"[{step}/{len(todo)}] {label}: "
                                               f"{result['failed_batches'] + result['refused_batches']} batch(es) "
-                                              f"failed or were refused -- chapter left as it was.",
+                                              f"failed or were refused -- chapter left as it was. {reason[:300]}",
                                    "current": len(skipped) + step, "total": len(covered), "unit_done": label})
             return
         changes = chapter.changes
@@ -1160,31 +1205,57 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                 yield label, chapter, batch
 
     source, in_flight = batches(), {}
+    # A batch with no usable answer is set aside, not failed: the run carries
+    # on, and once every other batch is out the set-aside ones go once more,
+    # with thinking on (a think-off run is where the model mangles its own
+    # JSON -- Reluctantly Isekai'd 2026-10-15, one batch failed twice think-off
+    # and passed think-on). Its chapter waits for that retry; only a second
+    # failure leaves the chapter as it was.
+    retry_effort = RETRY_EFFORT if reasoning_effort in (None, "none") else reasoning_effort
+    retry, retry_announced = [], False
     seen = refused = 0
     first_refusal = stop_note = None
     refused_run = False
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
         def fill() -> None:
-            nonlocal stop_note
+            nonlocal stop_note, retry_announced
             while len(in_flight) < max(1, workers):
                 if cancelled():
                     stop_note = "Cancelled -- not processing further chapters."
                     return
                 item = next(source, None)
-                if item is None:
-                    return
+                retried = item is None
+                if retried:
+                    if not retry:
+                        return
+                    if not retry_announced and progress_callback:
+                        progress_callback({"message": f"Retrying {len(retry)} failed batch(es) once more, "
+                                                      f"thinking {retry_effort}."})
+                    retry_announced = True
+                    item = retry.pop(0)
                 label, chapter, batch = item
                 future = executor.submit(_run_batch, chapter.lines, batch, chapter.instruction,
-                                         reasoning_effort, model, scope, progress_callback=progress_callback)
-                in_flight[future] = (label, chapter)
+                                         retry_effort if retried else reasoning_effort, model, scope,
+                                         progress_callback=progress_callback)
+                in_flight[future] = (label, chapter, batch, retried)
 
         fill()
         while in_flight:
             done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
             for future in done:
-                label, chapter = in_flight.pop(future)
-                refused_before = chapter.refused
+                label, chapter, batch, retried = in_flight.pop(future)
+                if not retried and not future.cancelled() and isinstance(future.exception(), BatchFailed):
+                    retry.append((label, chapter, batch))
+                    if progress_callback:
+                        progress_callback({"message": f"  {label}: {future.exception()} -- set aside, retried "
+                                                      f"after the other batches with thinking {retry_effort}."})
+                    continue
+                refused_before, failed_before = chapter.refused, chapter.failed
                 chapter.add(future)
+                if retried and chapter.failed > failed_before:
+                    chapter.errors[-1] = f"failed again on the retry (thinking {retry_effort}): {chapter.errors[-1]}"
+                elif retried and progress_callback:
+                    progress_callback({"message": f"  {label}: lines {batch[0]}-{batch[-1]} answered on the retry."})
                 seen += 1
                 if progress_callback and chapter.left:
                     # The chapter's share of the job bar while it is in flight.
@@ -1236,7 +1307,7 @@ def run_all(vault_path: Path, book_name: str, labels: list, *,
                                           f"them failed: {', '.join(incomplete[:10])}. Run the pass again for them."})
         progress_callback({"message": f"Done: {total} line(s) rewritten across {len(chapters)} chapter(s). Review the diff, then Accept."})
     return {"chapters": chapters, "total_changes": total, "refused": False,
-            "incomplete": incomplete, "rejected": rejected_total,
+            "incomplete": incomplete, "incomplete_reasons": tally["incomplete_reasons"], "rejected": rejected_total,
             "refused_batches": refused_batches, "total_batches": total_batches,
             "refusal_text": refusal_sample, "skipped": len(skipped)}
 

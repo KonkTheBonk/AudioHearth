@@ -1346,7 +1346,8 @@ async function rwClick(e) {
       : payload?.status === "done" ? { warn: !!(r.refused_batches || (r.incomplete || []).length || r.rejected), html: [
           `${r.total_changes} lines rewritten across ${(r.chapters || []).length} chapters.` + (r.skipped ? ` ${r.skipped} chapters already had this pass and were skipped.` : ""),
           r.refused_batches ? `<b>Partly refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, so parts of the book were left unchanged -- the diff will look fine, it will just be incomplete.` : "",
-          (r.incomplete || []).length ? `<b>${r.incomplete.length} chapters were left as they were</b> because part of them failed: ${esc(r.incomplete.slice(0, 10).join(", "))}. Run the pass again for them.` : "",
+          (r.incomplete || []).length ? `<b>${r.incomplete.length} chapter${r.incomplete.length === 1 ? " was" : "s were"} left as ${r.incomplete.length === 1 ? "it was" : "they were"}</b> because part of ${r.incomplete.length === 1 ? "it" : "them"} failed: ${esc(r.incomplete.slice(0, 10).join(", "))}. Run the pass again for ${r.incomplete.length === 1 ? "it" : "them"}.${
+            r.incomplete.slice(0, 5).filter(l => r.incomplete_reasons?.[l]).map(l => `<div class="small muted mono" style="margin-top:4px">${esc(l)}: ${esc(r.incomplete_reasons[l])}</div>`).join("")}` : "",
           r.rejected ? `${r.rejected} rewrites were refused because they dropped words, answered for the wrong line or added brackets; those lines keep their text.` : "",
         ].filter(Boolean).join("<br>") } : null;
     await rwRefresh(); draw();
