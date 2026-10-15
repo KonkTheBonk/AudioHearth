@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "release": "0.4.16",
+ "release": "0.4.17",
  "app_version": "0.3.10",
  "images": [
   {
@@ -8,9 +8,9 @@
    "kind": "studio",
    "vendor": null,
    "port": 8000,
-   "tag": "studio-cf57f62",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:867787ca7cbbce72c07608a3780564dcdfb8068c34a6ae6758dc4e5d18537926",
-   "size": 2558020962,
+   "tag": "studio-38cdcf0",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:6b6bad815c99d78ecfdef95c95e99f39c2071aedee6a1242bec749e7cdc8cd99",
+   "size": 2654478735,
    "models": []
   },
   {
@@ -19,9 +19,9 @@
    "vendor": "nvidia",
    "port": 7860,
    "vram_gib": 7.7,
-   "tag": "breeze-tts-cuda-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:6f19e92863da4fc441558ba8459a9fc59fd44854a16229ddeb54c6973557be73",
-   "size": 8865026907,
+   "tag": "breeze-tts-cuda-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:54918e37b043524f7164dfd00b5fb1ed4b2fd9e2e98e0287a86982826cd56348",
+   "size": 8979722734,
    "torch": {
     "torch": "2.9.1+cu128",
     "cuda": "12.8",
@@ -47,9 +47,9 @@
    "vendor": "amd",
    "port": 7860,
    "vram_gib": 7.7,
-   "tag": "breeze-tts-rocm-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:670c63c4d0c1aab1ee4d52b4009d7286bb17de5b3b6e363560f942c1cc6e947f",
-   "size": 7797062776,
+   "tag": "breeze-tts-rocm-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:7fae33a8694f9c4cbf9a572a51802b49ae1a9d05ad5c7cf5d5bbaa60ddea07d9",
+   "size": 7804296409,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
     "cuda": null,
@@ -69,9 +69,9 @@
    "vendor": "nvidia",
    "port": 8090,
    "vram_gib": 7,
-   "tag": "qwen3-tts-cuda-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:a537e9cf31969f27a27510b7788c16436c8490afa3682389756977defcc1d071",
-   "size": 9113448227,
+   "tag": "qwen3-tts-cuda-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:ecb768a4a2bc69a46df040ef6e60f8e8dec9678f5128ce25b30f3579eca048e2",
+   "size": 9224375734,
    "torch": {
     "torch": "2.9.1+cu128",
     "cuda": "12.8",
@@ -98,9 +98,9 @@
    "vendor": "amd",
    "port": 8090,
    "vram_gib": 7,
-   "tag": "qwen3-tts-rocm-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:83c015273671e140d5e254983401c95191d1d5c65fb358ee0e4df278a37d8515",
-   "size": 7616043180,
+   "tag": "qwen3-tts-rocm-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:26c25884ff3dcbc7a9ee4b10f75112efd0dea5a30890740ff237bf72141a6711",
+   "size": 7623276300,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
     "cuda": null,
@@ -121,9 +121,9 @@
    "vendor": "nvidia",
    "port": 8091,
    "vram_gib": 5,
-   "tag": "seed-vc-cuda-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:eef976c5828bf228a7a0cb9626e0b353091558698f13fdcb0f47d9ec49b0718b",
-   "size": 9054801227,
+   "tag": "seed-vc-cuda-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:21cec0292588d0fd50146e5b5524e4560c4fa5b9fae713af9fe1f259013ee445",
+   "size": 9171217372,
    "torch": {
     "torch": "2.4.0",
     "cuda": "12.4",
@@ -149,9 +149,9 @@
    "vendor": "amd",
    "port": 8091,
    "vram_gib": 5,
-   "tag": "seed-vc-rocm-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:63101c8970e66c2b7bfc45f14f348615a6173af2f13e3023cfbed610b53af478",
-   "size": 7739715279,
+   "tag": "seed-vc-rocm-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:2ff3dcf1490a45cf1b6921df8dbc70e22f400708067e61954e1537d19aa86b30",
+   "size": 7746949427,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
     "cuda": null,
@@ -171,9 +171,9 @@
    "port": 8080,
    "min_driver": 580,
    "vram_gib": 7,
-   "tag": "llm-cuda-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:0c65392f27416e0154f64feb8df0b9b20aef27dc15c14dd71dc04659377a56b3",
-   "size": 3324523490,
+   "tag": "llm-cuda-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:6c10fbbbdc91775b9296ff86c25ed4aed75f16d00048ce9c1cf77aea34990497",
+   "size": 3324537314,
    "models": [
     "gemma-4-12b-qat"
    ]
@@ -184,9 +184,9 @@
    "vendor": "amd",
    "port": 8080,
    "vram_gib": 7,
-   "tag": "llm-rocm-357813b",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:c493214bd38a4609026aaedf249c586ede01af0870c0a574c1b6ee8dacb26a83",
-   "size": 22871692143,
+   "tag": "llm-rocm-22432f1",
+   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:ba4fc577e9b3cb54bcb8d3229f3c01b27006b61e6ba4f6afe9ff06e9b0fd697f",
+   "size": 22871705967,
    "models": [
     "gemma-4-12b-qat"
    ]
