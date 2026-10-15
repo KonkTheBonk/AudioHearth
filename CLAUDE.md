@@ -574,7 +574,9 @@ invisibly in a running server, and long jobs are exactly where that hurts.
 - **Rewrite passes:** ONE queue for the whole run (2026-10-10; a per-chapter pool left the workstation idle while the
   laptop finished each chapter's last batch); refusal abort is run-wide. The user's instruction can reach the SCAFFOLD
   (think-off: "remove brackets/quotes" -> bare `RONALD text` echoes, JSON strings missing their opening quote):
-  `strip_echoed_prefix(before=)` + `_requote_text_values` undo it. `_covered.json` lists only chapters a run COMPLETED (#71); `validation.rewrite_problems`
+  `strip_echoed_prefix(before=)` + `_requote_text_values` undo it (`_salvage_edits` when values lost BOTH quotes,
+  2026-10-15). A BatchFailed batch is set aside and retried ONCE after the queue drains, thinking `RETRY_EFFORT` on a
+  think-off run; the reason travels (`outcome["error"]` -> BatchFailed -> `incomplete_reasons`). `_covered.json` lists only chapters a run COMPLETED (#71); `validation.rewrite_problems`
   (>4 words dropped with nothing in their place, or reads like a neighbouring line) is checked at generation AND in
   `flatten()` (#46). Substitutions must keep passing -- calibrated on Brightblade's 444 accepted entries.
   RUNAWAY (#80): the model writes a correct array, then rambles to the token cap. `llm._embedded_json` takes the first

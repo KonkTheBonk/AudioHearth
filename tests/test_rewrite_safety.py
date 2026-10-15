@@ -95,6 +95,35 @@ def test_a_chapter_with_a_failed_or_refused_batch_is_left_as_it_was():
         assert kept.is_file(), f"{failure}: a chapter that got no answer lost its accepted edit"
 
 
+def test_a_failed_batch_is_retried_after_the_others_with_thinking_on():
+    """The user's rule (2026-10-15): a batch with no usable answer does not hold
+    the run up; it is set aside and retried once, thinking on, after every
+    other batch. Only a second failure leaves its chapter as it was."""
+    for passes_on_retry in (True, False):
+        vault = _project({"1": ["Feck, one."], "2": ["Feck, two."]})
+        calls = []
+
+        def batch(lines, b, instruction, effort, model, scope="both", **_):
+            text = lines[0]["text"]
+            calls.append((text, effort))
+            if text == "Feck, one." and (effort == "none" or not passes_on_retry):
+                raise se.BatchFailed("no usable answer for lines 0-0 -- enhance: response did not parse")
+            return {"0": {"base_sha": se._text_sha(text), "before": text, "after": text.replace("Feck", "Darn"),
+                          "speaker": "NARRATOR"}}, None, []
+        restore = _stub_batches(batch)
+        try:
+            result = se.run_all(vault, BOOK, ["1", "2"], reasoning_effort="none")
+        finally:
+            restore()
+        assert calls == [("Feck, one.", "none"), ("Feck, two.", "none"), ("Feck, one.", "low")], calls
+        if passes_on_retry:
+            assert result["incomplete"] == [] and result["total_changes"] == 2, result
+        else:
+            assert result["incomplete"] == ["1"] and result["total_changes"] == 1, result
+            assert result["incomplete_reasons"]["1"].startswith("failed again on the retry (thinking low): "
+                                                                "no usable answer"), result["incomplete_reasons"]
+
+
 def test_a_completed_chapter_with_no_changes_still_retracts():
     vault = _project({"1": ["Feck, one."]})
     old = _accepted(vault, "1", "Feck, one.", "Darn, one.")
@@ -279,6 +308,48 @@ def test_instructions_that_reach_the_scaffold_are_undone():
         "2": "Ronald here, HP three out of ten.",      # the line itself starts with the name: kept
         "3": "He waved!",
     }, changes
+
+
+def test_text_values_that_lost_both_quotes_are_still_read():
+    """Reluctantly Isekai'd, 2026-10-15: one batch answered twice with values
+    missing one or both of their quotes; the chapter failed with no reason
+    shown. Read object by object -- but never a cut-off answer."""
+    lines = [{"speaker": "KID", "text": "\u201cThat was our pet!\u201d"},
+             {"speaker": "NARRATOR", "text": "\u201cone of the kids yelled at me.\u201d"},
+             {"speaker": "KID", "text": "We were playing!"}]
+    answer = ('```json [ {"i": 0, "text": That was our pet!"}, {"i": 1, "text": one of the kids yelled at me.}, '
+              '{"i": 2, "text": "We were playing!"} ]```')
+    restore = _answer(answer)
+    try:
+        changes, refusal, rejected = se._run_batch(lines, [0, 1, 2], "remove quotation marks", "none", None)
+    finally:
+        restore()
+    assert refusal is None and not rejected, (refusal, rejected)
+    assert {i: c["after"] for i, c in changes.items()} == {
+        "0": "That was our pet!", "1": "one of the kids yelled at me."}, changes
+    assert se._salvage_edits(answer[:answer.index('{"i": 2')]) is None, "a cut-off answer stays a failure"
+    assert se._salvage_edits('[{"i": 3, "text": "He said \\"no\\"."}]') == [{"i": 3, "text": 'He said "no".'}]
+
+
+def test_a_failed_batch_says_why():
+    """The summary said only "part of them failed"; the reason is now carried."""
+    lines = [{"speaker": "KID", "text": "Hi."}]
+    restore = _answer("Sure! Here you go: nothing parseable")
+    try:
+        try:
+            se._run_batch(lines, [0], "remove quotation marks", "none", None)
+            assert False, "must fail"
+        except se.BatchFailed as e:
+            assert "no usable answer for lines 0-0" in str(e), e
+    finally:
+        restore()
+    chapter = se._Chapter(lines, "x")
+
+    class Failed:
+        def result(self):
+            raise se.BatchFailed("no usable answer for lines 0-0 -- enhance: response did not parse")
+    chapter.add(Failed())
+    assert chapter.result()["errors"] == ["no usable answer for lines 0-0 -- enhance: response did not parse"]
 
 
 def test_an_already_accepted_lossy_rewrite_is_not_applied():

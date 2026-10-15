@@ -72,12 +72,31 @@ def test_a_capped_answer_with_nothing_usable_is_not_retried_unchanged():
     try:
         outcome = {}
         assert llm.chat_with_retry("p", 100, 2, "t", llm.parse_json_array, stop_on_truncation=True, outcome=outcome) is None
-        assert len(chat.prompts) == 1 and outcome == {"truncated": True}
+        assert len(chat.prompts) == 1 and outcome["truncated"] is True and "100-token cap" in outcome["error"], outcome
         # Without the option every stage keeps its old retry.
         chat = Chat(("Let me think [1] [2]", True), ("[]", False))
         llm.chat = chat
         assert llm.chat_with_retry("p", 100, 2, "t", llm.parse_json_array) == []
         assert len(chat.prompts) == 2
+    finally:
+        restore()
+
+
+def test_a_batch_that_never_parses_says_why():
+    """The rewrite pass reported "part of them failed" and nothing more
+    (Reluctantly Isekai'd, 2026-10-15); the reason now reaches BatchFailed."""
+    chat = Chat(("I cannot format this.", False), ("Still not JSON.", False))
+    restore = _patched(chat)
+    try:
+        outcome = {}
+        assert llm.chat_with_retry("p", 100, 2, "t", llm.parse_json_array, outcome=outcome) is None
+        assert "did not parse on attempt 2/2 -- Still not JSON." in outcome["error"], outcome
+        llm.chat = Chat(("not json", False), ("still not", False))
+        try:
+            se._run_batch(LINES, [0, 1], "Make the questions questions.", "none", None)
+            assert False, "must fail"
+        except se.BatchFailed as e:
+            assert "did not parse on attempt 2/2 -- still not" in str(e), e
     finally:
         restore()
 

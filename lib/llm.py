@@ -1151,8 +1151,14 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
     parse is not retried -- the same prompt runs away the same way, at the
     full cap each time (issue #80: ~5 minutes per attempt on a rewrite batch).
     `outcome` (a dict, if given) then gets "truncated": True, so the caller
-    can change the request instead (the rewrite pass splits the batch).
+    can change the request instead (the rewrite pass splits the batch). It
+    also gets "error": why the last attempt failed, in words, so a caller that
+    gives up can say why (the rewrite pass said only "part of them failed").
     """
+    def failed(note):
+        if outcome is not None:
+            outcome["error"] = note.strip()
+
     # Before spending retries: a name the router does not serve can never
     # succeed, and the resulting silent fallback is far more expensive to
     # diagnose than a loud failure here.
@@ -1189,9 +1195,15 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
             if _abort_generation != generation:
                 raise Aborted(f"{label}: the LLM was force-stopped") from e
             if is_context_exceeded_error(e):
-                print(f"  {label}: prompt too large for the model's context window ({len(prompt)} chars) -- {e}")
+                note = f"  {label}: prompt too large for the model's context window ({len(prompt)} chars) -- {e}"
+                failed(note)
+                if chat_kwargs.get("progress_callback"):
+                    chat_kwargs["progress_callback"]({"message": note, "api_error": True})
+                else:
+                    print(note)
                 return None
             note = f"  {label}: API error on attempt {attempt + 1}/{max_retries}: {e!r}"
+            failed(note)
             if chat_kwargs.get("progress_callback"):
                 chat_kwargs["progress_callback"]({"message": note, "api_error": True})
             else:
@@ -1204,6 +1216,7 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
             parsed = parse_fn(response)
         except Rejected as e:
             note = f"  {label}: answer rejected on attempt {attempt + 1}/{max_retries} -- {e}"
+            failed(note)
             if chat_kwargs.get("progress_callback"):
                 chat_kwargs["progress_callback"]({"message": note, "parse_failure": True})
             else:
@@ -1214,6 +1227,7 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
         if truncated and stop_on_truncation:
             note = (f"  {label}: the answer ran to the {max_tokens}-token cap with nothing usable in it -- "
                     f"not retried unchanged")
+            failed(note)
             if chat_kwargs.get("progress_callback"):
                 chat_kwargs["progress_callback"]({"message": note, "parse_failure": True})
             else:
@@ -1233,6 +1247,7 @@ def chat_with_retry(prompt: str, max_tokens: int, max_retries: int, label: str, 
         snippet = " ".join((response or "").split())[:200] or "(empty response)"
         note = (f"  {label}: response did not parse on attempt "
                 f"{attempt + 1}/{max_retries} -- {snippet}")
+        failed(note)
         if chat_kwargs.get("progress_callback"):
             chat_kwargs["progress_callback"]({"message": note, "parse_failure": True})
         else:
