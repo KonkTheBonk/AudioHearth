@@ -50,15 +50,21 @@ after reading several modules.
   `run.sh` and `web/server.py` put `lib/` on `sys.path`; `pyproject.toml` declares `py-modules = []`
   precisely so setuptools does not try to package it.
 - `web/server.py` — one large FastAPI app (~3.6k lines). Endpoints are thin; the logic is in `lib/`.
-- `web/static/` — vanilla JS, no build step. The default UI (`/`) is `web/static/v2/`: ES modules served from `/ui/` with
-  `Cache-Control: no-cache` (an import can't carry a ?v= stamp). The classic UI (`index.html`, `app.js`) is kept at `/v2`
-  with an mtime-stamped cache-buster. Frontend edits need only a reload, never a restart. Fonts are local
-  (`v2/fonts/fonts.css`, linked by both UIs) so the desktop app works offline.
+- `web/static/` — vanilla JS, no build step. The UI (`/`) is `web/static/v2/`: ES modules served from `/ui/` with
+  `Cache-Control: no-cache` (an import can't carry a ?v= stamp). Frontend edits need only a reload, never a restart.
+  Fonts are local (`v2/fonts/fonts.css`) so the desktop app works offline. The classic UI (`web/classic/`) is OFF
+  (2026-10-15, #30): served at `/v2` only with `AUDIOBOOK_CLASSIC_UI=1`, left out of the studio image unless built with
+  `--build-arg CLASSIC_UI=1`; it is not maintained.
+  MARKUP IS BUILT WITH html`` (`core.js`, #30): it escapes every ${} unless the value is itself html``/`raw()`, so a
+  value is text by default. Lists render as arrays (no `.join("")`); `joinHtml(items, sep)` where a separator or a
+  `|| fallback` is needed. `+` or `.join()` turns html back into TEXT (escaped by the next template: tags on screen);
+  `esc()` inside html`` escapes twice. `tests/test_html_escaping.py` checks the source for all of these (tests/jslex.py).
+  Every response carries a CSP (`access.SECURITY_HEADERS`: `script-src 'self'`) -- no inline script, no on*= handler.
 - `desktop/` — Electron shell (step 1 of local/Deploy_Plan.md): shows the web UI from 127.0.0.1:8000, attaches to a
   running server or starts `./run.sh` itself (bash wrapper closes inherited fds), finds its server via `/api/identity`
   (`pid`, `jobs`, `busy`). `src/backend.js` has no Electron import (`npm test` = node --test, random ports). Test hooks
-  `AUDIOBOOK_DESKTOP_*` are inert when packaged. Electron does not implement `window.prompt` -- the classic UI uses
-  `askText()`. From a VS Code terminal unset `ELECTRON_RUN_AS_NODE` (npm start does). Electron's single-instance lock
+  `AUDIOBOOK_DESKTOP_*` are inert when packaged. Electron does not implement `window.prompt` (the classic UI used
+  `askText()`). From a VS Code terminal unset `ELECTRON_RUN_AS_NODE` (npm start does). Electron's single-instance lock
   can let two near-simultaneous launches through; `instance.lock` (O_EXCL, rename-aside takeover) is what stops them.
   Headless E2E: `--ozone-platform=headless` segfaults; run inside `kwin_wayland --virtual --socket <name>`.
   Container CONTROLLER (2026-10-07, `src/controller.js`): in stack mode the app serves a unix socket
@@ -596,8 +602,7 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   itself starts that way; any other edit's text is used EXACTLY as stored (whitespace too -- a changed text is a new
   chunk hash, a re-render). Files never rewritten; counted as `echoed` in the rewrite status. Brightblade: 0 of 444 change.
 - **Incremental rewrite pass** (2026-10-10): `script/patches/<scope>/{pending,accepted}/_applied.json` = {label: instruction_sha (of THAT chapter's built instruction), source_sha (lines read; Breeze = flattened accepted both)}. Pending entries are written with `_covered.json`, merged into accepted on `accept()`, dropped on `reject()` (which now also drops `_covered.json`) and `discard_all()`. `plan()` skips matching chapters; `rerun_all` / request `all` runs everything. Books without a ledger run in full once. A completed pass with NO edits is
-  still reviewable (status `pending.completed` / `pending.retracts`; UI rule in `v2/js/rewrite_review.js`, mirrored in
-  app.js): Accept records it (and retracts those chapters' older accepted edits), so it is never auto-accepted.
+  still reviewable (status `pending.completed` / `pending.retracts`; UI rule in `v2/js/rewrite_review.js`): Accept records it (and retracts those chapters' older accepted edits), so it is never auto-accepted.
 - **EPUB:** `extract_epub` walks `book.spine` and matches TOC on the full path (#65/#66).
 
 ## Working in this repo
@@ -617,6 +622,8 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   guard and returns False when no `Origin` header is present — a non-browser client simply omits it,
   so this is not an access control. Exposing the UI requires `AUDIOBOOK_PASSWORD` or
   `AUDIOBOOK_LINK_TOKEN` plus `AUDIOBOOK_READ_ONLY=1`; see the docstring at the top of `web/access.py`.
+  A GET's `?name=` is one plain book name that must exist (`server._asked_book`, #57); `_book_dir` refuses anything
+  else and creates nothing when called with `create=False`.
 - `PIPELINE.md` (public) explains how the pipeline is meant to work, step by step. Keep it current when a
   step's behaviour changes; it is short on purpose -- measurements belong in code comments, not there.
 - `local/PROJECT_PLAN.md` (gitignored since 2026-10-03; code comments still cite it as `PROJECT_PLAN.md`)

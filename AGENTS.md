@@ -56,7 +56,7 @@ runs in a worker's PR/commit workflow. Coordinator testing remains isolated and 
 
 ## Load-bearing project invariants
 
-- `web/server.py` is the FastAPI app; `web/static/v2/` is the default vanilla-JS UI; classic UI remains supported.
+- `web/server.py` is the FastAPI app; `web/static/v2/` is the vanilla-JS UI; build markup with `html` from `core.js` (escapes by default). The classic UI (`web/classic/`) is off unless `AUDIOBOOK_CLASSIC_UI=1` and unmaintained.
 - `desktop/` owns Electron and the container controller. `servers/` contains model-server sources and manifests.
   Current deployment separates Studio/model Compose projects. Do not redesign it incidentally during hardening.
 - One project owns its files. Use layout-aware helpers in `projects`, `vault`, `audio_backend`, and `voice_paths`.

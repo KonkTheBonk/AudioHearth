@@ -2,9 +2,9 @@
 // Cast (extract, enrich, review, merge), Script (scene chunking), Speakers,
 // Tiering, Rewrites and Vocal events (Breeze only; after Rewrites, because the
 // events are placed on the rewritten text). Same endpoints as the
-// classic Step 2. Tabs not built yet say so and link to the classic UI.
+// classic Step 2.
 
-import { I, api, app, avatar, closeModal, confirmDialog, esc, log, on, openModal, thinkingDefault, tip, toast } from "../core.js";
+import { I, api, app, avatar, closeModal, confirmDialog, esc, html, joinHtml, log, on, openModal, raw, thinkingDefault, tip, toast } from "../core.js";
 import { attach, start } from "../jobs.js";
 import { reviewState } from "../rewrite_review.js";
 import { confirmRechunk, showScript } from "../shared.js";
@@ -28,19 +28,16 @@ export async function render(container) {
 
 function draw() {
   if (!root?.isConnected) return;
-  const body = BUILT[tab] ? BUILT[tab].draw() : notBuilt();
-  root.innerHTML = `
+  const body = BUILT[tab].draw();
+  root.innerHTML = html`
   <div class="page-head"><div><div class="kicker">Step 2</div><h1>Text processing</h1>
     <p class="lede">Find the cast, write the script, and get it ready for narration.</p></div>
     <div class="head-actions"><button class="btn danger" id="step-fresh" title="Delete this step's work for the book -- cast, notes, scripts -- and start it again">Start fresh…</button></div></div>
   ${breezeCallout()}
-  <div class="tabs">${TABS().map(([id, label]) => `<button class="tab ${tab === id ? "on" : ""}" data-ro-ok data-tab="${id}">${label}</button>`).join("")}</div>
+  <div class="tabs">${TABS().map(([id, label]) => html`<button class="tab ${tab === id ? "on" : ""}" data-ro-ok data-tab="${id}">${label}</button>`)}</div>
   ${body}`;
 }
 
-const notBuilt = () => `<div class="card placeholder"><span class="tag accent">Not in the new UI yet</span>
-  <p>This part of Step 2 still lives in the classic UI. It works on the same project, so anything done there shows up here.</p>
-  <a class="btn primary" href="/v2" target="_blank" rel="noopener">Open the classic UI</a></div>`;
 
 // -- Extend to Breeze ----------------------------------------------------------
 // Text data made before Breeze lacks its fields: a design per character, a
@@ -51,10 +48,10 @@ function breezeCallout() {
   if (app.backend !== "breeze" || !readiness) return "";
   const cast = readiness.cast?.missing_design || 0, lines = readiness.scripts?.lines_missing || 0;
   if (!cast && !lines) return "";
-  return `<div class="callout accent" style="margin-bottom:16px">${I.info}<div class="body"><b>Breeze needs more.</b>
+  return html`<div class="callout accent" style="margin-bottom:16px">${I.info}<div class="body"><b>Breeze needs more.</b>
     ${cast ? `${cast} of ${readiness.cast.total} characters need a Breeze casting: no design yet, a design from before the current casting, or an age or sex that changed since. Their voices are redone on the Voices step. ` : ""}
     ${lines ? `${lines} of ${readiness.scripts.lines_total} script lines, in ${readiness.scripts.chapters_missing} chapters, have no direction of their own and narrate with a default one; extending gives each its own and changes no text or speaker. ` : ""}</div>
-    ${cast ? `<button class="btn sm" id="extend-cast">Cast for Breeze</button>` : ""}${lines ? `<button class="btn sm" id="extend-scripts">Extend scripts</button>` : ""}</div>`;
+    ${cast ? html`<button class="btn sm" id="extend-cast">Cast for Breeze</button>` : ""}${lines ? html`<button class="btn sm" id="extend-scripts">Extend scripts</button>` : ""}</div>`;
 }
 async function loadReadiness() {
   readiness = app.backend === "breeze" ? await api("/api/breeze/readiness").catch(() => null) : null;
@@ -102,21 +99,21 @@ function proposalsCallout() {
   if (!open.length) return "";
   const row = p => {
     const text = p.kind === "narrator"
-      ? `<b>${esc(p.name)}</b>, read from the book: <span class="mono">${esc(p.proposed.sex)}, ${esc(p.proposed.age)}</span> -- ${esc(p.proposed.voice_description)}
+      ? html`<b>${p.name}</b>, read from the book: <span class="mono">${p.proposed.sex}, ${p.proposed.age}</span> -- ${p.proposed.voice_description}
          <span class="small muted">applying it casts the narrator again (Enrich), then Regenerate its voice on the Voices step</span>`
       : p.kind === "identity"
-      ? `<b>${esc(p.name)}</b>: ${esc(p.field)} <span class="mono">${esc(p.current ?? "unknown")}</span> → <span class="mono">${esc(p.proposed)}</span>
+      ? html`<b>${p.name}</b>: ${p.field} <span class="mono">${p.current ?? "unknown"}</span> → <span class="mono">${p.proposed}</span>
          <span class="small muted">${app.backend === "breeze" ? "applying it casts the Breeze voice again" : "applying it redoes the voice profile"}</span>`
-      : p.kind === "duplicate" ? `${p.names.map(n => `<b>${esc(n)}</b>`).join(" and ")} may be one person <span class="small muted">(${esc(p.evidence || "")})</span>`
-      : `New <b>${esc(p.name)}</b> looks like established <b>${esc(p.candidate)}</b> <span class="small muted">(${esc(p.evidence || "")})</span>`;
-    const action = p.kind === "identity" || p.kind === "narrator" ? `<button class="btn sm" data-prop-apply="${esc(p.id)}">Apply</button>`
-      : `<button class="btn sm" data-prop-merge="${esc(p.id)}" title="Opens Merge with both selected; the voiced one is kept unless you pick the other">Merge…</button>`;
-    return `<div class="row" style="gap:8px;margin-top:6px;flex-wrap:nowrap"><div style="flex:1;min-width:0">${text}</div>${action}
-      <button class="btn sm ghost" data-prop-dismiss="${esc(p.id)}">Dismiss</button></div>`;
+      : p.kind === "duplicate" ? html`${joinHtml(p.names.map(n => html`<b>${n}</b>`), " and ")} may be one person <span class="small muted">(${p.evidence || ""})</span>`
+      : html`New <b>${p.name}</b> looks like established <b>${p.candidate}</b> <span class="small muted">(${p.evidence || ""})</span>`;
+    const action = p.kind === "identity" || p.kind === "narrator" ? html`<button class="btn sm" data-prop-apply="${p.id}">Apply</button>`
+      : html`<button class="btn sm" data-prop-merge="${p.id}" title="Opens Merge with both selected; the voiced one is kept unless you pick the other">Merge…</button>`;
+    return html`<div class="row" style="gap:8px;margin-top:6px;flex-wrap:nowrap"><div style="flex:1;min-width:0">${text}</div>${action}
+      <button class="btn sm ghost" data-prop-dismiss="${p.id}">Dismiss</button></div>`;
   };
-  return `<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body"><b>${open.length} proposed change${open.length === 1 ? "" : "s"} to established characters.</b>
+  return html`<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body"><b>${open.length} proposed change${open.length === 1 ? "" : "s"} to established characters.</b>
     Re-extraction never renames, merges, drops or re-casts a character already in the cast; this is what it would have done.
-    ${open.map(row).join("")}</div></div>`;
+    ${open.map(row)}</div></div>`;
 }
 
 function castDraw() {
@@ -132,42 +129,42 @@ function castDraw() {
     ? (st.breeze_to_cast || []).filter(i => chars[i] && hasBreeze(chars[i])).length
     : (st.stale_enrichment || []).length;
   const thinSet = new Set(st.thin_indices || []);
-  return `
+  return html`
   <div class="stages">
     ${stageCard("cook", "Extract characters",
       "Read every chapter for who speaks and who is described, cluster each character's aliases, and write one page per character. Resumes where it stopped.",
-      "Extract characters", extracted ? `<span class="tag ok">done · ${chars.length} characters</span>`
-        : aDone ? `<span class="tag accent">${aDone}/${a.length} chapters read${pb.length ? ` · ${bDone}/${pb.length} pages` : ""}</span>` : "",
+      "Extract characters", extracted ? html`<span class="tag ok">done · ${chars.length} characters</span>`
+        : aDone ? html`<span class="tag accent">${aDone}/${a.length} chapters read${pb.length ? ` · ${bDone}/${pb.length} pages` : ""}</span>` : "",
       narratorLine(chars))}
     ${stageCard("enrich", "Enrich voice profiles",
       app.backend === "breeze" ? "Cast each character's Breeze voice: a design from who they are and how the text says they sound, set apart from the voices they could be confused with." : "Turn each description into Qwen's voice fields: age, pitch, traits.",
-      "Enrich voice profiles", chars.length ? (notEnriched || stale ? `${notEnriched ? `<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
-        ? `<span class="tag warn" title="${app.backend === "breeze" ? "Cast from an age or sex the identity no longer has" : "Enriched from an age or sex the identity no longer has, or an age the model ignored"}. Enrich redoes them.">${stale} to redo</span>` : ""}`
-        : `<span class="tag ok">all enriched</span>`) : "")}
+      "Enrich voice profiles", chars.length ? (notEnriched || stale ? `${notEnriched ? html`<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
+        ? html`<span class="tag warn" title="${app.backend === "breeze" ? "Cast from an age or sex the identity no longer has" : "Enriched from an age or sex the identity no longer has, or an age the model ignored"}. Enrich redoes them.">${stale} to redo</span>` : ""}`
+        : html`<span class="tag ok">all enriched</span>`) : "")}
   </div>
-  ${cast.lastRun ? `<div class="callout ${cast.lastRun.failed ? "warn" : "info"}" style="margin-bottom:16px">${cast.lastRun.failed ? I.warn : I.info}<div class="body">${esc(cast.lastRun.text)}</div>
+  ${cast.lastRun ? html`<div class="callout ${cast.lastRun.failed ? "warn" : "info"}" style="margin-bottom:16px">${cast.lastRun.failed ? I.warn : I.info}<div class="body">${cast.lastRun.text}</div>
     <button class="btn sm ghost" data-ro-ok id="lastrun-dismiss">Dismiss</button></div>` : ""}
-  ${(b?.cast_issues || []).length ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast and its notes disagree in ${b.cast_issues.length} way${b.cast_issues.length === 1 ? "" : "s"}.</b>
-    This is leftover state from an earlier run, not something the model got wrong.<ul style="margin:6px 0 0 18px;padding:0">${b.cast_issues.map(i => `<li>${esc(i)}</li>`).join("")}</ul>
-    ${(b.cast_orphans || []).map(page => `<div class="row" style="gap:8px;margin-top:8px">
-      <span class="small">Page <b>${esc(page)}</b> belongs to</span>
-      <select class="input" data-fold-into="${esc(page)}" style="width:220px"><option value="">pick the character…</option>${chars.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("")}</select>
-      <button class="btn sm" data-fold="${esc(page)}" title="Its name becomes an alias of that character, its notes join that character's cluster, and the page is set aside (Characters/.merged), so the next extraction cannot bring it back.">Fold in</button></div>`).join("")}</div></div>` : ""}
+  ${(b?.cast_issues || []).length ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast and its notes disagree in ${b.cast_issues.length} way${b.cast_issues.length === 1 ? "" : "s"}.</b>
+    This is leftover state from an earlier run, not something the model got wrong.<ul style="margin:6px 0 0 18px;padding:0">${b.cast_issues.map(i => html`<li>${i}</li>`)}</ul>
+    ${(b.cast_orphans || []).map(page => html`<div class="row" style="gap:8px;margin-top:8px">
+      <span class="small">Page <b>${page}</b> belongs to</span>
+      <select class="input" data-fold-into="${page}" style="width:220px"><option value="">pick the character…</option>${chars.map(c => html`<option value="${c.name}">${c.name}</option>`)}</select>
+      <button class="btn sm" data-fold="${page}" title="Its name becomes an alias of that character, its notes join that character's cluster, and the page is set aside (Characters/.merged), so the next extraction cannot bring it back.">Fold in</button></div>`)}</div></div>` : ""}
   ${proposalsCallout()}
-  ${st.low_words_per_character || st.thin >= 5 ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast looks suspicious.</b>
+  ${st.low_words_per_character || st.thin >= 5 ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>The cast looks suspicious.</b>
     ${st.low_words_per_character ? `Only ~${st.words_per_character} words per character (${(st.word_count || 0).toLocaleString()} words / ${st.total} characters) -- unusually many for this length. ` : ""}
     ${st.thin >= 5 ? `${st.thin} characters have almost no identifying information (no description, ≤1 alias, seen in ≤1 chapter).` : ""}</div>
-    ${st.thin ? `<button class="btn sm" data-ro-ok data-cfilter="thin">Show them</button>` : ""}</div>` : ""}
-  ${(st.disagreements || []).length ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${st.disagreements.length} character${st.disagreements.length === 1 ? "" : "s"}</b>
+    ${st.thin ? html`<button class="btn sm" data-ro-ok data-cfilter="thin">Show them</button>` : ""}</div>` : ""}
+  ${(st.disagreements || []).length ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${st.disagreements.length} character${st.disagreements.length === 1 ? "" : "s"}</b>
     with an age or sex that disagrees between chapters. Consolidation keeps the value seen most, not the best-evidenced one.</div>
     <button class="btn sm" id="agesex-open">Review</button></div>` : ""}
-  ${chars.length ? castList(thinSet) : `<div class="card empty">No cast yet -- run <b>Extract characters</b> once chapters are detected (Step 1).</div>`}`;
+  ${chars.length ? castList(thinSet) : html`<div class="card empty">No cast yet -- run <b>Extract characters</b> once chapters are detected (Step 1).</div>`}`;
 }
 
 // Every stage card has the same shape (the approved design): what it does,
 // then one footer row -- its thinking switch, and its button at the right.
 function stageCard(key, title, desc, button, status, extra = "") {
-  return `<div class="card stage"><div class="row"><h3>${title}</h3>${status}</div><p>${desc}</p>${extra}
+  return html`<div class="card stage"><div class="row"><h3>${title}</h3>${status}</div><p>${desc}</p>${extra}
     <div class="stage-foot"><label class="think"><button class="switch ${cast.think[key] ? "on" : ""}" data-ro-ok data-think="${key}" aria-label="Thinking"></button>
       <span>Thinking</span></label>${tip("Lets the model reason before it answers. Off is faster, and was found more reliable for this kind of structured task; on can help a hard book.")}<span class="spacer"></span>
       <button class="btn ${key === "cook" ? "primary" : ""}" data-stage="${key}">${button}</button></div></div>`;
@@ -183,35 +180,35 @@ function castList(thinSet) {
   // (names are not unique), so every control addresses a character by index.
   const order = chars.map((c, i) => i).sort((x, y) => isNarrator(chars[y]) - isNarrator(chars[x]) || x - y);
   const main = order.filter(i => isMain(chars[i])), sup = order.filter(i => !isMain(chars[i]));
-  const chip = (key, label, n) => `<button class="chip ${cast.filter === key ? "on" : ""}" data-ro-ok data-cfilter="${key}">${label} <span class="n">${n}</span></button>`;
+  const chip = (key, label, n) => html`<button class="chip ${cast.filter === key ? "on" : ""}" data-ro-ok data-cfilter="${key}">${label} <span class="n">${n}</span></button>`;
   const row = i => {
     const c = chars[i];
     if (isNarrator(c)) return narratorRow(i, c);
-    return `<div class="li char-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${esc(c.name)}">
-      <input type="checkbox" class="cb" data-check="${i}" ${cast.checked.has(i) ? "checked" : ""} aria-label="Select ${esc(c.name)}">
+    return html`<div class="li char-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${c.name}">
+      <input type="checkbox" class="cb" data-check="${i}" ${cast.checked.has(i) ? "checked" : ""} aria-label="Select ${c.name}">
       ${avatar(c.name)}
-      <div style="min-width:0"><div class="name-line">${esc(c.name)} ${disagree(c) ? '<span class="tag warn">⚠ age/sex</span>' : ""} ${thinSet.has(i) ? '<span class="tag">thin</span>' : ""}</div>
-        <div class="aliases">${esc((c.aliases || []).filter(a => a !== c.name).slice(0, 5).join(", ") || "no aliases")}</div></div>
-      <div class="chips hide-sm">${enriched(c) ? '<span class="tag">qwen</span>' : ""}${hasBreeze(c) ? '<span class="tag">breeze</span>' : ""}</div>
+      <div style="min-width:0"><div class="name-line">${c.name} ${disagree(c) ? html`<span class="tag warn">⚠ age/sex</span>` : ""} ${thinSet.has(i) ? html`<span class="tag">thin</span>` : ""}</div>
+        <div class="aliases">${(c.aliases || []).filter(a => a !== c.name).slice(0, 5).join(", ") || "no aliases"}</div></div>
+      <div class="chips hide-sm">${enriched(c) ? html`<span class="tag">qwen</span>` : ""}${hasBreeze(c) ? html`<span class="tag">breeze</span>` : ""}</div>
       <div class="small muted mono hide-sm" style="text-align:right">${(c.chapters_present || []).length} ch</div>
-      <div class="small hide-sm" style="text-align:right">${isMain(c) ? '<span class="tag accent">own voice</span>' : `<span class="tag" title="${esc(c.archetype || "")}">archetype</span>`}</div>
+      <div class="small hide-sm" style="text-align:right">${isMain(c) ? html`<span class="tag accent">own voice</span>` : html`<span class="tag" title="${c.archetype || ""}">archetype</span>`}</div>
       <span class="muted">${I.right}</span></div>`;
   };
   const group = (key, label, list, total) => {
     const shown = list.filter(i => match(chars[i], i));
-    return `<div class="group-h ${cast.closed.has(key) ? "closed" : ""}" data-group="${key}">${label} <span class="mono muted">${shown.length}${shown.length !== total ? ` / ${total}` : ""}</span><span class="chev">${I.chev}</span></div>
-      ${cast.closed.has(key) && !q && cast.filter === "all" ? "" : (shown.length ? shown.map(row).join("") : `<div class="empty">No matches</div>`)}`;
+    return html`<div class="group-h ${cast.closed.has(key) ? "closed" : ""}" data-group="${key}">${label} <span class="mono muted">${shown.length}${shown.length !== total ? ` / ${total}` : ""}</span><span class="chev">${I.chev}</span></div>
+      ${cast.closed.has(key) && !q && cast.filter === "all" ? "" : (shown.length ? shown.map(row) : html`<div class="empty">No matches</div>`)}`;
   };
   const sel = cast.selected != null ? cast.selected : null;
-  return `<div class="split ${sel != null ? "with-detail" : ""}">
+  return html`<div class="split ${sel != null ? "with-detail" : ""}">
     <div class="card" style="overflow:hidden">
       <div class="card-head" style="gap:12px">
-        <div class="search" style="flex:1;min-width:200px">${I.search}<input class="input" id="char-search" value="${esc(cast.query)}" placeholder="Search by name or alias (e.g. “unknown”)"></div>
+        <div class="search" style="flex:1;min-width:200px">${I.search}<input class="input" id="char-search" value="${cast.query}" placeholder="Search by name or alias (e.g. “unknown”)"></div>
         <div class="chips">${chip("all", "All", chars.length)}${chip("thin", "Thin", thinSet.size)}${chip("agesex", "⚠ age/sex", chars.filter(disagree).length)}
           ${chip("missing", app.backend === "breeze" ? "No Breeze design" : "Not enriched", chars.filter(missing).length)}</div>
       </div>
-      ${cast.checked.size ? `<div class="sel-bar"><b>${cast.checked.size} selected</b><span class="spacer"></span>
-        <button class="btn sm primary" id="merge-open" ${cast.checked.size < 2 ? 'disabled title="Select at least two"' : ""}>🔗 Merge into one character</button>
+      ${cast.checked.size ? html`<div class="sel-bar"><b>${cast.checked.size} selected</b><span class="spacer"></span>
+        <button class="btn sm primary" id="merge-open" ${cast.checked.size < 2 ? html`disabled title="Select at least two"` : ""}>🔗 Merge into one character</button>
         <button class="btn sm ghost" data-ro-ok id="check-clear">Clear</button></div>` : ""}
       <div class="list-head char-li"><span></span><span></span><span>Character</span><span>Fields</span><span style="text-align:right">Seen in</span><span style="text-align:right">Voice</span><span></span></div>
       ${group("main", "Main cast", main, main.length)}
@@ -235,14 +232,14 @@ function aliasEditor(i, d, ro) {
     if (k === i) return;
     for (const a of [o.name, ...(o.aliases || [])]) if (a) others.set(aliasKey(a), o.name);
   });
-  const chips = aliasList(i).map((a, k) => {
+  const chips = joinHtml(aliasList(i).map((a, k) => {
     const also = others.get(aliasKey(a));
-    return `<span class="tag ${also ? "warn" : ""}" title="${also ? `${esc(also)} is also called this, so it names neither of them` : ""}">${esc(a)}${also ? ` · also ${esc(also)}` : ""}${ro ? ""
-      : ` <button class="alias-x" data-alias-remove="${k}" aria-label="Remove ${esc(a)}">×</button>`}</span>`;
-  }).join(" ");
-  return `<div class="field" style="margin-top:10px"><label title="Other names the book uses for this character. Notes and script lines under these names are matched to it. An alias another character also has matches neither of them.">Aliases</label>
-    <div class="row" style="gap:6px;flex-wrap:wrap">${chips || '<span class="small muted">none</span>'}
-      ${ro ? "" : `<input class="input" id="alias-add" placeholder="Add an alias -- Enter" style="width:190px">`}</div></div>`;
+    return html`<span class="tag ${also ? "warn" : ""}" title="${also ? html`${also} is also called this, so it names neither of them` : ""}">${a}${also ? html` · also ${also}` : ""}${ro ? ""
+      : html` <button class="alias-x" data-alias-remove="${k}" aria-label="Remove ${a}">×</button>`}</span>`;
+  }), " ");
+  return html`<div class="field" style="margin-top:10px"><label title="Other names the book uses for this character. Notes and script lines under these names are matched to it. An alias another character also has matches neither of them.">Aliases</label>
+    <div class="row" style="gap:6px;flex-wrap:wrap">${chips || html`<span class="small muted">none</span>`}
+      ${ro ? "" : html`<input class="input" id="alias-add" placeholder="Add an alias -- Enter" style="width:190px">`}</div></div>`;
 }
 function setAliases(i, aliases) {
   const original = cast.characters[i].aliases || [];
@@ -256,60 +253,60 @@ function setAliases(i, aliases) {
 function inspector(i) {
   const c = cast.characters[i];
   const d = cast.drafts[i] || {};
-  const val = f => esc(d[f] ?? c[f] ?? "");
+  const val = f => d[f] ?? c[f] ?? "";
   const dirty = Object.keys(d).length > 0;
   const ro = app.readOnly ? "readonly" : "";
   const br = c.breeze || {}, inv = br.invented;
-  const qwen = enriched(c) ? `<dl class="kv"><dt>age</dt><dd>${esc(c.age_number ?? "")} (${esc(c.age_bucket ?? "")})${c.age_override
-        ? `<div class="small muted" title="Enrichment chose another age than the identity's">≠ identity: ${esc(c.age_override)}</div>` : ""}${(cast.stats?.stale_enrichment || []).includes(i)
-        ? `<div class="small" style="color:var(--warn)">Doesn't match the identity's age or sex -- ${app.backend === "breeze" ? "Enrich redoes it in a Qwen project" : "Enrich voice profiles redoes it"}.</div>` : ""}</dd>
-      <dt>pitch</dt><dd>${esc(c.pitch ?? "")}${c.pitch_source ? ` <span class="muted small">(${esc(c.pitch_source)})</span>` : ""}</dd>
-      <dt>traits</dt><dd>${esc((c.characteristics || []).join(", "))}</dd><dt>vocal trait</dt><dd>${esc(c.vocal_trait ?? "(none)")}</dd>
-      <dt>seed</dt><dd class="mono">${esc(c.voice_seed ?? "chosen when the voice is designed")}</dd></dl>`
-    : `<div class="small muted">Not resolved yet -- run Enrich.</div>`;
+  const qwen = enriched(c) ? html`<dl class="kv"><dt>age</dt><dd>${c.age_number ?? ""} (${c.age_bucket ?? ""})${c.age_override
+        ? html`<div class="small muted" title="Enrichment chose another age than the identity's">≠ identity: ${c.age_override}</div>` : ""}${(cast.stats?.stale_enrichment || []).includes(i)
+        ? html`<div class="small" style="color:var(--warn)">Doesn't match the identity's age or sex -- ${app.backend === "breeze" ? "Enrich redoes it in a Qwen project" : "Enrich voice profiles redoes it"}.</div>` : ""}</dd>
+      <dt>pitch</dt><dd>${c.pitch ?? ""}${c.pitch_source ? html` <span class="muted small">(${c.pitch_source})</span>` : ""}</dd>
+      <dt>traits</dt><dd>${(c.characteristics || []).join(", ")}</dd><dt>vocal trait</dt><dd>${c.vocal_trait ?? "(none)"}</dd>
+      <dt>seed</dt><dd class="mono">${c.voice_seed ?? "chosen when the voice is designed"}</dd></dl>`
+    : html`<div class="small muted">Not resolved yet -- run Enrich.</div>`;
   const prof = br.profile || {};
-  const breeze = br.design || c.accent ? `<dl class="kv">${br.design && !hasBreeze(c)
-        ? `<dt></dt><dd class="small" style="color:var(--warn)">An older design -- Enrich voice profiles casts it again, and the Voices step redoes the voice.</dd>`
+  const breeze = br.design || c.accent ? html`<dl class="kv">${br.design && !hasBreeze(c)
+        ? html`<dt></dt><dd class="small" style="color:var(--warn)">An older design -- Enrich voice profiles casts it again, and the Voices step redoes the voice.</dd>`
         : (cast.stats?.breeze_to_cast || []).includes(i) && br.design
-        ? `<dt></dt><dd class="small" style="color:var(--warn)">Cast from an age or sex the identity no longer has -- Enrich voice profiles casts it again.</dd>` : ""}
-      <dt>accent</dt><dd>${prof.accent ? `${esc(prof.accent)}${prof.accent_invented ? ' <span class="muted small">(invented to set them apart)</span>' : ""}` : c.accent ? esc(c.accent) : '<span class="muted">(none in the text)</span>'}</dd>
-      ${prof.age ? `<dt>age</dt><dd>${esc(prof.age)} (${esc(prof.age_bucket ?? "")})${prof.age_override ? `<div class="small muted">≠ identity: ${esc(prof.age_override)}</div>` : ""}</dd>` : ""}
-      ${prof.role ? `<dt>role</dt><dd>${esc(prof.role)}</dd>` : ""}
-      ${(prof.manner || []).length ? `<dt>manner</dt><dd>${esc(prof.manner.join(", "))}</dd>` : ""}
-      <dt>design</dt><dd>${esc(br.design ?? "")}</dd>
-      ${inv ? `<dt>invented</dt><dd>${esc([inv.accent, inv.texture].filter(Boolean).join("; ") || "(nothing)")}${(inv.among || []).length ? ` <span class="muted small">-- to tell apart from ${esc(inv.among.slice(0, 5).join(", "))}${inv.among.length > 5 ? ` and ${inv.among.length - 5} more` : ""}</span>` : ""}</dd>
-        ${inv.same_origin_as ? `<dt>same origin as</dt><dd>${esc(inv.same_origin_as)}</dd>` : ""}<dt>design used</dt><dd>${esc(inv.design ?? "")}</dd>` : ""}
-      <dt>seed</dt><dd class="mono">${esc(br.seed ?? "chosen when the voice is designed")}</dd></dl>`
-    : `<div class="small muted">No Breeze design yet -- run Enrich in a Breeze project.</div>`;
-  const block = (backend, title, html) => `<div class="insp-sec"><h4>${title}${app.backend === backend ? ' <span class="tag accent">active</span>' : ""}</h4>${html}</div>`;
-  return `<aside class="card inspector" data-insp="${i}">
-    <div class="insp-head">${avatar(c.name, true)}<div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="aliases">${esc((c.aliases || []).join(", ") || "no aliases")}</div></div>
+        ? html`<dt></dt><dd class="small" style="color:var(--warn)">Cast from an age or sex the identity no longer has -- Enrich voice profiles casts it again.</dd>` : ""}
+      <dt>accent</dt><dd>${prof.accent ? html`${prof.accent}${prof.accent_invented ? html` <span class="muted small">(invented to set them apart)</span>` : ""}` : c.accent ? c.accent : html`<span class="muted">(none in the text)</span>`}</dd>
+      ${prof.age ? html`<dt>age</dt><dd>${prof.age} (${prof.age_bucket ?? ""})${prof.age_override ? html`<div class="small muted">≠ identity: ${prof.age_override}</div>` : ""}</dd>` : ""}
+      ${prof.role ? html`<dt>role</dt><dd>${prof.role}</dd>` : ""}
+      ${(prof.manner || []).length ? html`<dt>manner</dt><dd>${prof.manner.join(", ")}</dd>` : ""}
+      <dt>design</dt><dd>${br.design ?? ""}</dd>
+      ${inv ? html`<dt>invented</dt><dd>${[inv.accent, inv.texture].filter(Boolean).join("; ") || "(nothing)"}${(inv.among || []).length ? html` <span class="muted small">-- to tell apart from ${inv.among.slice(0, 5).join(", ")}${inv.among.length > 5 ? ` and ${inv.among.length - 5} more` : ""}</span>` : ""}</dd>
+        ${inv.same_origin_as ? html`<dt>same origin as</dt><dd>${inv.same_origin_as}</dd>` : ""}<dt>design used</dt><dd>${inv.design ?? ""}</dd>` : ""}
+      <dt>seed</dt><dd class="mono">${br.seed ?? "chosen when the voice is designed"}</dd></dl>`
+    : html`<div class="small muted">No Breeze design yet -- run Enrich in a Breeze project.</div>`;
+  const block = (backend, title, content) => html`<div class="insp-sec"><h4>${title}${app.backend === backend ? html` <span class="tag accent">active</span>` : ""}</h4>${content}</div>`;
+  return html`<aside class="card inspector" data-insp="${i}">
+    <div class="insp-head">${avatar(c.name, true)}<div style="flex:1;min-width:0"><h2>${c.name}</h2><div class="aliases">${(c.aliases || []).join(", ") || "no aliases"}</div></div>
       <button class="btn sm icon ghost" data-ro-ok id="insp-close" title="Close">✕</button></div>
     <div class="insp-sec"><div class="row" style="gap:6px">
-      ${isNarrator(c) ? '<span class="tag ok">Narrator · own voice</span>' : `<span class="tag ${isMain(c) ? "accent" : ""}">${isMain(c) ? "Main · own voice" : `Supporting · ${esc(c.archetype || "archetype")}`}</span>
-      <span class="tag">${(c.chapters_present || []).length} chapters</span>`}${disagree(c) ? '<span class="tag warn">age/sex disagree</span>' : ""}</div></div>
+      ${isNarrator(c) ? html`<span class="tag ok">Narrator · own voice</span>` : html`<span class="tag ${isMain(c) ? "accent" : ""}">${isMain(c) ? "Main · own voice" : html`Supporting · ${c.archetype || "archetype"}`}</span>
+      <span class="tag">${(c.chapters_present || []).length} chapters</span>`}${disagree(c) ? html`<span class="tag warn">age/sex disagree</span>` : ""}</div></div>
     ${isNarrator(c) ? narratorSection(c) : ""}
     <div class="insp-sec"><h4>Identity</h4>
       <div class="grid-2" style="gap:10px"><div class="field"><label>Age</label><input class="input" data-draft="age" value="${val("age")}" ${ro}></div>
         <div class="field"><label>Sex</label><input class="input" data-draft="sex" value="${val("sex")}" ${ro}></div></div>
-      ${disagree(c) ? `<div class="note warn">Seen as ${[c.age_disagreement && `age ${(c.age_values || []).map(esc).join(" / ")}`, c.sex_disagreement && `sex ${(c.sex_values || []).map(esc).join(" / ")}`].filter(Boolean).join("; ")} across chapters.</div>` : ""}
+      ${disagree(c) ? html`<div class="note warn">Seen as ${[c.age_disagreement && `age ${(c.age_values || []).join(" / ")}`, c.sex_disagreement && `sex ${(c.sex_values || []).join(" / ")}`].filter(Boolean).join("; ")} across chapters.</div>` : ""}
       ${aliasEditor(i, d, ro)}
       <div class="field" style="margin-top:10px"><label>Voice description</label><textarea class="input" rows="3" data-draft="voice_description" ${ro}>${val("voice_description")}</textarea></div>
       <div class="field" style="margin-top:10px"><label>Character arc</label><textarea class="input" rows="3" data-draft="character_arc" ${ro}>${val("character_arc")}</textarea></div>
-      <div class="small muted" style="margin-top:8px">Appears in: <span class="mono">${esc((c.chapters_present || []).join(", ") || "--")}</span></div>
+      <div class="small muted" style="margin-top:8px">Appears in: <span class="mono">${(c.chapters_present || []).join(", ") || "--"}</span></div>
     </div>
     ${block("qwen", "Qwen3-TTS + seed-vc", qwen)}
     ${block("breeze", "Breeze TTS 2", breeze)}
     <div class="insp-sec row"><button class="btn primary" id="insp-save" ${dirty ? "" : "disabled"}>Save changes</button>
-      ${dirty ? `<button class="btn ghost" data-ro-ok id="insp-discard">Discard</button>` : ""}<span class="spacer"></span>
-      ${isMain(c) ? `<button class="btn ghost" data-ro-ok data-goto="voices">Open voice →</button>` : ""}</div>
-    ${c.voice_transfer ? `<div class="insp-sec row"><span class="small" style="flex:1;color:var(--warn)">${c.voice_transfer.status === "failed"
-        ? `Copying ${esc(c.voice_transfer.from)}'s clips to this character failed: ${esc(c.voice_transfer.error || "")}. The seed and design are already here; only the clips are missing.`
+      ${dirty ? html`<button class="btn ghost" data-ro-ok id="insp-discard">Discard</button>` : ""}<span class="spacer"></span>
+      ${isMain(c) ? html`<button class="btn ghost" data-ro-ok data-goto="voices">Open voice →</button>` : ""}</div>
+    ${c.voice_transfer ? html`<div class="insp-sec row"><span class="small" style="flex:1;color:var(--warn)">${c.voice_transfer.status === "failed"
+        ? html`Copying ${c.voice_transfer.from}'s clips to this character failed: ${c.voice_transfer.error || ""}. The seed and design are already here; only the clips are missing.`
         : c.voice_transfer.retryable
-        ? `${esc(c.voice_transfer.from)}'s clips still need to be copied to this character. No job is running for this book; retry to finish the copy.`
-        : `${esc(c.voice_transfer.from)}'s clips are pending while a job is running for this book. Refresh when it finishes.`}</span>
-      ${c.voice_transfer.retryable ? `<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
-    ${isNarrator(c) ? "" : `<div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
+        ? html`${c.voice_transfer.from}'s clips still need to be copied to this character. No job is running for this book; retry to finish the copy.`
+        : html`${c.voice_transfer.from}'s clips are pending while a job is running for this book. Refresh when it finishes.`}</span>
+      ${c.voice_transfer.retryable ? html`<button class="btn sm" id="insp-transfer-retry">Retry</button>` : ""}</div>` : ""}
+    ${isNarrator(c) ? "" : html`<div class="insp-sec row"><span class="small muted" style="flex:1">${c.rederive_from_text
         ? "The next extraction re-derives this character's age, sex and description from the text, once. The name and voice stay."
         : "Frozen: extraction adds aliases and chapters but never changes the name, age, sex or voice."}</span>
       <button class="btn sm" id="insp-rederive" title="Unfreeze for the next extraction only">${c.rederive_from_text ? "Keep frozen" : "Re-derive from text"}</button></div>`}
@@ -319,7 +316,7 @@ function inspector(i) {
 // The Narrator treated as a character (lib/narrator_analysis.py): off by
 // default, and off is exactly the fixed, neutral narrator of before.
 const isNarrator = c => (c?.name || "").trim().toLowerCase() === "narrator";
-const narratorSwitch = on => `<button class="switch ${on ? "on" : ""}" data-narrator-toggle aria-label="Read the narrator from the book"></button>`;
+const narratorSwitch = on => html`<button class="switch ${on ? "on" : ""}" data-narrator-toggle aria-label="Read the narrator from the book"></button>`;
 // What the narrator is, in one line: the list's second line and the Extract card's.
 function narratorMode(c) {
   const prof = cast.narrator?.profile;
@@ -328,11 +325,11 @@ function narratorMode(c) {
 
 function narratorRow(i, c) {
   const on = !!c.treat_as_character;
-  return `<div class="li char-li narrator-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${esc(c.name)}">
+  return html`<div class="li char-li narrator-li ${cast.selected === i ? "sel" : ""}" data-char="${i}" tabindex="0" role="button" aria-label="${c.name}">
     <span></span>
     ${avatar(c.name)}
-    <div style="min-width:0"><div class="name-line">${esc(c.name)}</div><div class="aliases">${esc(narratorMode(c))}</div></div>
-    <div class="row hide-sm" style="gap:8px;justify-content:flex-end">${on ? `<button class="btn sm ghost" data-narrator-analyse title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>` : ""}
+    <div style="min-width:0"><div class="name-line">${c.name}</div><div class="aliases">${narratorMode(c)}</div></div>
+    <div class="row hide-sm" style="gap:8px;justify-content:flex-end">${on ? html`<button class="btn sm ghost" data-narrator-analyse title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>` : ""}
       <span class="small muted">Read from the book</span>${narratorSwitch(on)}</div>
     <div class="small muted mono hide-sm" style="text-align:right">every ch</div>
     <div class="small hide-sm" style="text-align:right"><span class="tag ok">narrator</span></div>
@@ -342,24 +339,24 @@ function narratorRow(i, c) {
 // The Extract card's line: the switch changes what that job does and how long it takes.
 function narratorLine(chars) {
   const c = chars.find(isNarrator);
-  if (!c) return `<div class="stage-note small muted">Narrator: fixed, neutral. Once characters are extracted you can have it read from the book -- any time before scene chunking.</div>`;
-  return `<div class="stage-note row small" style="gap:8px"><span><span class="muted">Narrator:</span> ${esc(narratorMode(c))}${c.treat_as_character
-      ? ' <span class="muted">-- extraction also reads how each part is narrated (a minute or two more)</span>' : ""}</span>
+  if (!c) return html`<div class="stage-note small muted">Narrator: fixed, neutral. Once characters are extracted you can have it read from the book -- any time before scene chunking.</div>`;
+  return html`<div class="stage-note row small" style="gap:8px"><span><span class="muted">Narrator:</span> ${narratorMode(c)}${c.treat_as_character
+      ? html` <span class="muted">-- extraction also reads how each part is narrated (a minute or two more)</span>` : ""}</span>
     <span class="spacer"></span><span class="muted">Read from the book</span>${narratorSwitch(!!c.treat_as_character)}</div>`;
 }
 
 function narratorSection(c) {
   const st = cast.narrator || {}, on = !!c.treat_as_character, prof = st.profile;
   const reads = st.readings || { current: 0, total: 0 }, dirs = st.directions || { chapters: 0, lines: 0 };
-  return `<div class="insp-sec">
+  return html`<div class="insp-sec">
     <div class="row"><b style="flex:1">Read from the book</b>${narratorSwitch(on)}</div>
     <div class="small muted" style="margin-top:4px">${on
       ? "Extraction also reads how each part of the book is narrated -- point of view, who \"I\" is, looking back or as it happens, the tone -- and casts the narrator from that. Chunking directs narrator lines in that voice. About a minute or two more per extraction."
       : "Off: a fixed, neutral narrator that nothing in the book shapes. On: the narrator is cast from how the book is told, and its lines are directed as a performance."}</div>
-    ${on ? `<dl class="kv" style="margin-top:8px">
+    ${on ? html`<dl class="kv" style="margin-top:8px">
       <dt>read</dt><dd>${reads.current} of ${reads.total} part(s)</dd>
-      ${prof ? `<dt>narration</dt><dd>${esc(prof.mode_text || "")}</dd><dt>voice</dt><dd>${esc(prof.voice_description || "")} <span class="muted small">(${esc(prof.sex)}, ${esc(prof.age)})</span></dd>`
-        : `<dt></dt><dd class="small muted">Not analysed yet.</dd>`}</dl>
+      ${prof ? html`<dt>narration</dt><dd>${prof.mode_text || ""}</dd><dt>voice</dt><dd>${prof.voice_description || ""} <span class="muted small">(${prof.sex}, ${prof.age})</span></dd>`
+        : html`<dt></dt><dd class="small muted">Not analysed yet.</dd>`}</dl>
       <div class="row" style="gap:8px;margin-top:6px">
         <button class="btn sm" data-narrator-analyse title="Read the narration and decide the narrator, without a whole extraction">Analyse now</button>
         <button class="btn sm" id="insp-narrator-directions" ${dirs.chapters ? "" : "disabled"}
@@ -378,13 +375,13 @@ function startFreshModal() {
     const el = openModal({
       title: "Start Step 2 fresh?",
       lede: "Deletes this step's work for the book so it can be run again from Extract characters. The book's text and chapters are kept, and no voice or audio is touched.",
-      body: `<ul style="margin:0 0 12px 18px;padding:0;color:var(--text-2)">
+      body: html`<ul style="margin:0 0 12px 18px;padding:0;color:var(--text-2)">
           <li>every character note, the consolidated cast and its enrichment (voice fields, Breeze designs)</li>
           <li id="fresh-scripts-item">${scripts ? `the scene-chunking scripts (${scripts} units), with their accepted rewrites, speaker fixes and vocal events` : "the scene-chunking scripts (none yet)"}</li></ul>
-        ${scripts ? `<label class="row" style="align-items:flex-start;flex-wrap:nowrap;gap:10px;cursor:pointer">
+        ${scripts ? html`<label class="row" style="align-items:flex-start;flex-wrap:nowrap;gap:10px;cursor:pointer">
           <input type="checkbox" class="cb" id="fresh-keep" style="margin-top:3px">
           <span>Keep the scripts <span class="small muted" style="display:block">Only when re-clustering the same cast. Scripts outliving their cast name speakers that may no longer exist.</span></span></label>` : ""}`,
-      footer: `<button class="btn" data-close>Cancel</button><button class="btn danger" id="fresh-go">Delete and start fresh</button>`,
+      footer: html`<button class="btn" data-close>Cancel</button><button class="btn danger" id="fresh-go">Delete and start fresh</button>`,
     });
     closeModal._pending = resolve;
     el.querySelector("#fresh-keep")?.addEventListener("change", e => {
@@ -402,18 +399,18 @@ function startFreshModal() {
 function ageSexModal() {
   const flagged = cast.stats?.disagreements || [];
   const picks = new Map();   // "index:field" -> value
-  const chip = (index, field, value) => `<button class="chip-val" data-pick="${index}:${field}" data-value="${esc(value)}">${esc(value)}</button>`;
+  const chip = (index, field, value) => html`<button class="chip-val" data-pick="${index}:${field}" data-value="${value}">${value}</button>`;
   const el = openModal({
     title: `${flagged.length} character${flagged.length === 1 ? "" : "s"} with an age/sex disagreement`, wide: true,
     lede: "Each chapter's notes gave a different raw value, and consolidation kept the one seen most -- a nickname like “kid” repeated a few times can outvote one correct observation. Pick a value, or Suggest to re-run consolidation for just that character with the evidence-aware prompt.",
-    body: flagged.map(f => `<div class="card-row" data-flag="${f.index}" style="grid-template-columns:1fr auto">
-        <div><b>${esc(f.name)}</b>
-          ${f.age_disagreement ? `<div class="row" style="gap:6px;margin-top:6px"><span class="small muted" style="width:30px">age</span>${f.age_values.map(v => chip(f.index, "age", v)).join("")}</div>` : ""}
-          ${f.sex_disagreement ? `<div class="row" style="gap:6px;margin-top:6px"><span class="small muted" style="width:30px">sex</span>${f.sex_values.map(v => chip(f.index, "sex", v)).join("")}</div>` : ""}
+    body: joinHtml(flagged.map(f => html`<div class="card-row" data-flag="${f.index}" style="grid-template-columns:1fr auto">
+        <div><b>${f.name}</b>
+          ${f.age_disagreement ? html`<div class="row" style="gap:6px;margin-top:6px"><span class="small muted" style="width:30px">age</span>${f.age_values.map(v => chip(f.index, "age", v))}</div>` : ""}
+          ${f.sex_disagreement ? html`<div class="row" style="gap:6px;margin-top:6px"><span class="small muted" style="width:30px">sex</span>${f.sex_values.map(v => chip(f.index, "sex", v))}</div>` : ""}
           <div class="sugg hidden" style="margin-top:8px"></div></div>
         <div class="row" style="gap:6px"><button class="btn sm" data-suggest="${f.index}">✨ Suggest</button>
-          <button class="btn sm ghost" data-ro-ok data-jump="${f.index}">Open</button></div></div>`).join(""),
-    footer: `<span class="spacer"></span><button class="btn" data-close>Close</button><button class="btn primary hidden" id="agesex-submit"></button>`,
+          <button class="btn sm ghost" data-ro-ok data-jump="${f.index}">Open</button></div></div>`), ""),
+    footer: html`<span class="spacer"></span><button class="btn" data-close>Close</button><button class="btn primary hidden" id="agesex-submit"></button>`,
   });
   const submit = el.querySelector("#agesex-submit");
   const refresh = () => { submit.classList.toggle("hidden", !picks.size); submit.textContent = `Save ${picks.size} change${picks.size === 1 ? "" : "s"}`; };
@@ -437,7 +434,7 @@ function ageSexModal() {
         if (payload.status !== "done") throw new Error(payload.error || "no suggestion");
         const box = el.querySelector(`[data-flag="${index}"] .sugg`);
         box.classList.remove("hidden");
-        box.innerHTML = `Suggested: <span class="small muted">age</span> ${chip(index, "age", payload.result.age)} <span class="small muted">sex</span> ${chip(index, "sex", payload.result.sex)}`;
+        box.innerHTML = html`Suggested: <span class="small muted">age</span> ${chip(index, "age", payload.result.age)} <span class="small muted">sex</span> ${chip(index, "sex", payload.result.sex)}`;
       } catch (err) { toast(`Suggest failed: ${err.message}`); }
       s.disabled = false; s.textContent = "✨ Suggest";
       return;
@@ -492,24 +489,24 @@ function mergeModal() {
   const picked = {};
   const el = openModal({
     title: `Merge ${members.length} characters`, wide: true,
-    lede: "Either <b>adopt into one character</b> -- it survives exactly as it is, including its voice, and the others become its aliases -- or pick which value to keep per field; unpicked fields are dropped, never guessed. Aliases and chapters are combined either way.",
-    body: `<div class="card-row" style="grid-template-columns:1fr"><div class="small"><b>Combined:</b> aliases ${esc(aliases.join(", ") || "(none)")} · chapters ${esc(chapters.join(", ") || "(none)")}</div></div>
+    lede: html`Either <b>adopt into one character</b> -- it survives exactly as it is, including its voice, and the others become its aliases -- or pick which value to keep per field; unpicked fields are dropped, never guessed. Aliases and chapters are combined either way.`,
+    body: html`<div class="card-row" style="grid-template-columns:1fr"><div class="small"><b>Combined:</b> aliases ${aliases.join(", ") || "(none)"} · chapters ${chapters.join(", ") || "(none)"}</div></div>
       <div class="card-row" style="grid-template-columns:120px 1fr"><b>Adopt into</b><div class="row" style="gap:6px">${members.map((m, k) =>
-        `<button class="chip-val ${k === parent ? "on" : ""}" data-parent="${k}">${esc(m.name || "(unnamed)")}${voiced(m) ? " 🔊" : ""}</button>`).join("")}</div></div>
+        html`<button class="chip-val ${k === parent ? "on" : ""}" data-parent="${k}">${m.name || "(unnamed)"}${voiced(m) ? " 🔊" : ""}</button>`)}</div></div>
       <div id="merge-fields">
         <div class="card-row" style="grid-template-columns:120px 1fr"><b>Or a new name</b><input class="input" id="merge-name" placeholder="Leave blank to pick a name below"></div>
         ${used.map(([key, label, type]) => {
           const seen = new Set();
-          return `<div class="card-row" style="grid-template-columns:120px 1fr"><b>${label}${type ? ' <span class="small muted">(several)</span>' : ""}</b><div class="row" style="gap:6px">${members.map((m, k) => {
+          return html`<div class="card-row" style="grid-template-columns:120px 1fr"><b>${label}${type ? html` <span class="small muted">(several)</span>` : ""}</b><div class="row" style="gap:6px">${members.map((m, k) => {
             const v = fmt(m[key], key === "name");
             if (v === null || seen.has(v)) return "";
             seen.add(v);
-            return `<button class="chip-val" data-field="${key}" data-member="${k}">${esc(v.length > 120 ? `${v.slice(0, 120)}…` : v)}</button>`;
-          }).join("")}</div></div>`;
-        }).join("")}
+            return html`<button class="chip-val" data-field="${key}" data-member="${k}">${v.length > 120 ? `${v.slice(0, 120)}…` : v}</button>`;
+          })}</div></div>`;
+        })}
       </div>
       <div class="note" id="merge-note"></div>`,
-    footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="merge-go" disabled>Merge</button>`,
+    footer: html`<button class="btn" data-close>Cancel</button><button class="btn primary" id="merge-go" disabled>Merge</button>`,
   });
   const go = el.querySelector("#merge-go"), note = el.querySelector("#merge-note"), nameIn = el.querySelector("#merge-name");
   const childAliases = () => {
@@ -740,7 +737,7 @@ function scriptDraw() {
     if (!books.has(key)) books.set(key, []);
     books.get(key).push(u);
   }
-  return `
+  return html`
   <div class="card hero" style="margin-bottom:16px">
     <div class="ring" style="--p:${pct}"><div><b>${pct}%</b><small>${shownDone}/${total} units</small></div></div>
     <div class="txt"><h2>Scene chunking</h2>
@@ -753,15 +750,15 @@ function scriptDraw() {
   <div class="card card-pad">
     <div class="row" style="margin-bottom:14px"><h3>Units on disk</h3><span class="small muted">click one to read or redo it</span><span class="spacer"></span>
       <div class="legend"><span><i style="background:var(--ok)"></i>chunked</span><span><i style="background:var(--surface-3)"></i>not yet</span></div></div>
-    ${[...books].map(([book, list]) => `<div style="margin-bottom:14px">${book ? `<div class="small muted" style="margin-bottom:6px">${esc(book)}</div>` : ""}
+    ${joinHtml([...books].map(([book, list]) => html`<div style="margin-bottom:14px">${book ? html`<div class="small muted" style="margin-bottom:6px">${book}</div>` : ""}
       <div class="heat" style="grid-template-columns:repeat(auto-fill,minmax(34px,1fr))">${list.map(u =>
-        `<button class="cell ${u.status === "done" ? "done" : ""}" data-ro-ok data-unit="${esc(u.unit)}" title="${esc(u.unit)} · ${u.status === "done" ? `${u.line_count ?? "?"} lines` : "not chunked"}"
-          style="border:0;${u.unit === script.picked ? "outline:2px solid var(--accent);outline-offset:1px;" : ""}font-size:9.5px;color:${u.status === "done" ? "#0d2618" : "var(--muted)"};font-family:var(--mono);overflow:hidden">${esc(u.unit.replace(/^Book \d+ /, ""))}</button>`).join("")}</div></div>`).join("")
-      || `<div class="empty">No units yet.</div>`}
-    ${picked ? `<div class="qc-sec" style="margin-top:6px"><div class="row"><b>Unit ${esc(picked.unit)}</b>
+        html`<button class="cell ${u.status === "done" ? "done" : ""}" data-ro-ok data-unit="${u.unit}" title="${u.unit} · ${u.status === "done" ? `${u.line_count ?? "?"} lines` : "not chunked"}"
+          style="border:0;${u.unit === script.picked ? "outline:2px solid var(--accent);outline-offset:1px;" : ""}font-size:9.5px;color:${u.status === "done" ? "#0d2618" : "var(--muted)"};font-family:var(--mono);overflow:hidden">${u.unit.replace(/^Book \d+ /, "")}</button>`)}</div></div>`), "")
+      || html`<div class="empty">No units yet.</div>`}
+    ${picked ? html`<div class="qc-sec" style="margin-top:6px"><div class="row"><b>Unit ${picked.unit}</b>
         <span class="tag ${picked.status === "done" ? "ok" : ""}">${picked.status === "done" ? `${picked.line_count ?? "?"} lines` : "not chunked yet"}</span><span class="spacer"></span>
-        ${picked.status === "done" ? `<button class="btn sm" data-ro-ok data-script="${esc(picked.unit)}">Open script</button>
-          <button class="btn sm danger" data-rechunk-unit="${esc(picked.unit)}" data-lines="${picked.line_count ?? "?"}">Re-chunk this unit…</button>` : ""}</div></div>` : ""}
+        ${picked.status === "done" ? html`<button class="btn sm" data-ro-ok data-script="${picked.unit}">Open script</button>
+          <button class="btn sm danger" data-rechunk-unit="${picked.unit}" data-lines="${picked.line_count ?? "?"}">Re-chunk this unit…</button>` : ""}</div></div>` : ""}
   </div>
   <div class="row" style="margin-top:16px"><span class="spacer"></span>
     <button class="btn sm danger" id="chunk-reset" ${done.length ? "" : "disabled"}>Reset scene chunking…</button></div>`;
@@ -825,16 +822,16 @@ function speakersDraw() {
   const d = speakers.summary || {}, id = speakers.identity || {}, ch = speakers.chunk || { done: 0, total: 0 };
   // Neither panel can say anything true before there are scripts to read:
   // "every speaker resolves" over zero scripts is a clear-looking wrong answer.
-  if (!ch.done) return `<div class="card empty">Needs scene chunking first -- 0 of ${ch.total} units have a script to read.</div>`;
-  const partial = ch.done < ch.total ? `<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">Scene chunking is not finished (${ch.done} of ${ch.total} units). These counts cover the chunked units only.</div></div>` : "";
-  const summaryText = d.error ? esc(d.error) : !d.label_count
+  if (!ch.done) return html`<div class="card empty">Needs scene chunking first -- 0 of ${ch.total} units have a script to read.</div>`;
+  const partial = ch.done < ch.total ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">Scene chunking is not finished (${ch.done} of ${ch.total} units). These counts cover the chunked units only.</div></div>` : "";
+  const summaryText = d.error ? d.error : !d.label_count
     ? `Every speaker in ${d.chunked_units} chunked units resolves to a cast member. Nothing to ask about.`
-    : `<b>${d.label_count} labels</b> covering ${d.line_count} of ${d.total_lines} lines (${d.total_lines ? ((d.line_count / d.total_lines) * 100).toFixed(1) : "?"}%), in ${d.passage_count} passages -- one call each. Commonest: ${d.labels.slice(0, 5).map(l => `${esc(l.speaker)} (${l.count})`).join(", ")}.`;
+    : html`<b>${d.label_count} labels</b> covering ${d.line_count} of ${d.total_lines} lines (${d.total_lines ? ((d.line_count / d.total_lines) * 100).toFixed(1) : "?"}%), in ${d.passage_count} passages -- one call each. Commonest: ${joinHtml(d.labels.slice(0, 5).map(l => html`${l.speaker} (${l.count})`), ", ")}.`;
   const rows = id.error ? [] : [
     ...(id.unresolved || []).map(r => ({ kind: "unresolved", label: r.speaker, sub: `${r.line_count} lines, unmatched`, samples: r.samples, suggestions: r.suggestions || [] })),
     ...(id.auto_assigned || []).map(a => ({ kind: "auto", label: a.name, sub: `auto-assigned → ${a.archetype || "?"}`, samples: a.samples, suggestions: [] })),
   ];
-  return `${partial}
+  return html`${partial}
   <div class="card hero" style="margin-bottom:16px">
     <div class="ring" style="--p:${d.total_lines ? Math.round(100 - (d.line_count / d.total_lines) * 100) : 100}"><div><b>${d.line_count ?? 0}</b><small>unattributed</small></div></div>
     <div class="txt"><h2>Second pass ${tip("One call per unattributed line, with the full cast and the passage around it. A dry run proposes; nothing is written until you apply. A wrong speaker is silent -- it renders cleanly in the wrong voice -- so declining is always preferred to guessing.")}</h2>
@@ -848,18 +845,18 @@ function speakersDraw() {
     <div class="card-head"><h2>Unmatched speaker labels</h2>
       ${tip("Labels the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice. Attach a label to a real character or pick a better archetype; Auto-assign fallback voices gives whatever is left the nearest generic voice by sex and age (one LLM call each), so its lines are narrated instead of skipped. The Recording booth offers the same.")}
       <span class="sub">${rows.length ? `${(id.unresolved || []).length} unmatched · ${(id.auto_assigned || []).length} auto-assigned` : ""}</span>
-      ${(id.unresolved || []).length ? `<span class="spacer"></span><button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>
-    ${rows.length ? rows.map((r, n) => `<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default" data-row="${n}">
-        <div class="row" style="gap:8px"><b>${esc(r.label)}</b><span class="tag ${r.kind === "unresolved" ? "warn" : ""}">${esc(r.sub)}</span></div>
-        ${(r.samples || []).slice(0, 3).map(t => `<div class="small muted">“${esc(t)}”</div>`).join("")}
+      ${(id.unresolved || []).length ? html`<span class="spacer"></span><button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>
+    ${rows.length ? rows.map((r, n) => html`<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default" data-row="${n}">
+        <div class="row" style="gap:8px"><b>${r.label}</b><span class="tag ${r.kind === "unresolved" ? "warn" : ""}">${r.sub}</span></div>
+        ${(r.samples || []).slice(0, 3).map(t => html`<div class="small muted">“${t}”</div>`)}
         <div class="row" style="gap:8px;margin-top:4px">
           <select class="input" data-assign-char="${n}" style="width:240px"><option value="">Attach to character…</option>
-            ${r.suggestions.map(x => `<option value="${esc(x)}">${esc(x)} (suggested)</option>`).join("")}${(id.characters || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select>
-          <select class="input" data-assign-arch="${n}" style="width:240px"><option value="">…or an archetype</option>${(id.archetypes || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</select>
+            ${r.suggestions.map(x => html`<option value="${x}">${x} (suggested)</option>`)}${(id.characters || []).map(x => html`<option value="${x}">${x}</option>`)}</select>
+          <select class="input" data-assign-arch="${n}" style="width:240px"><option value="">…or an archetype</option>${(id.archetypes || []).map(x => html`<option value="${x}">${x}</option>`)}</select>
           <button class="btn sm" data-assign="${n}">Apply</button>
           <button class="btn sm ghost" data-assign-narrator="${n}" title="Treat these lines as narration rather than a character">→ Narrator</button>
-        </div></div>`).join("")
-      : `<div class="empty">${id.error ? esc(id.error) : "Nothing to review -- every speaker resolves to a character."}</div>`}
+        </div></div>`)
+      : html`<div class="empty">${id.error ? id.error : "Nothing to review -- every speaker resolves to a character."}</div>`}
   </div>`;
 }
 
@@ -868,18 +865,18 @@ function proposalCard() {
   if (!r) return "";
   const rows = r.resolved_keys || [], choices = r.choices || [], open = r.unresolved || [];
   if (!rows.length && !choices.length) {
-    return `<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">Nothing could be identified with confidence. ${open.length} labels stay on the generic-voice path -- the intended outcome when a passage doesn't say who is speaking.</div></div>`;
+    return html`<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">Nothing could be identified with confidence. ${open.length} labels stay on the generic-voice path -- the intended outcome when a passage doesn't say who is speaking.</div></div>`;
   }
-  return `<div class="card" style="margin-bottom:16px">
+  return html`<div class="card" style="margin-bottom:16px">
     <div class="card-head"><h2>Proposal</h2><span class="sub">dry run · ${rows.length} identified${choices.length ? `, ${choices.length} narrowed to a shortlist` : ""}, ${open.length} left as they are -- nothing is written yet</span><span class="spacer"></span>
       <button class="btn sm ghost" data-ro-ok id="resolve-none">Untick all</button><button class="btn sm primary" id="resolve-apply">Apply selected</button></div>
     <table class="t"><thead><tr><th style="width:40px"></th><th style="width:120px">Unit</th><th style="width:70px">Line</th><th>Label</th><th>Proposed</th></tr></thead>
-      <tbody>${rows.map(([unit, line, name, label]) => `<tr><td><input type="checkbox" class="cb" data-pick-unit="${esc(unit)}" data-pick-line="${line}" data-pick-name="${esc(name)}" checked></td>
-        <td class="mono small muted">${esc(unit)}</td><td class="mono small muted">#${line}</td><td class="muted">${esc(label)}</td><td><b>${esc(name)}</b></td></tr>`).join("")}</tbody></table>
-    ${choices.length ? `<div class="card-pad" style="border-top:1px solid var(--border)"><b>Undecided</b> <span class="small muted">-- pick one, or leave all unpicked to keep the generic voice</span>
-      ${choices.map((c, n) => `<div class="qc-row" style="margin-top:6px"><b>${esc(c.label)}</b><span class="small muted">line #${c.index} of ${esc(c.unit)}</span>
-        ${c.options.map(o => `<button class="chip-val" data-choice="${n}" data-pick-unit="${esc(c.unit)}" data-pick-line="${c.index}" data-pick-name="${esc(o.name)}">${esc(o.name)}${o.confidence != null ? ` ${o.confidence}%` : ""}</button>`).join("")}
-        ${c.why ? `<span class="small muted" style="flex-basis:100%">${esc(c.why)}</span>` : ""}</div>`).join("")}</div>` : ""}
+      <tbody>${rows.map(([unit, line, name, label]) => html`<tr><td><input type="checkbox" class="cb" data-pick-unit="${unit}" data-pick-line="${line}" data-pick-name="${name}" checked></td>
+        <td class="mono small muted">${unit}</td><td class="mono small muted">#${line}</td><td class="muted">${label}</td><td><b>${name}</b></td></tr>`)}</tbody></table>
+    ${choices.length ? html`<div class="card-pad" style="border-top:1px solid var(--border)"><b>Undecided</b> <span class="small muted">-- pick one, or leave all unpicked to keep the generic voice</span>
+      ${choices.map((c, n) => html`<div class="qc-row" style="margin-top:6px"><b>${c.label}</b><span class="small muted">line #${c.index} of ${c.unit}</span>
+        ${c.options.map(o => html`<button class="chip-val" data-choice="${n}" data-pick-unit="${c.unit}" data-pick-line="${c.index}" data-pick-name="${o.name}">${o.name}${o.confidence != null ? ` ${o.confidence}%` : ""}</button>`)}
+        ${c.why ? html`<span class="small muted" style="flex-basis:100%">${c.why}</span>` : ""}</div>`)}</div>` : ""}
   </div>`;
 }
 
@@ -957,7 +954,7 @@ async function tierRefresh() {
 
 function tierDraw() {
   const t = tier.tally;
-  let preview = `<div class="small muted">Compute the cast to see who would change tier at these numbers.</div>`;
+  let preview = html`<div class="small muted">Compute the cast to see who would change tier at these numbers.</div>`;
   if (t) {
     // The same rule classify-cast applies, recomputed here so its effect is
     // visible BEFORE anyone is demoted: failing EITHER number demotes.
@@ -967,27 +964,27 @@ function tierDraw() {
     const individual = new Set(tier.characters.filter(c => c.voice_mode === "individual").map(c => c.name));
     const losing = demoted.filter(n => individual.has(n)).sort((a, b) => (t.chars[b] || 0) - (t.chars[a] || 0));
     const gaining = names.filter(n => !walkOn(n) && !individual.has(n)).sort((a, b) => (t.chars[b] || 0) - (t.chars[a] || 0));
-    const row = n => `<div class="qc-row"><b>${esc(n)}</b><span class="mono small">${(t.chars[n] || 0).toLocaleString()} chars · ${t.chapters[n] || 0} ch · ${t.counts[n]} lines</span></div>`;
-    preview = `<div class="stats" style="grid-template-columns:repeat(3,1fr)">
+    const row = n => html`<div class="qc-row"><b>${n}</b><span class="mono small">${(t.chars[n] || 0).toLocaleString()} chars · ${t.chapters[n] || 0} ch · ${t.counts[n]} lines</span></div>`;
+    preview = html`<div class="stats" style="grid-template-columns:repeat(3,1fr)">
         <div class="stat"><div class="v">${names.length - demoted.length}</div><div class="k">main cast</div></div>
         <div class="stat"><div class="v">${demoted.length}</div><div class="k">supporting</div></div>
-        <div class="stat"><div class="v" ${losing.length ? 'style="color:var(--warn)"' : ""}>${losing.length}</div><div class="k">would lose a voice</div></div></div>
-      ${t.note ? `<div class="note ${t.chunking.complete ? "" : "warn"}">${esc(t.note)}</div>` : ""}
-      ${losing.length ? `<div class="qc-sec" style="margin-top:12px"><b style="color:var(--warn)">Would lose an already-generated voice</b> <span class="small muted">-- they will sound different from any chapter already rendered</span>${losing.map(row).join("")}</div>` : ""}
-      ${gaining.length ? `<div class="qc-sec" style="margin-top:12px"><b>Would be promoted</b> <span class="small muted">-- and need a voice generated</span>${gaining.map(row).join("")}</div>` : ""}
-      ${!losing.length && !gaining.length ? `<div class="note">No character changes tier at these numbers.</div>` : ""}`;
+        <div class="stat"><div class="v" ${losing.length ? html`style="color:var(--warn)"` : ""}>${losing.length}</div><div class="k">would lose a voice</div></div></div>
+      ${t.note ? html`<div class="note ${t.chunking.complete ? "" : "warn"}">${t.note}</div>` : ""}
+      ${losing.length ? html`<div class="qc-sec" style="margin-top:12px"><b style="color:var(--warn)">Would lose an already-generated voice</b> <span class="small muted">-- they will sound different from any chapter already rendered</span>${losing.map(row)}</div>` : ""}
+      ${gaining.length ? html`<div class="qc-sec" style="margin-top:12px"><b>Would be promoted</b> <span class="small muted">-- and need a voice generated</span>${gaining.map(row)}</div>` : ""}
+      ${!losing.length && !gaining.length ? html`<div class="note">No character changes tier at these numbers.</div>` : ""}`;
   }
-  const field = (id, label, value, step, hint) => `<div class="field" style="margin-top:12px"><label>${label}</label>
+  const field = (id, label, value, step, hint) => html`<div class="field" style="margin-top:12px"><label>${label}</label>
     <div class="row" style="flex-wrap:nowrap"><input type="range" class="range" data-tier="${id}" min="0" max="${id === "minChars" ? 20000 : 30}" step="${step}" value="${value}">
       <input class="input mono" data-tier="${id}" style="width:96px" value="${value}"></div><div class="note">${hint}</div></div>`;
-  return `<div class="grid-2">
+  return html`<div class="grid-2">
     <div class="card card-pad">
       <h2>Who gets their own voice ${tip("A main-cast character gets an individual voice (and, in Qwen, an emotion pack); supporting characters share one of the 13 archetype voices.")}</h2>
       <p class="small muted" style="margin:6px 0 0">Stay main cast only if both are true -- failing either one demotes.</p>
       ${field("minChars", "Minimum spoken characters", tier.minChars, 100, "Below this a character is demoted, however many chapters it appears in.")}
       ${field("minChapters", "Minimum chapters", tier.minChapters, 1, "Must appear in at least this many, however much it says there.")}
       <div class="row" style="margin-top:18px"><button class="btn" id="tier-compute">Compute cast</button>
-        <button class="btn primary" id="tier-apply" ${t?.chunking?.complete ? "" : `disabled title="${t ? "Finish scene chunking first, or characters in the unchunked chapters count as zero lines" : "Compute the cast first"}"`}>Apply split</button></div>
+        <button class="btn primary" id="tier-apply" ${t?.chunking?.complete ? "" : html`disabled title="${t ? "Finish scene chunking first, or characters in the unchunked chapters count as zero lines" : "Compute the cast first"}"`}>Apply split</button></div>
     </div>
     <div class="card card-pad"><h3 style="margin-bottom:12px">Preview of the split</h3>${preview}</div>
   </div>
@@ -1051,23 +1048,23 @@ const DENSITY_LABEL = { off: "Off", few: "Few", normal: "Normal", more: "More", 
 
 function densityPicker(v) {
   const per = v.densities || {};
-  return `<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><span class="small">Guessed events</span>
-    <div class="seg">${Object.keys(DENSITY_LABEL).map(k => `<button data-ve-density="${k}" class="${v.density === k ? "on" : ""}"
-      title="${per[k] ? `At most one per ${per[k]} dialogue lines of a chapter` : "None: only sounds the text names"}">${DENSITY_LABEL[k]}</button>`).join("")}</div>
+  return html`<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><span class="small">Guessed events</span>
+    <div class="seg">${Object.keys(DENSITY_LABEL).map(k => html`<button data-ve-density="${k}" class="${v.density === k ? "on" : ""}"
+      title="${per[k] ? `At most one per ${per[k]} dialogue lines of a chapter` : "None: only sounds the text names"}">${DENSITY_LABEL[k]}</button>`)}</div>
     ${tip("How many sounds the model may add where the text names none, at a moment that calls for one. Sounds the narration names (“he said, laughing”) are always added. Lowering it picks again from what the model already proposed, with no model call; raising it past what a chapter was asked for needs Add vocal events, which keeps the events already there. Extreme also lets a character repeat a sound within a chapter.")}</div>`;
 }
 
 function vocalDraw() {
   const v = readiness?.vocal_events;
-  if (!v) return `<div class="card empty">Vocal events are a Breeze feature, and need scripts first.</div>`;
+  if (!v) return html`<div class="card empty">Vocal events are a Breeze feature, and need scripts first.</div>`;
   const reworded = v.reworded || 0, below = v.below || 0;
   const total = v.done + reworded + below + v.stale + v.missing, todo = reworded + below + v.stale + v.missing;
   const pct = total ? Math.round(((v.done + reworded) / total) * 100) : 0;
-  return `<div class="card hero">
+  return html`<div class="card hero">
     <div class="ring" style="--p:${pct}"><div><b>${pct}%</b><small>${v.done + reworded}/${total} ch</small></div></div>
     <div class="txt"><h2>Vocal events <span class="tag">Breeze only</span> ${tip("The model names a sound and where it goes; code inserts it into the speaker's own line, on a layer of its own above the Breeze rewrites. Qwen never reads it -- it would say the word aloud.")}</h2>
       <div class="small muted" style="margin-top:4px">Add sounds like <code>(laughing)</code> or <code>(sighs)</code> to the speakers' own lines.</div>
-      <div class="small" style="margin-top:6px">${v.events} events, ${v.implied} of them guessed${reworded ? ` · <b>${reworded}</b> chapter${reworded === 1 ? " has" : "s have"} reworded lines (only those are checked again)` : ""}${below ? ` · <b>${below}</b> need${below === 1 ? "s" : ""} more for this density` : ""}${v.stale ? ` · <b>${v.stale}</b> re-chunked, redone whole` : ""}${v.missing ? ` · ${v.missing} not done yet` : ""}.</div>
+      <div class="small" style="margin-top:6px">${v.events} events, ${v.implied} of them guessed${reworded ? html` · <b>${reworded}</b> chapter${reworded === 1 ? " has" : "s have"} reworded lines (only those are checked again)` : ""}${below ? html` · <b>${below}</b> need${below === 1 ? "s" : ""} more for this density` : ""}${v.stale ? html` · <b>${v.stale}</b> re-chunked, redone whole` : ""}${v.missing ? ` · ${v.missing} not done yet` : ""}.</div>
       ${densityPicker(v)}
       <div style="margin-top:12px"><label class="think"><button class="switch ${vocal.think ? "on" : ""}" data-ro-ok id="vocal-think" aria-label="Thinking"></button><span>Thinking</span></label></div></div>
     <div class="row"><button class="btn lg primary" id="vocal-run" ${todo ? "" : "disabled"}>Add vocal events</button>
@@ -1083,17 +1080,17 @@ const VOCAL_STATE = { done: ["ok", "done"], reworded: ["warn", "reworded"], belo
 function vocalChapters(rows) {
   if (!rows.length) return "";
   const ends = rows.reduce((n, r) => n + r.at_end, 0);
-  return `<div class="card">
-    <div class="card-head"><h2>Chapters</h2><span class="sub">Open one to see every line Breeze reads differently from the script${ends ? ` · <b>${ends}</b> line${ends === 1 ? "" : "s"} end on a sound` : ""}</span></div>
+  return html`<div class="card">
+    <div class="card-head"><h2>Chapters</h2><span class="sub">Open one to see every line Breeze reads differently from the script${ends ? html` · <b>${ends}</b> line${ends === 1 ? "" : "s"} end on a sound` : ""}</span></div>
     <div class="list-head ve-li"><span>Chapter</span><span>Events</span><span>Guessed</span><span>End on a sound</span><span></span></div>
     <div class="list">${rows.map(r => {
       const [cls, word] = VOCAL_STATE[r.status] || ["", r.status];
-      return `<div class="li ve-li" data-ve-label="${esc(r.label)}" tabindex="0" role="button" aria-label="Chapter ${esc(r.label)}">
-        <span class="row" style="gap:8px;min-width:0"><b>${esc(r.label)}</b><span class="tag ${cls}"
-          ${r.status === "reworded" ? `title="${r.reworded} line${r.reworded === 1 ? "" : "s"} changed since the events were added; their events are checked again, the rest are kept"` : ""}>${r.status === "reworded" ? `${r.reworded} line${r.reworded === 1 ? "" : "s"} reworded` : word}</span></span>
-        ${["stale", "missing"].includes(r.status) ? `<span class="mono">–</span><span class="mono">–</span>` : `<span class="mono">${r.events}</span><span class="mono">${r.implied}</span>`}
-        <span class="mono">${r.at_end ? `<span class="tag warn">${r.at_end}</span>` : "0"}</span><span class="muted">›</span></div>`;
-    }).join("")}</div>
+      return html`<div class="li ve-li" data-ve-label="${r.label}" tabindex="0" role="button" aria-label="Chapter ${r.label}">
+        <span class="row" style="gap:8px;min-width:0"><b>${r.label}</b><span class="tag ${cls}"
+          ${r.status === "reworded" ? html`title="${r.reworded} line${r.reworded === 1 ? "" : "s"} changed since the events were added; their events are checked again, the rest are kept"` : ""}>${r.status === "reworded" ? `${r.reworded} line${r.reworded === 1 ? "" : "s"} reworded` : word}</span></span>
+        ${["stale", "missing"].includes(r.status) ? html`<span class="mono">–</span><span class="mono">–</span>` : html`<span class="mono">${r.events}</span><span class="mono">${r.implied}</span>`}
+        <span class="mono">${r.at_end ? html`<span class="tag warn">${r.at_end}</span>` : "0"}</span><span class="muted">›</span></div>`;
+    })}</div>
   </div>`;
 }
 
@@ -1105,19 +1102,19 @@ async function vocalDiff(label) {
   const ends = r.rows.filter(x => x.at_end).length;
   const row = x => {
     const [b, a] = wordDiff(x.before, x.after), ev = x.event;
-    return `<div class="ve-row" ${x.at_end ? "data-at-end" : ""}><div class="dl h">line ${x.index} · ${esc(x.speaker || "")}
-        ${x.layers.map(l => `<span class="tag ${LAYER_TAG[l] || ""}">${l}</span>`).join(" ")}
-        ${ev ? `<span class="mono">${esc(ev.tag || "")}</span> ${esc(ev.source || "")}${ev.source === "implied" ? ` · strength ${ev.strength}` : ""}` : ""}
-        ${x.at_end ? `<span class="tag warn">ends on a sound</span>` : ""}</div>
+    return html`<div class="ve-row" ${x.at_end ? "data-at-end" : ""}><div class="dl h">line ${x.index} · ${x.speaker || ""}
+        ${joinHtml(x.layers.map(l => html`<span class="tag ${LAYER_TAG[l] || ""}">${l}</span>`), " ")}
+        ${ev ? html`<span class="mono">${ev.tag || ""}</span> ${ev.source || ""}${ev.source === "implied" ? ` · strength ${ev.strength}` : ""}` : ""}
+        ${x.at_end ? html`<span class="tag warn">ends on a sound</span>` : ""}</div>
       <div style="display:grid;grid-template-columns:1fr 1fr"><div class="dl">${b}</div><div class="dl" style="border-left:1px solid var(--border)">${a}</div></div></div>`;
   };
   const el = openModal({
-    title: `Chapter ${esc(label)} — ${r.rows.length} line${r.rows.length === 1 ? "" : "s"} changed`, wide: true,
-    lede: `The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? ` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events checks those lines again and keeps the rest.` : ""}`,
-    body: r.rows.length ? `${ends ? `<label class="small row" style="gap:6px;margin-bottom:10px"><input type="checkbox" class="cb" id="ve-ends"> Only the ${ends} line${ends === 1 ? "" : "s"} ending on a sound</label>` : ""}
-      <div class="diff" id="ve-diff">${r.rows.map(row).join("")}</div>`
-      : `<div class="empty">Breeze reads this chapter exactly as the script has it.</div>`,
-    footer: `<button class="btn" data-close>Close</button>`,
+    title: html`Chapter ${label} — ${r.rows.length} line${r.rows.length === 1 ? "" : "s"} changed`, wide: true,
+    lede: `The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? html` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events checks those lines again and keeps the rest.` : ""}`,
+    body: r.rows.length ? html`${ends ? html`<label class="small row" style="gap:6px;margin-bottom:10px"><input type="checkbox" class="cb" id="ve-ends"> Only the ${ends} line${ends === 1 ? "" : "s"} ending on a sound</label>` : ""}
+      <div class="diff" id="ve-diff">${r.rows.map(row)}</div>`
+      : html`<div class="empty">Breeze reads this chapter exactly as the script has it.</div>`,
+    footer: html`<button class="btn" data-close>Close</button>`,
   });
   el.querySelector("#ve-ends")?.addEventListener("change", e => {
     el.querySelectorAll("#ve-diff .ve-row:not([data-at-end])").forEach(n => { n.hidden = e.target.checked; });
@@ -1164,7 +1161,7 @@ async function rwRefresh() {
 
 function rwDraw() {
   const d = rw.data || {};
-  if (d.error) return `<div class="card empty">${esc(d.error)}</div>`;
+  if (d.error) return html`<div class="card empty">${d.error}</div>`;
   const scope = rwScope();
   const layer = scope === "breeze" ? (d.breeze || {}) : d;
   const prompts = (d.prompts || []).filter(x => (x.scope || "both") === scope);
@@ -1182,61 +1179,61 @@ function rwDraw() {
   const card = (x, i) => {
     const on = x.enabled !== false, open = rw.open.has(x.id), span = x.span || {};
     const chk = x.check;
-    const verdict = chk?.ok === true ? `<span class="tag ok" title="The model said it will apply this">pre-flight ok</span>`
-      : chk?.ok === false ? `<span class="tag danger" title="${esc(chk.reason)}">refused</span>` : chk ? `<span class="tag" title="${esc(chk.reason)}">unclear</span>` : `<span class="tag">not checked</span>`;
-    const range = x.stale_span ? `<span class="tag danger" title="This range names a chapter that no longer exists, so the prompt covers nothing. Pick it again.">range is stale -- covers 0 chapters</span>`
-      : (span.from || span.to) ? `<span class="tag">${esc(span.from || "start")} → ${esc(span.to || "end")} · ${x.covers_chapters} chapters</span>` : "";
-    return `<div class="card card-pad" style="${on ? "" : "opacity:.55"}">
+    const verdict = chk?.ok === true ? html`<span class="tag ok" title="The model said it will apply this">pre-flight ok</span>`
+      : chk?.ok === false ? html`<span class="tag danger" title="${chk.reason}">refused</span>` : chk ? html`<span class="tag" title="${chk.reason}">unclear</span>` : html`<span class="tag">not checked</span>`;
+    const range = x.stale_span ? html`<span class="tag danger" title="This range names a chapter that no longer exists, so the prompt covers nothing. Pick it again.">range is stale -- covers 0 chapters</span>`
+      : (span.from || span.to) ? html`<span class="tag">${span.from || "start"} → ${span.to || "end"} · ${x.covers_chapters} chapters</span>` : "";
+    return html`<div class="card card-pad" style="${on ? "" : "opacity:.55"}">
       <div class="row" style="flex-wrap:nowrap;align-items:flex-start">
         <span class="mono muted small" style="padding-top:2px;width:18px">${i + 1}</span>
-        <div style="flex:1;min-width:0"><div style="white-space:pre-wrap">${esc(x.text)}</div>
-          <div class="row" style="gap:6px;margin-top:8px">${verdict}${range}${on ? "" : '<span class="tag">disabled</span>'}</div></div>
-        <button class="btn sm ghost" data-ro-ok data-rw-open="${esc(x.id)}" title="Edit, reorder or limit to a range of chapters">${open ? "Close" : "Edit"}</button>
-        <button class="switch ${on ? "on" : ""}" data-rw-toggle="${esc(x.id)}" title="${on ? "Disable this pass without deleting it" : "Enable this pass"}" aria-label="Enabled"></button>
-        <button class="btn sm icon ghost" data-rw-del="${esc(x.id)}" title="Remove">✕</button></div>
-      ${open ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px">
-        <textarea class="input" rows="3" data-rw-text="${esc(x.id)}">${esc(x.text)}</textarea>
+        <div style="flex:1;min-width:0"><div style="white-space:pre-wrap">${x.text}</div>
+          <div class="row" style="gap:6px;margin-top:8px">${verdict}${range}${on ? "" : html`<span class="tag">disabled</span>`}</div></div>
+        <button class="btn sm ghost" data-ro-ok data-rw-open="${x.id}" title="Edit, reorder or limit to a range of chapters">${open ? "Close" : "Edit"}</button>
+        <button class="switch ${on ? "on" : ""}" data-rw-toggle="${x.id}" title="${on ? "Disable this pass without deleting it" : "Enable this pass"}" aria-label="Enabled"></button>
+        <button class="btn sm icon ghost" data-rw-del="${x.id}" title="Remove">✕</button></div>
+      ${open ? html`<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px">
+        <textarea class="input" rows="3" data-rw-text="${x.id}">${x.text}</textarea>
         <div class="row"><span class="small muted">Apply from</span>
-          <select class="input" style="width:200px" data-rw-from="${esc(x.id)}"><option value="">the book's start</option>${chapters.map(c => `<option ${c === span.from ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+          <select class="input" style="width:200px" data-rw-from="${x.id}"><option value="">the book's start</option>${chapters.map(c => html`<option ${c === span.from ? "selected" : ""}>${c}</option>`)}</select>
           <span class="small muted">to</span>
-          <select class="input" style="width:200px" data-rw-to="${esc(x.id)}"><option value="">the book's end</option>${chapters.map(c => `<option ${c === span.to ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+          <select class="input" style="width:200px" data-rw-to="${x.id}"><option value="">the book's end</option>${chapters.map(c => html`<option ${c === span.to ? "selected" : ""}>${c}</option>`)}</select></div>
         <div class="note">Leave both open for the whole book. A range means the pass reads only those chapters, so a spot fix costs a handful of calls instead of hundreds.</div>
-        <div class="row"><button class="btn sm primary" data-rw-save="${esc(x.id)}" title="Editing the text clears its pre-flight verdict, which was taken against the old wording">Save</button>
-          <button class="btn sm" data-rw-move="-1" data-rw-id="${esc(x.id)}" ${i ? "" : "disabled"}>↑ Earlier</button>
-          <button class="btn sm" data-rw-move="1" data-rw-id="${esc(x.id)}" ${i < prompts.length - 1 ? "" : "disabled"}>↓ Later</button>
+        <div class="row"><button class="btn sm primary" data-rw-save="${x.id}" title="Editing the text clears its pre-flight verdict, which was taken against the old wording">Save</button>
+          <button class="btn sm" data-rw-move="-1" data-rw-id="${x.id}" ${i ? "" : "disabled"}>↑ Earlier</button>
+          <button class="btn sm" data-rw-move="1" data-rw-id="${x.id}" ${i < prompts.length - 1 ? "" : "disabled"}>↓ Later</button>
           <span class="small muted">Order is priority inside one combined instruction; moving a prompt invalidates nothing.</span></div></div>` : ""}
     </div>`;
   };
   const status = [
-    pending.lines ? `<b>${pending.lines}</b> lines rewritten across ${pending.chapters.length} chapters, waiting for review -- narration is unaffected until you Accept.` : "",
+    pending.lines ? html`<b>${pending.lines}</b> lines rewritten across ${pending.chapters.length} chapters, waiting for review -- narration is unaffected until you Accept.` : "",
     review.reviewable && !review.lines ? `The pass finished ${review.completed} chapter${review.completed === 1 ? "" : "s"} with nothing to change. Accept records ${review.completed === 1 ? "it" : "them"} as done, so the next run skips ${review.completed === 1 ? "it" : "them"}${review.retracts ? ` -- and removes the earlier accepted edits of ${review.retracts} of them` : ""}.` : "",
     accepted.lines ? `Live: ${accepted.lines} lines across ${accepted.chapters.length} chapters narrate from rewritten text.` : "",
     accepted.echoed ? `${accepted.echoed} of them ${accepted.echoed === 1 ? "has" : "have"} a speaker name the model echoed in front of the line; it is left out when the line is read.` : "",
     !review.reviewable && !accepted.lines && prompts.length ? "Saved, but not applied yet -- narration reads the original script." : "",
   ].filter(Boolean);
-  return `
+  return html`
   <div class="card">
     <div class="card-head"><h2>Rewrite passes</h2><span class="sub">Plain-English edits to the script, reviewed as a diff before they count.</span>
       ${tip("Every enabled prompt is applied together, as one instruction, over every chapter in its range. Only a line's text can change -- never its speaker, emotion or position -- and an edit that drops words, answers for the wrong line or adds brackets is refused (#46).")}
       <span class="spacer"></span>
-      ${app.backend === "breeze" ? `<div class="seg" style="width:260px"><button data-ro-ok data-rw-scope="both" class="${scope === "both" ? "on" : ""}">All narration</button><button data-ro-ok data-rw-scope="breeze" class="${scope === "breeze" ? "on" : ""}">Breeze only</button></div>` : ""}</div>
+      ${app.backend === "breeze" ? html`<div class="seg" style="width:260px"><button data-ro-ok data-rw-scope="both" class="${scope === "both" ? "on" : ""}">All narration</button><button data-ro-ok data-rw-scope="breeze" class="${scope === "breeze" ? "on" : ""}">Breeze only</button></div>` : ""}</div>
     <div class="card-pad stack">
-      ${scope === "breeze" ? `<div class="small muted">A second layer for edits only Breeze can perform -- inline vocal events like “(laughing) Yes!”, which Qwen would read aloud. It applies on top of the shared layer.</div>` : ""}
-      ${prompts.map(card).join("") || `<div class="empty">${scope === "breeze" ? "No Breeze-only passes yet. Breeze narrates the same text as every backend." : "No rewrite passes yet. Narration uses the chunked script as it is."}</div>`}
+      ${scope === "breeze" ? html`<div class="small muted">A second layer for edits only Breeze can perform -- inline vocal events like “(laughing) Yes!”, which Qwen would read aloud. It applies on top of the shared layer.</div>` : ""}
+      ${joinHtml(prompts.map(card), "") || html`<div class="empty">${scope === "breeze" ? "No Breeze-only passes yet. Breeze narrates the same text as every backend." : "No rewrite passes yet. Narration uses the chunked script as it is."}</div>`}
       <div class="row">
         <button class="btn sm" id="rw-add">＋ Add prompt</button>
-        ${scope === "breeze" && d.vocal_events_prompt && !prompts.some(x => x.text === d.vocal_events_prompt) ? `<button class="btn sm" id="rw-add-events" title="A ready-made prompt: narration like “he said, laughing” becomes “(laugh)” on the speaker's own line">＋ Add vocal-events prompt</button>` : ""}
+        ${scope === "breeze" && d.vocal_events_prompt && !prompts.some(x => x.text === d.vocal_events_prompt) ? html`<button class="btn sm" id="rw-add-events" title="A ready-made prompt: narration like “he said, laughing” becomes “(laugh)” on the speaker's own line">＋ Add vocal-events prompt</button>` : ""}
         <span class="spacer"></span>
         <label class="think" title="Off: only chapters whose script, prompt text or range changed since the pass was accepted run again. On: every chapter in range, e.g. to redo the book with thinking."><button class="switch ${rw.all ? "on" : ""}" data-ro-ok id="rw-all" aria-label="Re-run every chapter"></button><span>Re-run every chapter</span></label>
         <label class="think"><button class="switch ${rw.think ? "on" : ""}" data-ro-ok id="rw-think" aria-label="Thinking"></button><span>Thinking</span></label>
         <button class="btn" id="rw-check" ${prompts.length ? "" : "disabled"} title="Ask the model up front whether it will apply each prompt">Check prompts</button>
-        <button class="btn primary" id="rw-run" ${runBlock ? `disabled title="${esc(runBlock)}"` : ""} data-refused="${refused.join(",")}">${pending.lines ? "Apply prompts (review pending first)" : "Apply prompts"}</button>
+        <button class="btn primary" id="rw-run" ${runBlock ? html`disabled title="${runBlock}"` : ""} data-refused="${refused.join(",")}">${pending.lines ? "Apply prompts (review pending first)" : "Apply prompts"}</button>
       </div>
-      ${status.length ? `<div class="small">${status.join("<br>")}</div>` : ""}
-      ${rw.outcome ? `<div class="callout ${rw.outcome.warn ? "warn" : "info"}">${rw.outcome.warn ? I.warn : I.info}<div class="body">${rw.outcome.html}</div></div>` : ""}
-      ${review.diff || review.reviewable ? `<div class="row">
-        ${review.diff ? `<button class="btn" data-ro-ok id="rw-diff" data-state="${review.diff}">Review ${review.diff === "pending" ? "the pending" : "the accepted"} changes</button>` : ""}
-        ${review.reviewable ? `<button class="btn primary" id="rw-accept">Accept</button><button class="btn" id="rw-reject">Reject</button>` : ""}</div>` : ""}
+      ${status.length ? html`<div class="small">${joinHtml(status, html`<br>`)}</div>` : ""}
+      ${rw.outcome ? html`<div class="callout ${rw.outcome.warn ? "warn" : "info"}">${rw.outcome.warn ? I.warn : I.info}<div class="body">${rw.outcome.html}</div></div>` : ""}
+      ${review.diff || review.reviewable ? html`<div class="row">
+        ${review.diff ? html`<button class="btn" data-ro-ok id="rw-diff" data-state="${review.diff}">Review ${review.diff === "pending" ? "the pending" : "the accepted"} changes</button>` : ""}
+        ${review.reviewable ? html`<button class="btn primary" id="rw-accept">Accept</button><button class="btn" id="rw-reject">Reject</button>` : ""}</div>` : ""}
     </div>
   </div>
   <div class="row" style="margin-top:16px"><span class="spacer"></span>
@@ -1256,7 +1253,9 @@ function wordDiff(before, after) {
   }
   while (i < n) a += `<mark class="del">${esc(A[i++])}</mark>`;
   while (j < m) b += `<mark class="add">${esc(B[j++])}</mark>`;
-  return [a, b];
+  // Built as strings for speed (a long line is thousands of tokens), every
+  // token escaped on the way in -- hence raw.
+  return [raw(a), raw(b)];
 }
 
 async function rwDiff(stateName) {
@@ -1265,12 +1264,12 @@ async function rwDiff(stateName) {
   openModal({
     title: `${r.total} rewritten line${r.total === 1 ? "" : "s"} — ${stateName}`, wide: true,
     lede: `Original on the left, rewritten on the right. Only the text changes; speaker, emotion and line order are never touched.${r.total > r.rows.length ? ` Showing the first ${r.rows.length}.` : ""}`,
-    body: `<div class="diff">${r.rows.map(x => {
+    body: html`<div class="diff">${r.rows.map(x => {
       const [b, a] = wordDiff(x.before || "", x.after || "");
-      return `<div class="dl h">${esc(x.label)} · line ${x.index} · ${esc(x.speaker)}</div>
+      return html`<div class="dl h">${x.label} · line ${x.index} · ${x.speaker}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr"><div class="dl">${b}</div><div class="dl" style="border-left:1px solid var(--border)">${a}</div></div>`;
-    }).join("")}</div>`,
-    footer: `<button class="btn" data-close>Close</button>`,
+    })}</div>`,
+    footer: html`<button class="btn" data-close>Close</button>`,
   });
 }
 
@@ -1278,8 +1277,8 @@ function rwAddModal() {
   const el = openModal({
     title: "Add a rewrite pass",
     lede: "Describe the edit in plain English, as you would to a copy editor. Every prompt is applied together in one pass, so scope it in the sentence itself -- “for Orin's lines, …” -- and the model works it out.",
-    body: `<textarea class="input" id="rw-new" rows="5" placeholder="e.g. Replace abbreviations with spoken forms: m'lord becomes My lord, STR. becomes Strength, 1/10 becomes one out of ten."></textarea>`,
-    footer: `<button class="btn" data-close>Cancel</button><button class="btn primary" id="rw-new-save" disabled>Save prompt</button>`,
+    body: html`<textarea class="input" id="rw-new" rows="5" placeholder="e.g. Replace abbreviations with spoken forms: m'lord becomes My lord, STR. becomes Strength, 1/10 becomes one out of ten."></textarea>`,
+    footer: html`<button class="btn" data-close>Cancel</button><button class="btn primary" id="rw-new-save" disabled>Save prompt</button>`,
   });
   const text = el.querySelector("#rw-new"), save = el.querySelector("#rw-new-save");
   text.addEventListener("input", () => { save.disabled = !text.value.trim(); });
@@ -1342,14 +1341,14 @@ async function rwClick(e) {
     b.disabled = true;
     const payload = await start("/api/enhancements/run", { reasoning_effort: rw.think ? "low" : "none", scope: rwScope(), all: rw.all }, "enhance").catch(err => { toast(err.message); return null; });
     const r = payload?.result || {};
-    rw.outcome = r.refused ? { warn: true, html: `<b>The model refused this instruction.</b> Nothing was changed. It said: <i>${esc(r.refusal_text || "")}</i><br>Reword the prompt -- how strictly a request like this is refused depends on its wording.` }
-      : payload?.status === "done" ? { warn: !!(r.refused_batches || (r.incomplete || []).length || r.rejected), html: [
+    rw.outcome = r.refused ? { warn: true, html: html`<b>The model refused this instruction.</b> Nothing was changed. It said: <i>${r.refusal_text || ""}</i><br>Reword the prompt -- how strictly a request like this is refused depends on its wording.` }
+      : payload?.status === "done" ? { warn: !!(r.refused_batches || (r.incomplete || []).length || r.rejected), html: joinHtml([
           `${r.total_changes} lines rewritten across ${(r.chapters || []).length} chapters.` + (r.skipped ? ` ${r.skipped} chapters already had this pass and were skipped.` : ""),
-          r.refused_batches ? `<b>Partly refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, so parts of the book were left unchanged -- the diff will look fine, it will just be incomplete.` : "",
-          (r.incomplete || []).length ? `<b>${r.incomplete.length} chapter${r.incomplete.length === 1 ? " was" : "s were"} left as ${r.incomplete.length === 1 ? "it was" : "they were"}</b> because part of ${r.incomplete.length === 1 ? "it" : "them"} failed: ${esc(r.incomplete.slice(0, 10).join(", "))}. Run the pass again for ${r.incomplete.length === 1 ? "it" : "them"}.${
-            r.incomplete.slice(0, 5).filter(l => r.incomplete_reasons?.[l]).map(l => `<div class="small muted mono" style="margin-top:4px">${esc(l)}: ${esc(r.incomplete_reasons[l])}</div>`).join("")}` : "",
+          r.refused_batches ? html`<b>Partly refused:</b> ${r.refused_batches} of ${r.total_batches} batches were declined, so parts of the book were left unchanged -- the diff will look fine, it will just be incomplete.` : "",
+          (r.incomplete || []).length ? html`<b>${r.incomplete.length} chapter${r.incomplete.length === 1 ? " was" : "s were"} left as ${r.incomplete.length === 1 ? "it was" : "they were"}</b> because part of ${r.incomplete.length === 1 ? "it" : "them"} failed: ${r.incomplete.slice(0, 10).join(", ")}. Run the pass again for ${r.incomplete.length === 1 ? "it" : "them"}.${
+            r.incomplete.slice(0, 5).filter(l => r.incomplete_reasons?.[l]).map(l => html`<div class="small muted mono" style="margin-top:4px">${l}: ${r.incomplete_reasons[l]}</div>`)}` : "",
           r.rejected ? `${r.rejected} rewrites were refused because they dropped words, answered for the wrong line or added brackets; those lines keep their text.` : "",
-        ].filter(Boolean).join("<br>") } : null;
+        ].filter(Boolean), html`<br>`) } : null;
     await rwRefresh(); draw();
     return;
   }

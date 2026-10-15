@@ -271,16 +271,20 @@ def test_inspector_offers_idle_pending_retry_and_refreshes_on_job_completion():
     script = r'''
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const events = {};
+// The real markup helpers (html``, esc, raw, joinHtml): the inspector is built with them.
+const core = vm.createContext({EventTarget, CustomEvent});
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8").replace(/^export /gm, ""), core);
 const context = vm.createContext({
   app: {backend: "qwen"}, document: {addEventListener() {}},
-  esc: x => String(x ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;"),
+  esc: core.esc, html: vm.runInContext("html", core), raw: vm.runInContext("raw", core),
+  joinHtml: core.joinHtml, I: vm.runInContext("I", core),
   avatar: () => "", on: (name, fn) => {events[name] = fn;},
 });
 const page = fs.readFileSync(process.argv[1], "utf8").replace(/^import .*;\s*$/gm, "").replace(/^export /gm, "");
 vm.runInContext(page, context);
 const render = marker => {
   context.marker = marker;
-  return vm.runInContext('cast.characters = [{name: "Kept", voice_transfer: marker}]; inspector(0)', context);
+  return String(vm.runInContext('cast.characters = [{name: "Kept", voice_transfer: marker}]; inspector(0)', context));
 };
 let html = render({from: "Source", status: "pending", retryable: true});
 assert(html.includes('id="insp-transfer-retry"'));
@@ -291,7 +295,7 @@ assert(!html.includes('id="insp-transfer-retry"'));
 assert(html.includes("while a job is running"));
 html = render({from: "<Source>", status: "failed", error: "<error>", retryable: true});
 assert(html.includes('id="insp-transfer-retry"'));
-assert(html.includes("&lt;Source>") && html.includes("&lt;error>"));
+assert(html.includes("&lt;Source&gt;") && html.includes("&lt;error&gt;"));
 assert(!render({from: "Source", status: "failed", retryable: false}).includes('id="insp-transfer-retry"'));
 assert(!render(null).includes('id="insp-transfer-retry"'));
 vm.runInContext('root = {isConnected: true}; let refreshed = 0; BUILT.cast.refresh = async () => {refreshed++;}; draw = () => {};', context);
@@ -306,7 +310,8 @@ vm.runInContext('root = {isConnected: true}; let refreshed = 0; BUILT.cast.refre
   console.log("Inspector recovery checks passed");
 })().catch(error => {console.error(error); process.exitCode = 1;});
 '''
-    result = subprocess.run(["node", "-e", script, str(ROOT / "web/static/v2/js/pages/text.js")],
+    result = subprocess.run(["node", "-e", script, str(ROOT / "web/static/v2/js/pages/text.js"),
+                             str(ROOT / "web/static/v2/js/core.js")],
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "Inspector recovery checks passed" in result.stdout

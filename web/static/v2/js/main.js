@@ -1,11 +1,9 @@
 // Entry point: wire the frame, load the project, route between steps.
-// A step's page is a module in pages/ exporting render(container, ctx);
-// steps not built yet fall back to pages/placeholder.js.
+// A step's page is a module in pages/ exporting render(container, ctx).
 
-import { $, log, on, wireGlobal } from "./core.js";
+import { $, html, log, on, wireGlobal } from "./core.js";
 import { reattachActive } from "./jobs.js";
 import { STEPS, loadProject, setActiveStep, startShell, summary } from "./shell.js";
-import * as placeholder from "./pages/placeholder.js";
 import * as booth from "./pages/booth.js";
 import * as exportPage from "./pages/export.js";
 import * as importPage from "./pages/import.js";
@@ -13,7 +11,7 @@ import * as text from "./pages/text.js";
 import * as voices from "./pages/voices.js";
 import * as packs from "./pages/packs.js";
 
-const PAGES = { import: importPage, text, voices, packs, booth, export: exportPage };   // id -> module; the rest are placeholders until built
+const PAGES = { import: importPage, text, voices, packs, booth, export: exportPage };   // id -> module
 
 const LAST = "v2.step";
 function stepFromHash() {
@@ -30,7 +28,7 @@ async function route() {
   try { localStorage.setItem(LAST, id); } catch { /* private window */ }
   setActiveStep(id);
   const step = STEPS.find(s => s.id === id);
-  const page = PAGES[id] || placeholder;
+  const page = PAGES[id];
   // A fresh container per visit: pages decide whether they are still showing
   // by whether their container is still in the document, so a late redraw
   // from the page just left can never land on this one.
@@ -42,7 +40,7 @@ async function route() {
   try {
     await page.render(host, { step });
   } catch (e) {
-    host.innerHTML = `<div class="callout warn">${e.message}</div>`;
+    host.innerHTML = html`<div class="callout warn">${e.message}</div>`;
     log(`Step ${step.n} failed to draw: ${e.message}`, "err");
   }
 }

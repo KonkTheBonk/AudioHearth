@@ -81,7 +81,7 @@ def test_a_qwen_project_asks_its_own_servers_briefly():
 
 
 def test_the_ui_never_stacks_status_calls():
-    for path in ("web/static/v2/js/shell.js", "web/static/app.js"):
+    for path in ("web/static/v2/js/shell.js", "web/classic/app.js"):
         text = (ROOT / path).read_text()
         body = re.search(r"async function pollStatus\(\) \{(.*?)\n\}", text, re.S).group(1)
         assert "if (statusOut) return;" in body and "statusOut = false" in body.split("finally")[-1], path

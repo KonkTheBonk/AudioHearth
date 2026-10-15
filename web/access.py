@@ -457,6 +457,33 @@ def cross_origin_blocked(method: str, origin: str | None, local_port: int) -> bo
     return not origin_allowed(origin, local_port)
 
 
+# Sent on every response (issue #30). The UI builds its pages from LLM output
+# over a user-supplied ebook, so markup injected through a missed escape must
+# not be able to run: scripts only from this origin's files -- no inline
+# <script>, no on*= attributes, no eval. The UI uses none (checked: no inline
+# script, no handler attributes, audio via blob: URLs); a change that needs one
+# should be rewritten, not answered by loosening this. Inline STYLE stays
+# allowed: the templates use style="..." throughout, and CSS cannot run code.
+# frame-ancestors: no other page may frame the UI (clickjacking).
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "; ".join([
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
+        "connect-src 'self'",
+        "font-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ]),
+    # An uploaded cover served back must never be sniffed into HTML.
+    "X-Content-Type-Options": "nosniff",
+}
+
+
 def describe() -> dict:
     """What the frontend needs to render the mode. Never includes the
     allowlist contents (local filesystem paths) or anything about the

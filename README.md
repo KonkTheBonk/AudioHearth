@@ -64,7 +64,7 @@ python -m venv .venv
 ./run.sh
 ```
 
-Open <http://localhost:8000> and click **New project** in the project menu. The default interface is `web/static/v2/`; the classic interface remains at <http://localhost:8000/v2>. Source projects default to `~/AudioBookProjects` unless changed in the UI or with `AUDIOBOOK_PROJECTS_ROOT`. Wizard installs use the selected Books folder, initially `~/Audiobooks`.
+Open <http://localhost:8000> and click **New project** in the project menu. The interface is `web/static/v2/`. The old classic interface is off; developers can turn it on at <http://localhost:8000/v2> with `AUDIOBOOK_CLASSIC_UI=1`. Source projects default to `~/AudioBookProjects` unless changed in the UI or with `AUDIOBOOK_PROJECTS_ROOT`. Wizard installs use the selected Books folder, initially `~/Audiobooks`.
 
 `./run.sh --reload` enables development reload. Keep the UI port at 8000. Binding another address with `--host` changes who can reach the server; read the access guidance below before sharing it. This command starts the web server and does not install model servers. Configure their URLs in **Model servers**; source and pinned container manifests live in [`servers/`](servers/README.md). The audio API clients are [`lib/tts.py`](lib/tts.py), [`lib/seed_vc.py`](lib/seed_vc.py), and [`lib/breeze_tts.py`](lib/breeze_tts.py).
 
