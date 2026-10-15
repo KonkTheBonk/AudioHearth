@@ -168,6 +168,10 @@ def defaults() -> dict:
         # used: Breeze reads a book at its own pace, so the two keep their own.
         # Applied at export only (lib/export.py, SPEED_RANGE); absent = 1.0.
         "export_speed": {},
+        # The Vocal events pass (lib/vocal_events.py, Breeze only): {"density":
+        # "off"|"few"|"normal"|"more"|"extreme"}, how many implied events a
+        # chapter gets. Absent = "normal".
+        "vocal_events": {},
         # Which backend's tree the audio steps work in -- see BACKENDS and
         # lib/audio_backend.py. Its own key, not inside `audio`: that one is
         # replaced whole by the setup popup, and Reset would switch backends.

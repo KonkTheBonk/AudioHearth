@@ -1,6 +1,7 @@
 // Step 2 -- Text processing. One step, several stages, each a tab:
 // Cast (extract, enrich, review, merge), Script (scene chunking), Speakers,
-// Tiering, Vocal events (Breeze only) and Rewrites. Same endpoints as the
+// Tiering, Rewrites and Vocal events (Breeze only; after Rewrites, because the
+// events are placed on the rewritten text). Same endpoints as the
 // classic Step 2. Tabs not built yet say so and link to the classic UI.
 
 import { I, api, app, avatar, closeModal, confirmDialog, esc, log, on, openModal, thinkingDefault, tip, toast } from "../core.js";
@@ -12,8 +13,8 @@ import { loadSummary } from "../shell.js";
 let root = null;
 let tab = "cast";
 const TABS = () => [
-  ["cast", "Cast"], ["script", "Script"], ["speakers", "Speakers"], ["tiering", "Tiering"],
-  ...(app.backend === "breeze" ? [["vocal", "Vocal events"]] : []), ["rewrites", "Rewrites"],
+  ["cast", "Cast"], ["script", "Script"], ["speakers", "Speakers"], ["tiering", "Tiering"], ["rewrites", "Rewrites"],
+  ...(app.backend === "breeze" ? [["vocal", "Vocal events"]] : []),
 ];
 const BUILT = {};      // tab id -> {draw, refresh}; filled below
 
@@ -220,6 +221,38 @@ function castList(thinSet) {
   </div>`;
 }
 
+// Aliases: names the book also uses for this character -- notes and script
+// lines under them are matched to it. One that another character also claims
+// matches neither (it is ambiguous), so it is marked with who else has it.
+const aliasKey = a => String(a || "").toLowerCase().replace(/[’']/g, "'").trim().replace(/\s+/g, " ");
+function aliasList(i) {
+  const d = cast.drafts[i] || {};
+  return d.aliases ?? cast.characters[i].aliases ?? [];
+}
+function aliasEditor(i, d, ro) {
+  const others = new Map();
+  cast.characters.forEach((o, k) => {
+    if (k === i) return;
+    for (const a of [o.name, ...(o.aliases || [])]) if (a) others.set(aliasKey(a), o.name);
+  });
+  const chips = aliasList(i).map((a, k) => {
+    const also = others.get(aliasKey(a));
+    return `<span class="tag ${also ? "warn" : ""}" title="${also ? `${esc(also)} is also called this, so it names neither of them` : ""}">${esc(a)}${also ? ` · also ${esc(also)}` : ""}${ro ? ""
+      : ` <button class="alias-x" data-alias-remove="${k}" aria-label="Remove ${esc(a)}">×</button>`}</span>`;
+  }).join(" ");
+  return `<div class="field" style="margin-top:10px"><label title="Other names the book uses for this character. Notes and script lines under these names are matched to it. An alias another character also has matches neither of them.">Aliases</label>
+    <div class="row" style="gap:6px;flex-wrap:wrap">${chips || '<span class="small muted">none</span>'}
+      ${ro ? "" : `<input class="input" id="alias-add" placeholder="Add an alias -- Enter" style="width:190px">`}</div></div>`;
+}
+function setAliases(i, aliases) {
+  const original = cast.characters[i].aliases || [];
+  cast.drafts[i] = cast.drafts[i] || {};
+  if (JSON.stringify(aliases) === JSON.stringify(original)) delete cast.drafts[i].aliases;
+  else cast.drafts[i].aliases = aliases;
+  if (!Object.keys(cast.drafts[i]).length) delete cast.drafts[i];
+  draw();
+}
+
 function inspector(i) {
   const c = cast.characters[i];
   const d = cast.drafts[i] || {};
@@ -260,6 +293,7 @@ function inspector(i) {
       <div class="grid-2" style="gap:10px"><div class="field"><label>Age</label><input class="input" data-draft="age" value="${val("age")}" ${ro}></div>
         <div class="field"><label>Sex</label><input class="input" data-draft="sex" value="${val("sex")}" ${ro}></div></div>
       ${disagree(c) ? `<div class="note warn">Seen as ${[c.age_disagreement && `age ${(c.age_values || []).map(esc).join(" / ")}`, c.sex_disagreement && `sex ${(c.sex_values || []).map(esc).join(" / ")}`].filter(Boolean).join("; ")} across chapters.</div>` : ""}
+      ${aliasEditor(i, d, ro)}
       <div class="field" style="margin-top:10px"><label>Voice description</label><textarea class="input" rows="3" data-draft="voice_description" ${ro}>${val("voice_description")}</textarea></div>
       <div class="field" style="margin-top:10px"><label>Character arc</label><textarea class="input" rows="3" data-draft="character_arc" ${ro}>${val("character_arc")}</textarea></div>
       <div class="small muted" style="margin-top:8px">Appears in: <span class="mono">${esc((c.chapters_present || []).join(", ") || "--")}</span></div>
@@ -655,6 +689,11 @@ async function castClick(e) {
   if (hit("#agesex-open")) { ageSexModal(); return true; }
   if (hit("#insp-close")) { cast.selected = null; draw(); return true; }
   if (hit("#insp-discard")) { delete cast.drafts[cast.selected]; draw(); return true; }
+  if ((b = hit("[data-alias-remove]"))) {
+    const i = cast.selected;
+    setAliases(i, aliasList(i).filter((_, k) => k !== Number(b.dataset.aliasRemove)));
+    return true;
+  }
   if ((b = hit("#insp-save"))) {
     const i = cast.selected;
     b.disabled = true;
@@ -1007,16 +1046,29 @@ async function vocalRefresh() {
   if (vocal.think === null) vocal.think = thinkingDefault("chunk", false);
 }
 
+// Guessed ("implied") events per book; the text's own ("he said, laughing") are always kept.
+const DENSITY_LABEL = { off: "Off", few: "Few", normal: "Normal", more: "More", extreme: "Extreme" };
+
+function densityPicker(v) {
+  const per = v.densities || {};
+  return `<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><span class="small">Guessed events</span>
+    <div class="seg">${Object.keys(DENSITY_LABEL).map(k => `<button data-ve-density="${k}" class="${v.density === k ? "on" : ""}"
+      title="${per[k] ? `At most one per ${per[k]} dialogue lines of a chapter` : "None: only sounds the text names"}">${DENSITY_LABEL[k]}</button>`).join("")}</div>
+    ${tip("How many sounds the model may add where the text names none, at a moment that calls for one. Sounds the narration names (“he said, laughing”) are always added. Lowering it picks again from what the model already proposed, with no model call; raising it past what a chapter was asked for needs Add vocal events, which keeps the events already there. Extreme also lets a character repeat a sound within a chapter.")}</div>`;
+}
+
 function vocalDraw() {
   const v = readiness?.vocal_events;
   if (!v) return `<div class="card empty">Vocal events are a Breeze feature, and need scripts first.</div>`;
-  const total = v.done + v.stale + v.missing, todo = v.stale + v.missing;
-  const pct = total ? Math.round((v.done / total) * 100) : 0;
+  const reworded = v.reworded || 0, below = v.below || 0;
+  const total = v.done + reworded + below + v.stale + v.missing, todo = reworded + below + v.stale + v.missing;
+  const pct = total ? Math.round(((v.done + reworded) / total) * 100) : 0;
   return `<div class="card hero">
-    <div class="ring" style="--p:${pct}"><div><b>${pct}%</b><small>${v.done}/${total} ch</small></div></div>
+    <div class="ring" style="--p:${pct}"><div><b>${pct}%</b><small>${v.done + reworded}/${total} ch</small></div></div>
     <div class="txt"><h2>Vocal events <span class="tag">Breeze only</span> ${tip("The model names a sound and where it goes; code inserts it into the speaker's own line, on a layer of its own above the Breeze rewrites. Qwen never reads it -- it would say the word aloud.")}</h2>
       <div class="small muted" style="margin-top:4px">Add sounds like <code>(laughing)</code> or <code>(sighs)</code> to the speakers' own lines.</div>
-      <div class="small" style="margin-top:6px">${v.events} events, ${v.implied} of them implied${v.stale ? ` · <b>${v.stale}</b> chapters changed since and will be redone` : ""}${v.missing ? ` · ${v.missing} not done yet` : ""}.</div>
+      <div class="small" style="margin-top:6px">${v.events} events, ${v.implied} of them guessed${reworded ? ` · <b>${reworded}</b> chapter${reworded === 1 ? " has" : "s have"} reworded lines (only those are checked again)` : ""}${below ? ` · <b>${below}</b> need${below === 1 ? "s" : ""} more for this density` : ""}${v.stale ? ` · <b>${v.stale}</b> re-chunked, redone whole` : ""}${v.missing ? ` · ${v.missing} not done yet` : ""}.</div>
+      ${densityPicker(v)}
       <div style="margin-top:12px"><label class="think"><button class="switch ${vocal.think ? "on" : ""}" data-ro-ok id="vocal-think" aria-label="Thinking"></button><span>Thinking</span></label></div></div>
     <div class="row"><button class="btn lg primary" id="vocal-run" ${todo ? "" : "disabled"}>Add vocal events</button>
       <button class="btn" id="vocal-redo" ${total ? "" : "disabled"} title="Recompute every chapter, including the ones already done">Redo all chapters</button></div>
@@ -1024,7 +1076,8 @@ function vocalDraw() {
   ${vocalChapters(v.chapters || [])}`;
 }
 
-const VOCAL_STATE = { done: ["ok", "done"], stale: ["warn", "changed since"], missing: ["", "not done"] };
+const VOCAL_STATE = { done: ["ok", "done"], reworded: ["warn", "reworded"], below: ["warn", "needs more"],
+  stale: ["warn", "re-chunked"], missing: ["", "not done"] };
 
 // Every chapter, opened as a diff of the script against what Breeze reads.
 function vocalChapters(rows) {
@@ -1032,12 +1085,13 @@ function vocalChapters(rows) {
   const ends = rows.reduce((n, r) => n + r.at_end, 0);
   return `<div class="card">
     <div class="card-head"><h2>Chapters</h2><span class="sub">Open one to see every line Breeze reads differently from the script${ends ? ` · <b>${ends}</b> line${ends === 1 ? "" : "s"} end on a sound` : ""}</span></div>
-    <div class="list-head ve-li"><span>Chapter</span><span>Events</span><span>Implied</span><span>End on a sound</span><span></span></div>
+    <div class="list-head ve-li"><span>Chapter</span><span>Events</span><span>Guessed</span><span>End on a sound</span><span></span></div>
     <div class="list">${rows.map(r => {
       const [cls, word] = VOCAL_STATE[r.status] || ["", r.status];
       return `<div class="li ve-li" data-ve-label="${esc(r.label)}" tabindex="0" role="button" aria-label="Chapter ${esc(r.label)}">
-        <span class="row" style="gap:8px;min-width:0"><b>${esc(r.label)}</b><span class="tag ${cls}">${word}</span></span>
-        <span class="mono">${r.status === "done" ? r.events : "–"}</span><span class="mono">${r.status === "done" ? r.implied : "–"}</span>
+        <span class="row" style="gap:8px;min-width:0"><b>${esc(r.label)}</b><span class="tag ${cls}"
+          ${r.status === "reworded" ? `title="${r.reworded} line${r.reworded === 1 ? "" : "s"} changed since the events were added; their events are checked again, the rest are kept"` : ""}>${r.status === "reworded" ? `${r.reworded} line${r.reworded === 1 ? "" : "s"} reworded` : word}</span></span>
+        ${["stale", "missing"].includes(r.status) ? `<span class="mono">–</span><span class="mono">–</span>` : `<span class="mono">${r.events}</span><span class="mono">${r.implied}</span>`}
         <span class="mono">${r.at_end ? `<span class="tag warn">${r.at_end}</span>` : "0"}</span><span class="muted">›</span></div>`;
     }).join("")}</div>
   </div>`;
@@ -1059,7 +1113,7 @@ async function vocalDiff(label) {
   };
   const el = openModal({
     title: `Chapter ${esc(label)} — ${r.rows.length} line${r.rows.length === 1 ? "" : "s"} changed`, wide: true,
-    lede: `The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? ` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events redoes the chapter.` : ""}`,
+    lede: `The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? ` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events checks those lines again and keeps the rest.` : ""}`,
     body: r.rows.length ? `${ends ? `<label class="small row" style="gap:6px;margin-bottom:10px"><input type="checkbox" class="cb" id="ve-ends"> Only the ${ends} line${ends === 1 ? "" : "s"} ending on a sound</label>` : ""}
       <div class="diff" id="ve-diff">${r.rows.map(row).join("")}</div>`
       : `<div class="empty">Breeze reads this chapter exactly as the script has it.</div>`,
@@ -1073,6 +1127,17 @@ async function vocalDiff(label) {
 async function vocalClick(e) {
   const hit = sel => e.target.closest(sel);
   if (hit("#vocal-think")) { vocal.think = !vocal.think; draw(); return; }
+  const density = hit("[data-ve-density]");
+  if (density) {
+    if (density.classList.contains("on")) return;
+    try {
+      const r = await api("/api/breeze/vocal-events/density", { json: { density: density.dataset.veDensity } });
+      toast(`Density ${DENSITY_LABEL[r.density]}: ${r.reselected} chapter${r.reselected === 1 ? "" : "s"} picked again from stored proposals`
+        + (r.need_run ? `; ${r.need_run} need Add vocal events for more` : "") + ".");
+    } catch (err) { toast(err.message); }
+    await vocalRefresh(); draw(); loadSummary();
+    return;
+  }
   const chapter = hit("[data-ve-label]");
   if (chapter) { vocalDiff(chapter.dataset.veLabel); return; }
   const redo = !!hit("#vocal-redo");
@@ -1375,6 +1440,15 @@ document.addEventListener("click", async e => {
 
 document.addEventListener("keydown", e => {
   if (!root?.isConnected || !root.contains(e.target)) return;
+  if (e.target.id === "alias-add" && e.key === "Enter" && cast.selected != null) {
+    e.preventDefault();
+    const value = e.target.value.trim(), i = cast.selected, now = aliasList(i);
+    if (value && aliasKey(value) !== aliasKey(cast.characters[i].name) && !now.some(a => aliasKey(a) === aliasKey(value))) {
+      setAliases(i, [...now, value]);
+      root.querySelector("#alias-add")?.focus();
+    } else e.target.value = "";
+    return;
+  }
   // Rows are keyboard-operable: Enter or Space opens the inspector (or a chapter's diff).
   const row = e.target.closest?.("[data-char], [data-ve-label]");
   if (row && e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); }

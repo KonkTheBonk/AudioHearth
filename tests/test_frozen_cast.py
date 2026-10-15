@@ -238,6 +238,46 @@ def test_a_shared_surname_is_not_a_duplicate():
     assert [d["names"] for d in duplicates] == [["Yula", "Yula Frostweaver"]], duplicates
 
 
+QUINDOLIN = {"name": "Quindolin", "aliases": ["Goddess", "Quin"], "sex": "female", "age": "adult", "voice_seed": 3}
+SIRA = {"name": "Sira", "aliases": ["Ass. Goddess", "Assistant Goddess"], "sex": "female", "age": "adult", "voice_seed": 4}
+GODDESS = {"name": "The Goddess", "aliases": [], "sex": "female", "age": "adult"}
+
+
+def test_only_the_notes_subject_is_paired_and_a_borrowed_alias_needs_two_chapters():
+    """Reluctantly Isekai'd, 2026-10-14: one chapter's Quindolin note listed
+    "Ass. Goddess" (Sira's) beside "the Goddess" (a character of its own then).
+    It proposed Quindolin+Sira from that one slip, and Sira+The Goddess -- two
+    characters the note only mentioned. The Quindolin+The Goddess pair was real."""
+    ch1 = {"character": "Quindolin", "aliases": ["The Goddess", "Goddess"], "chapter": "1"}
+    ch35 = {"character": "Quindolin", "aliases": ["goddess", "Quin", "the Goddess", "Ass. Goddess"], "chapter": "35"}
+    _, duplicates = cm.assign_to_frozen([ch1, ch35], [QUINDOLIN, SIRA, GODDESS])
+    assert [d["names"] for d in duplicates] == [["Quindolin", "The Goddess"]], duplicates
+    # The same borrowed alias in a second chapter is a pattern, not a slip.
+    _, duplicates = cm.assign_to_frozen([ch35, {**ch35, "chapter": "40"}], [QUINDOLIN, SIRA])
+    assert [d["names"] for d in duplicates] == [["Quindolin", "Sira"]], duplicates
+    assert "35" in duplicates[0]["evidence"] and "40" in duplicates[0]["evidence"]
+    # A note about someone not in the cast still pairs the characters it names.
+    rex = {"character": "Rex", "aliases": ["Quindolin", "Sira"], "chapter": "2"}
+    _, duplicates = cm.assign_to_frozen([rex], [QUINDOLIN, SIRA])
+    assert [d["names"] for d in duplicates] == [["Quindolin", "Sira"]], duplicates
+
+
+def test_a_new_alias_never_takes_another_characters_name_or_alias():
+    """The same slip also put "Ass. Goddess" on Quindolin for good, after which
+    the alias named nobody (ambiguous). An alias the character already has
+    stays; a generic one ("she") is nobody's to take."""
+    taken = cm.taken_names([QUINDOLIN, SIRA, GODDESS])
+    note = {"character": "Quindolin", "aliases": ["Ass. Goddess", "Quinny", "Sira", "she"], "chapter": "35"}
+    profile = {"name": "Quindolin", "aliases": ["Ass. Goddess", "Quinny", "The Goddess"]}
+    entry, _ = cm.freeze_merge({**QUINDOLIN, "aliases": ["Goddess", "Quin", "Assistant Goddess"]}, profile, [note],
+                               fresh=True, taken=taken["Quindolin"])
+    assert entry["aliases"] == ["Goddess", "Quin", "Assistant Goddess", "Quinny"], entry["aliases"]
+    assert "ass. goddess" in taken["Quindolin"] and "quindolin" not in taken["Quindolin"]
+    # Without the guard (no `taken`), it would have been added -- the old behaviour.
+    entry, _ = cm.freeze_merge(QUINDOLIN, profile, [note], fresh=True)
+    assert "Ass. Goddess" in entry["aliases"]
+
+
 def test_only_leftover_notes_reach_b1_and_a_lookalike_is_a_link_proposal():
     jack = {"name": "Jack Sanguis", "aliases": [], "sex": "male", "age": "adult", "voice_seed": 1}
     v = _book({"1": [("Jack Sanguis", [], {}), ("Jax Sanguis", [], {}), ("Orin", [], {})]}, [jack])

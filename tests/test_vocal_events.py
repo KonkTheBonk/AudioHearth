@@ -132,12 +132,15 @@ def test_the_layer_reaches_breeze_only_and_goes_stale_when_the_text_changes():
     assert narration._read_script(vault, BOOK, "1", "qwen")[1]["text"] == "Yes!", "Qwen must never see it"
     assert ve.chapter_status(vault, BOOK, "1") == "done"
 
-    # The line changes underneath (re-chunked, a rewrite accepted): the event
-    # is refused, not put on whatever the line now says, and the chapter is
-    # due again.
+    # The line changes underneath (a rewrite accepted): the event is refused,
+    # not put on whatever the line now says, and that line is due again.
     lines[1]["text"] = "No!"
     (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
     assert narration._read_script(vault, BOOK, "1", "breeze")[1]["text"] == "No!"
+    assert ve.chapter_status(vault, BOOK, "1") == "reworded"
+    # Re-chunked (another line count): the whole chapter is redone.
+    (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines + [_line("JOHN", "More.")]),
+                                                           encoding="utf-8")
     assert ve.chapter_status(vault, BOOK, "1") == "stale"
 
 
@@ -188,7 +191,7 @@ def test_the_review_view_shows_what_breeze_reads_and_which_layer_did_it():
                                                   for i in (1, 2, 3)], "exactly what narration reads"
 
     [chapter] = ve.chapters(vault, BOOK, ["1"])
-    assert chapter == {"label": "1", "status": "done", "events": 1, "implied": 0, "at_end": 1}, chapter
+    assert chapter == {"label": "1", "status": "done", "events": 1, "implied": 0, "reworded": 0, "at_end": 1}, chapter
     status = ve.status(vault, BOOK, ["1", "2"])
     assert (status["done"], status["missing"], status["events"]) == (1, 1, 1), status
     assert [c["label"] for c in status["chapters"]] == ["1", "2"]
@@ -199,13 +202,145 @@ def test_the_review_view_shows_what_breeze_reads_and_which_layer_did_it():
     (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
     diff = ve.chapter_diff(vault, BOOK, "1")
     assert 1 not in {r["index"] for r in diff["rows"]} and diff["stale"] == 1, diff
-    assert ve.chapters(vault, BOOK, ["1"])[0]["status"] == "stale"
+    row = ve.chapters(vault, BOOK, ["1"])[0]
+    assert (row["status"], row["reworded"], row["events"]) == ("reworded", 1, 0), row
 
 
 def test_a_sound_at_the_end_of_a_line():
     assert ve.ends_on_event("Fine. (sigh)") and ve.ends_on_event("“Fine. (Sigh)”") and ve.ends_on_event("Go (laugh)!")
     assert not ve.ends_on_event("(sigh) Fine.") and not ve.ends_on_event("Fine (see page 3)")
     assert not ve.ends_on_event("") and not ve.ends_on_event(None)
+
+
+def _stub(answer_for):
+    """llm.chat_with_retry answering from `answer_for(prompt)`; records prompts."""
+    asked = []
+
+    def chat(prompt, *a, **k):
+        asked.append(prompt)
+        return answer_for(prompt)
+    return chat, asked
+
+
+def _run(vault, answer_for, **kw):
+    saved = llm.chat_with_retry
+    llm.chat_with_retry, asked = _stub(answer_for)
+    try:
+        return ve.run(vault, BOOK, ["1"], workers=1, **kw), asked
+    finally:
+        llm.chat_with_retry = saved
+
+
+def _layer(vault):
+    return script_enhancement.read_events_layer(vault, BOOK, "1")
+
+
+def test_a_rewrite_afterwards_asks_again_about_its_lines_only():
+    """Reluctantly Isekai'd (2026-10-15): rewrites accepted after the events made
+    26 chapters "changed since" -- one changed line redid a whole chapter and
+    re-picked every implied event. Now only the reworded line is asked about;
+    every other event stays exactly as it was."""
+    lines = [_line("JOHN" if i % 2 else "ANNA", f"Line number {i}.") for i in range(200)]
+    vault = _vault(lines)
+    events = {11: "(sigh)", 150: "(laugh)"}
+    _run(vault, lambda prompt: [{"i": i, "tag": t, "before": "", "source": "implied", "strength": 3}
+                                for i, t in events.items() if f"\n{i}. [" in "\n" + prompt])
+    before = _layer(vault)
+    assert sorted(before["changes"]) == ["11", "150"], before["changes"].keys()
+    assert len(before["line_shas"]) == 200 and before["density"] == before["asked"] == "normal"
+
+    _accept(vault, "both", "1", 100, "Line number 100.", "Line one hundred, reworded.", "ANNA")
+    state = ve._state(vault, BOOK, "1", "normal")
+    assert (state["status"], state["changed"]) == ("reworded", [100]), state["status"]
+    assert [e["i"] for e in state["kept"]] == [11, 150]
+
+    result, asked = _run(vault, lambda prompt: [{"i": 100, "tag": "(gasps)", "before": "", "source": "implied",
+                                                 "strength": 3}])
+    assert len(asked) == 1 and "100. [ANNA]" in asked[0] and "11. [" not in asked[0], "one small window"
+    after = _layer(vault)
+    assert sorted(after["changes"], key=int) == ["11", "100", "150"], after["changes"].keys()
+    assert all(after["changes"][k] == before["changes"][k] for k in ("11", "150")), "kept exactly"
+    assert ve.chapter_status(vault, BOOK, "1") == "done"
+
+
+def test_a_layer_from_before_line_hashes():
+    """The layers on disk on 2026-10-15 carry only the chapter's hash: the lines
+    a rewrite touched are asked again; an event that no longer fits a line no
+    rewrite touched means the script changed under it -- whole chapter."""
+    lines = [_line("JOHN" if i % 2 else "ANNA", f"Line number {i}.") for i in range(40)]
+    vault = _vault(lines)
+    _run(vault, lambda prompt: [{"i": 5, "tag": "(sigh)", "before": "", "source": "implied", "strength": 3}])
+    layer = _layer(vault)
+    for key in ("line_shas", "density", "asked"):
+        layer.pop(key)
+    path = script_enhancement.events_layer_file(vault, BOOK, "1")
+    path.write_text(json.dumps(layer), encoding="utf-8")
+    assert ve.chapter_status(vault, BOOK, "1") == "done"
+    _accept(vault, "both", "1", 20, "Line number 20.", "Line twenty, reworded.", "ANNA")
+    state = ve._state(vault, BOOK, "1", "normal")
+    assert (state["status"], state["changed"], [e["i"] for e in state["kept"]]) == ("reworded", [20], [5]), state
+    # A later pass RETRACTED an edit the events were placed on: the line is back
+    # to the script's words, no rewrite touches it, its event no longer fits.
+    # Still a reworded line, not a re-chunk (Reluctantly Isekai'd, 4 chapters).
+    lines[5]["text"] = "Line five, as the script had it."
+    (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(lines), encoding="utf-8")
+    state = ve._state(vault, BOOK, "1", "normal")
+    assert (state["status"], state["changed"], state["kept"]) == ("reworded", [5, 20], []), state
+
+    # Re-chunked: most of its events (2+) no longer fit -- the whole chapter.
+    vault = _vault(lines)
+    _run(vault, lambda prompt: [{"i": i, "tag": "(sigh)", "before": "", "source": "implied", "strength": 3}
+                                for i in (5, 30)])
+    layer = _layer(vault)
+    layer.pop("line_shas")
+    script_enhancement.events_layer_file(vault, BOOK, "1").write_text(json.dumps(layer), encoding="utf-8")
+    shifted = [_line("NARRATOR", "A new opening.")] + lines[:-1]
+    (vault / BOOK / "script" / "Chapter 1.json").write_text(json.dumps(shifted), encoding="utf-8")
+    assert ve.chapter_status(vault, BOOK, "1") == "stale"
+
+
+def test_density_down_is_a_re_pick_and_up_asks_again_keeping_what_is_there():
+    lines = [_line("JOHN" if i % 2 else "ANNA", f"Line number {i}.") for i in range(60)]
+    vault = _vault(lines)
+    proposals = [{"i": i, "tag": t, "before": "", "source": "implied", "strength": s}
+                 for i, t, s in ((1, "(sigh)", 3), (20, "(laugh)", 2), (41, "(gasps)", 1), (50, "(scoffs)", 1))]
+    _run(vault, lambda prompt: proposals)
+    assert sorted(_layer(vault)["changes"], key=int) == ["1", "20", "41", "50"]   # 60 // 15 = 4
+
+    saved = llm.chat_with_retry
+    llm.chat_with_retry = lambda *a, **k: (_ for _ in ()).throw(AssertionError("no model call"))
+    try:
+        r = ve.set_density(vault, BOOK, ["1"], "few")                              # 60 // 30 = 2
+        assert (r["reselected"], r["need_run"]) == (1, 0), r
+        assert sorted(_layer(vault)["changes"], key=int) == ["1", "20"], "the strongest kept"
+        r = ve.set_density(vault, BOOK, ["1"], "normal")                           # back up to what was asked
+        assert sorted(_layer(vault)["changes"], key=int) == ["1", "20", "41", "50"], r
+        assert ve.density_of(vault) == "normal"
+    finally:
+        llm.chat_with_retry = saved
+
+    r = ve.set_density(vault, BOOK, ["1"], "extreme")
+    assert r["need_run"] == 1 and ve.chapter_status(vault, BOOK, "1") == "below", r
+    before = _layer(vault)["changes"]
+    _, asked = _run(vault, lambda prompt: [{"i": 30, "tag": "(sigh)", "before": "", "source": "implied",
+                                            "strength": 2}])
+    assert len(asked) == 1 and 'at most 15 "implied"' in asked[0], "asked at the new density: 60 lines // 4"
+    after = _layer(vault)
+    assert all(after["changes"][k] == v for k, v in before.items()) and "30" in after["changes"], after["changes"]
+    assert after["asked"] == after["density"] == "extreme"
+
+
+def test_off_asks_for_none_and_extreme_lets_a_speaker_repeat():
+    lines = [_line("JOHN" if i % 2 else "ANNA", f"Line {i}.") for i in range(60)]
+    prompt = ve._prompt(lines, list(range(60)), "off")
+    assert 'at most 0 "implied"' in prompt and 'answer with "narration" events only' in prompt, prompt[:2000]
+    assert ve.select(lines, [{"i": 1, "tag": "(sigh)", "source": "implied", "strength": 3, "after": "x"}], "off") == []
+    found = [{"i": i, "tag": "(sigh)", "source": "implied", "strength": 2, "after": "x"} for i in (1, 9, 17)]
+    assert len(ve.select(lines, found, "more")) == 1, "one sigh per speaker per chapter"
+    assert len(ve.select(lines, found, "extreme")) == 3
+    for density in ve.DENSITY:
+        text = ve._prompt(lines, list(range(60)), density)
+        assert "{" not in text.split("LINES:")[0].replace("{\"i\"", ""), (density, text[:400])
 
 
 if __name__ == "__main__":

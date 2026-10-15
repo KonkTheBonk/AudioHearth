@@ -110,7 +110,8 @@ function buildNotices() {
     const gaps = [];
     if (r.cast?.missing_design) gaps.push(`${r.cast.missing_design} characters without a Breeze design`);
     if (r.scripts?.lines_missing) gaps.push(`${r.scripts.lines_missing} script lines without a direction`);
-    if (r.vocal_events?.missing || r.vocal_events?.stale) gaps.push(`${(r.vocal_events.missing || 0) + (r.vocal_events.stale || 0)} chapters need vocal events`);
+    const ve = r.vocal_events || {}, veTodo = (ve.missing || 0) + (ve.stale || 0) + (ve.reworded || 0) + (ve.below || 0);
+    if (veTodo) gaps.push(`${veTodo} chapters need vocal events`);
     if (gaps.length) out.push({ icon: "✨", text: gaps.join(" · "), where: "Step 2 · Extend to Breeze", step: "text" });
   }
   const units = d.narration?.chapters || [];

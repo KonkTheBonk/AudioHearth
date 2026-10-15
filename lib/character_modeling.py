@@ -2030,17 +2030,18 @@ def assign_to_frozen(notes: list, frozen: list, characters_dir: Path = None) -> 
         evidence = set(alias_any.get(key, ()))
         return names.get(key), set(alias_owners.get(key, ())), evidence if len(evidence) == 1 else set()
 
-    assignment, duplicates, seen_pairs = {}, [], set()
+    assignment, duplicates, strong, weak = {}, [], {}, {}
     for i, note in enumerate(notes):
         label = note.get("character") or ""
-        by_name, by_alias, evidence = owners(label)
-        other_names, other_aliases = set(), set()
+        by_name, by_alias, label_evidence = owners(label)
+        other_names, other_aliases, alias_evidence = set(), set(), set()
         for alias in note.get("aliases") or []:
             n, a, e = owners(alias)
             if n:
                 other_names.add(n)
             other_aliases |= a
-            evidence |= e
+            alias_evidence |= e
+        evidence = label_evidence | alias_evidence
 
         owner = page_owner.get(_link_identity(note))
         if owner is None and by_name:
@@ -2054,23 +2055,56 @@ def assign_to_frozen(notes: list, frozen: list, characters_dir: Path = None) -> 
         if owner is not None:
             assignment[i] = owner
 
-        # Two frozen characters one note identifies at once, where at least one
-        # is identified by its NAME (a shared alias alone proves nothing).
+        # The note's own subject and another frozen character it identifies,
+        # where at least one of the two is identified by its NAME (a shared
+        # alias alone proves nothing). Only the SUBJECT pairs: a Quindolin note
+        # that mentioned both Sira and The Goddess proposed THEM as one person
+        # (2026-10-14). A pair resting on an alias of the other one alone --
+        # no name -- needs two chapters: one chapter's note gave Quindolin
+        # Sira's "Ass. Goddess", a slip of the model, not an identity.
+        # A note about someone not in the cast pairs the characters it names.
+        subject = by_name or owner
         named = {n for n in (by_name, *other_names) if n}
-        for a in named:
-            for b in (named | evidence | ({owner} if owner else set())) - {a}:
-                pair = tuple(sorted((a, b)))
-                if pair not in seen_pairs:
-                    seen_pairs.add(pair)
-                    duplicates.append({"kind": "duplicate", "names": list(pair),
-                                       "evidence": f"{_link_identity(note)} is called {label!r}"
-                                                   + (f" (aliases: {', '.join(note.get('aliases') or [])})"
-                                                      if note.get("aliases") else "")})
+        describe = f"{_link_identity(note)} is called {label!r}" + (
+            f" (aliases: {', '.join(note.get('aliases') or [])})" if note.get("aliases") else "")
+        candidates = [(subject, other) for other in (named | evidence) - {subject}] if subject \
+            else [(a, b) for a in named for b in (named | evidence) - {a}]
+        for a, b in candidates:
+            if a not in named and b not in named:
+                continue
+            pair = tuple(sorted((a, b)))
+            # Strong: the other one is named outright, or the note's own label
+            # is its alias (Yula, a name and Yula Frostweaver's alias). Weak:
+            # only an alias in the note's alias list -- two chapters needed.
+            if b in named or b in label_evidence:
+                strong.setdefault(pair, describe)
+            else:
+                weak.setdefault(pair, {}).setdefault(note.get("chapter"), describe)
+    for pair, describe in strong.items():
+        duplicates.append({"kind": "duplicate", "names": list(pair), "evidence": describe})
+    for pair, by_chapter in weak.items():
+        if pair not in strong and len(by_chapter) >= 2:
+            duplicates.append({"kind": "duplicate", "names": list(pair),
+                               "evidence": " / ".join(list(by_chapter.values())[:2])})
     return assignment, duplicates
 
 
+def taken_names(frozen: list) -> dict:
+    """{frozen name: normalized names and non-generic aliases of every OTHER
+    frozen character} -- what freeze_merge may not hand that character."""
+    norm = validation.normalized_name
+    owners = {}
+    for c in frozen:
+        if not c.get("name"):
+            continue
+        for label in [c["name"], *(c.get("aliases") or [])]:
+            if label and str(label).lower().strip() not in GENERIC_ALIASES:
+                owners.setdefault(norm(label), set()).add(c["name"])
+    return {c["name"]: {k for k, who in owners.items() if who - {c["name"]}} for c in frozen if c.get("name")}
+
+
 def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool,
-                 book_name: str = None) -> tuple:
+                 book_name: str = None, taken: set = None) -> tuple:
     """(the character to write, [identity proposal]) for a frozen character a
     run consolidated (`fresh`) or found unchanged.
 
@@ -2082,6 +2116,12 @@ def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool
     no voice yet. Voice, design, seed, mode, archetype and enrichment fields
     are not in a profile at all, so they are never touched.
     A REDERIVE_KEY character takes the profile's identity as is, this once.
+
+    `taken` (taken_names): names and aliases of the OTHER frozen characters.
+    A new alias among them is not added -- one chapter's note that called
+    Quindolin "Ass. Goddess", Sira's alias, put it on Quindolin for good, and
+    the alias then named nobody, being ambiguous (2026-10-14). Aliases the
+    character already has are never removed.
     """
     entry = dict(frozen)
     name = frozen["name"]
@@ -2090,12 +2130,16 @@ def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool
     entry.pop(REDERIVE_KEY, None)
 
     aliases, keys = [], {norm(name)}
-    candidates = list(frozen.get("aliases") or []) + list(profile.get("aliases") or []) + \
+    own = list(frozen.get("aliases") or [])
+    candidates = own + list(profile.get("aliases") or []) + \
         [profile.get("name")] + [n.get("character") for n in member_notes]
-    for alias in candidates:
-        if alias and norm(alias) not in keys:
-            keys.add(norm(alias))
-            aliases.append(alias)
+    for i, alias in enumerate(candidates):
+        if not alias or norm(alias) in keys:
+            continue
+        if i >= len(own) and taken and norm(alias) in taken:
+            continue
+        keys.add(norm(alias))
+        aliases.append(alias)
     entry["aliases"] = aliases
     entry["chapters_present"] = sorted(set(map(str, frozen.get("chapters_present") or []))
                                        | set(map(str, profile.get("chapters_present") or [])), key=str)
@@ -2179,6 +2223,7 @@ def run_phase_b(
         existing_by_name.setdefault(c["name"], c)
     names_before = set(existing_by_name)
     frozen_names_norm = {validation.normalized_name(n): n for n in existing_by_name}
+    taken_by_name = taken_names(existing_characters)
 
     # Assign first: a note that already belongs to a frozen character goes
     # straight to it, with no LLM call. Only the leftovers are clustered.
@@ -2353,7 +2398,8 @@ def run_phase_b(
                 # (by content) is found the exact way next run.
                 page_name = existing.get("name") or canonical_name
                 if frozen is not None:
-                    entry, _ = freeze_merge(frozen, existing, member_notes, fresh=False, book_name=book_name)
+                    entry, _ = freeze_merge(frozen, existing, member_notes, fresh=False, book_name=book_name,
+                                            taken=taken_by_name.get(frozen["name"]))
                     return entry, True, page_name, []
                 return _merged(existing), True, page_name, []
         profile = consolidate_character(member_notes, progress_callback=progress_callback, reasoning_effort=reasoning_effort)
@@ -2366,7 +2412,8 @@ def run_phase_b(
         profile.update(compute_disagreement(member_notes))
         if frozen is not None:
             # The established name and identity win; see freeze_merge.
-            entry, found = freeze_merge(frozen, profile, member_notes, fresh=not fallback, book_name=book_name)
+            entry, found = freeze_merge(frozen, profile, member_notes, fresh=not fallback, book_name=book_name,
+                                        taken=taken_by_name.get(frozen["name"]))
             if profile.get("name") and profile["name"] != frozen["name"]:
                 progress_callback({"message": f"Kept established name {frozen['name']!r} "
                                               f"(consolidation proposed {profile.get('name')!r})."})
