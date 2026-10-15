@@ -23,7 +23,11 @@ FROM docker.io/library/python:3.14-slim@sha256:cfe2e24a75302a15934d37c2d86412893
 #   unar            .rar/.cbr import (LGPL; replaces RARLAB's non-free unrar)
 #   firefox-esr     lightnovel-crawler's headless browser, for sites behind a
 #                   challenge page (its "auto" mode tries Firefox first)
-RUN apt-get update \
+# Packages are whatever Debian has when this layer is BUILT, and the build
+# cache keeps that layer until this line changes: bump the date to take in
+# Debian's security fixes (a refreshed base digest does the same).
+RUN : packages as of 2026-10-16 \
+ && apt-get update \
  && apt-get install -y --no-install-recommends \
       ffmpeg pandoc poppler-utils calibre unar firefox-esr ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -33,11 +37,15 @@ RUN apt-get update \
 RUN python -m venv /opt/lncrawl \
  && /opt/lncrawl/bin/pip install --no-cache-dir lightnovel-crawler==4.14.0 \
  && ln -s /opt/lncrawl/bin/lncrawl /usr/local/bin/lncrawl \
- && /opt/lncrawl/bin/python -c "from scraper.browsers import pick_firefox; assert pick_firefox(), 'lncrawl finds no Firefox'"
+ && /opt/lncrawl/bin/python -c "from scraper.browsers import pick_firefox; assert pick_firefox(), 'lncrawl finds no Firefox'" \
+ && /opt/lncrawl/bin/python -m pip uninstall -y -q pip
 
+# pip is only for building: nothing runs it later, and its vendored copies of
+# urllib3/msgpack/setuptools carry known vulnerabilities even in the newest pip.
 COPY deploy/studio/requirements.lock.txt /tmp/requirements.lock.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.lock.txt \
- && rm /tmp/requirements.lock.txt
+ && rm /tmp/requirements.lock.txt \
+ && python -m pip uninstall -y -q pip
 
 COPY . /app
 

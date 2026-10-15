@@ -15,13 +15,22 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     TOKENIZERS_PARALLELISM=false
 
-RUN apt-get update \
+# The PyTorch base is never rebuilt for OS fixes, so this layer upgrades it: the
+# packages are whatever Ubuntu has when the layer is BUILT, and the build cache
+# keeps it until this line changes -- bump the date to take in security fixes.
+RUN : packages as of 2026-10-16 \
+    && apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt requirements.lock.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt
+# The base image's own copies of these carry known vulnerabilities. Naming them
+# makes pip move them to the lock's versions (constraints alone never touch an
+# installed package nothing asks for). setuptools 81 keeps pkg_resources.
+RUN python -m pip install --no-cache-dir -r requirements.txt -c requirements.lock.txt \
+        pillow urllib3 msgpack soupsieve wheel fsspec setuptools
 
 COPY server/ ./server/
 
