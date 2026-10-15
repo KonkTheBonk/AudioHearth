@@ -20,13 +20,12 @@ FROM docker.io/library/python:3.14-slim@sha256:cfe2e24a75302a15934d37c2d86412893
 #   pandoc          .docx/.odt/.rtf import (formater.py)
 #   poppler-utils   pdftotext for .pdf import
 #   calibre         ebook-convert for .mobi/.azw3 (and lightnovel-crawler's output)
-#   unrar           .rar/.cbr import -- Debian keeps it in non-free
+#   unar            .rar/.cbr import (LGPL; replaces RARLAB's non-free unrar)
 #   firefox-esr     lightnovel-crawler's headless browser, for sites behind a
 #                   challenge page (its "auto" mode tries Firefox first)
-RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
- && apt-get update \
+RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ffmpeg pandoc poppler-utils calibre unrar firefox-esr ca-certificates curl \
+      ffmpeg pandoc poppler-utils calibre unar firefox-esr ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 
 # lightnovel-crawler in its own environment: it is an application with its

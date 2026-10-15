@@ -3,8 +3,8 @@
 Original application: https://github.com/KonkTheBonk/Audiobook-Studio
 
 Release licence bundles include an archive of the tracked application source,
-with the exact commit recorded in SOURCE_CODE.md. It allows recipients to obtain
-that source even while the GitHub repository is private. Local configuration,
+with the exact commit recorded in SOURCE_CODE.md. Recipients get that exact
+source with the release, without depending on the GitHub repository. Local configuration,
 book data, credentials, Git history and separately downloaded models are not
 included. The archive is not a source distribution for all third-party binaries.
 

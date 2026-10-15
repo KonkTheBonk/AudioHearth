@@ -3,7 +3,7 @@
 Audiobook Studio is built by KonkTheBonk with software and assets from the
 projects below. Thank you to their authors and contributors.
 
-Original Audiobook Studio code uses [AGPL-3.0-or-later](LICENSE.md). Each third-party
+Original Audiobook Studio code uses [AGPL-3.0-or-later](LICENSING.md). Each third-party
 component retains its own terms; this page does not relicense it. The
 [legal directory](Legal/README.md) holds licence copies and source information.
 
@@ -57,8 +57,9 @@ declared terms are recorded in `servers/models.lock.json` and explained in
 code's licence. In particular, Breeze has separate non-commercial terms; selecting
 it does not make those terms part of the application's AGPL.
 
-The existing Breeze reference WAVs have separate provenance and are not covered
-by the original-code grant. Replacement remains part of the public-release plan.
+The Breeze reference WAVs in `lib/breeze_sex_reference/` are Breeze TTS 2 output.
+They are not covered by the original-code grant; their terms are in
+[that folder's README](lib/breeze_sex_reference/README.md).
 
 ## Source and scope
 

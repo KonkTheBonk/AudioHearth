@@ -15,10 +15,10 @@ before choosing Breeze. This collected agreement is version 1.1, dated
 It includes additional conditions and an indemnification clause; the short
 non-commercial description does not replace the full agreement.
 
-The existing Breeze reference recordings have separate provenance and are not
-covered by the original-code AGPL grant. Their replacement remains an open
-public-release task. A later model agreement does not by itself establish which
-terms applied to a recording made earlier.
+The reference recordings in `lib/breeze_sex_reference/` were generated with
+Breeze TTS 2 and are not covered by the original-code AGPL grant. They are
+Output under the agreement above, shared as illustrative samples for
+non-commercial use; see [their README](../lib/breeze_sex_reference/README.md).
 
 ## Other models
 

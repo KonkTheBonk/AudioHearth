@@ -24,6 +24,7 @@ import tomllib
 import uuid
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
+from html import escape as html_escape
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -6305,6 +6306,66 @@ async def job_events(job_id: str, since: int = 0):
         yield f"event: done\ndata: {json.dumps({'status': final.status, 'error': final.error, 'result': final.result})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+# -- licences and source ---------------------------------------------------
+
+# AGPL-3.0 section 13: whoever runs a MODIFIED copy for others over a network
+# must offer them its source. Both UIs link here so a fork inherits the offer;
+# a fork that changes the code should point SOURCE_REPOSITORY at its own.
+# Legal/ is the repository's folder in a checkout, and the image's own bundle
+# (servers/tools/legal.py) in a release -- whose SOURCE.tar.gz is this exact
+# version's source.
+LEGAL_DIR = Path(__file__).resolve().parent.parent / "Legal"
+SOURCE_REPOSITORY = "https://github.com/KonkTheBonk/Audiobook-Studio"
+
+
+def _legal_files() -> list[str]:
+    if not LEGAL_DIR.is_dir():
+        return []
+    return sorted(p.relative_to(LEGAL_DIR).as_posix() for p in LEGAL_DIR.rglob("*") if p.is_file())
+
+
+@app.get("/legal")
+def legal_index():
+    files = _legal_files()
+    esc = html_escape
+    repo = f'<a href="{esc(SOURCE_REPOSITORY)}">{esc(SOURCE_REPOSITORY)}</a>'
+    if "SOURCE.tar.gz" in files:
+        source = ('<a href="/legal/SOURCE.tar.gz">SOURCE.tar.gz</a> is the source of this exact version '
+                  '(its commit is named in <a href="/legal/SOURCE_CODE.md">SOURCE_CODE.md</a>). '
+                  f'The project lives at {repo}.')
+    else:
+        source = f'This copy runs from a source checkout. The project lives at {repo}.'
+    items = "".join(f'<li><a href="/legal/{esc(f)}">{esc(f)}</a></li>' for f in files) or "<li>No legal files found.</li>"
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Licences and source</title><link rel="stylesheet" href="/ui/fonts/fonts.css">
+<style>
+:root {{ color-scheme: dark; }}
+body {{ margin: 0; padding: 32px 16px; background: #121316; color: #e6e7ea; font: 15px/1.6 Inter, system-ui, sans-serif; }}
+main {{ max-width: 760px; margin: 0 auto; }}
+a {{ color: #8ab4ff; overflow-wrap: anywhere; }}
+li {{ font-family: "JetBrains Mono", monospace; font-size: 13px; }}
+</style></head><body><main>
+<h1>Licences and source</h1>
+<p>Audiobook Studio's original code is free software under the GNU Affero General Public License,
+version 3 or any later version. Third-party code, models and media keep their own terms, listed below.</p>
+<h2>Source code</h2><p>{source}</p>
+<h2>Files</h2><ul>{items}</ul>
+</main></body></html>"""
+    return HTMLResponse(page)
+
+
+@app.get("/legal/{rel:path}")
+def legal_file(rel: str):
+    root = LEGAL_DIR.resolve()
+    target = (LEGAL_DIR / rel).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(404, "No such legal file.")
+    if target.name.endswith(".tar.gz"):
+        return FileResponse(target, media_type="application/gzip", filename=target.name)
+    return FileResponse(target, media_type="text/plain; charset=utf-8")
 
 
 # -- static frontend -----------------------------------------------------

@@ -90,7 +90,7 @@ For a source web run, `AUDIOBOOK_STATE_DIR` defaults to the checkout and preserv
 
 ## Source-only host tools
 
-The [source web commands](../../README.md#run-the-web-server-from-source) install Python dependencies but not external programs. Keep `ffmpeg`/`ffprobe` on PATH for audio and archives. Document/ebook formats additionally use `pandoc`, Poppler's `pdftotext`, Calibre's `ebook-convert`, and `unrar` as applicable; serial import uses `lncrawl` (lightnovel-crawler). Install those through the appropriate host packaging route when needed. The Studio image's [Containerfile](../../deploy/studio/Containerfile) includes these tools and Firefox for crawler use; source mode depends on the host installation.
+The [source web commands](../../README.md#run-the-web-server-from-source) install Python dependencies but not external programs. Keep `ffmpeg`/`ffprobe` on PATH for audio and archives. Document/ebook formats additionally use `pandoc`, Poppler's `pdftotext`, Calibre's `ebook-convert`, and `unar` as applicable; serial import uses `lncrawl` (lightnovel-crawler). Install those through the appropriate host packaging route when needed. The Studio image's [Containerfile](../../deploy/studio/Containerfile) includes these tools and Firefox for crawler use; source mode depends on the host installation.
 
 ## Worker role and sharing
 

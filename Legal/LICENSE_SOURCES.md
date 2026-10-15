@@ -14,6 +14,11 @@ recorded below. Checksums identify the copies, not legal clearance.
 | [Inter-OFL.txt](licenses/Inter-OFL.txt) | `web/static/v2/fonts/Inter-OFL.txt` | Bundled Inter font copyright notice and OFL | `3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345` |
 | [JetBrainsMono-OFL.txt](licenses/JetBrainsMono-OFL.txt) | `web/static/v2/fonts/JetBrainsMono-OFL.txt` | Bundled JetBrains Mono font copyright notice and OFL | `403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b` |
 
+The repository's root [LICENSE](../LICENSE) is the current FSF text,
+fetched 15 October 2026 from https://www.gnu.org/licenses/agpl-3.0.txt
+(SHA-256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`). It differs
+from the AGPL-3.0.txt copy above only in three `http` -> `https` URLs.
+
 The AGPL and GPL documents include examples and instructions for applying the
 licence. Those examples do not establish this project's copyright holder or grant
 permission to change another component's licence version. In particular, a copy

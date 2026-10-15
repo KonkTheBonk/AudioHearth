@@ -110,7 +110,7 @@ def write_inventory(root, dest):
     (dest / 'INSTALLED_NOTICES.md').write_text('\n'.join(lines) + '\n')
 
 def source_archive(kind, dest, root=ROOT):
-    common = ['LICENSE.md', 'ATTRIBUTION.md', 'Legal', '.dockerignore', '.gitignore',
+    common = ['LICENSE', 'LICENSING.md', 'ATTRIBUTION.md', 'Legal', '.dockerignore', '.gitignore',
               'servers/tools', 'servers/images.json', 'servers/models.lock.json', 'servers/NOTICE.md']
     paths = {'studio': ['lib', 'web', 'deploy/studio', 'scripts', 'run.sh', 'pyproject.toml'],
              'breeze': ['servers/breeze-tts'], 'qwen': ['servers/qwen3-tts'],
@@ -137,7 +137,7 @@ def bundle(kind, dest, commit, root=ROOT, with_source=True):
         else:
             shutil.copy2(src, target)
     for name in ('USER_FREEDOM.md',):
-        (dest / name).write_text((root / 'Legal' / name).read_text().replace('(../LICENSE.md)', '(LICENSE.md)'))
+        (dest / name).write_text((root / 'Legal' / name).read_text().replace('(../LICENSING.md)', '(LICENSE.md)'))
     (dest / 'LICENSE.md').write_text('''# Original Audiobook Studio code
 
 Copyright (C) 2026 KonkTheBonk.
@@ -159,7 +159,7 @@ Application / packaging source commit: `{commit}`.
 Repository: https://github.com/KonkTheBonk/Audiobook-Studio
 
 SOURCE.tar.gz contains the relevant tracked application source and build/legal
-material at this commit, so access does not depend on a public GitHub repository.
+material at this commit, so access does not depend on the GitHub repository.
 It excludes local state, Git history, separately downloaded weights and reference
 recordings. This archive is not Corresponding Source for every dependency binary.
 
@@ -200,7 +200,7 @@ def verify(root):
             raise ValueError(f"Installed notice changed: {item['path']}")
     with tarfile.open(dest / 'SOURCE.tar.gz') as archive:
         members = archive.getnames()
-        if not {'LICENSE.md', 'ATTRIBUTION.md', 'servers/images.json', 'servers/models.lock.json', 'servers/tools/legal.py'} <= set(members):
+        if not {'LICENSE', 'ATTRIBUTION.md', 'servers/images.json', 'servers/models.lock.json', 'servers/tools/legal.py'} <= set(members):
             raise ValueError('Incomplete original-source archive')
         if any(p.startswith(('/', 'local/', 'web/data/', '.git/')) or '..' in Path(p).parts for p in members):
             raise ValueError('Unexpected private/unsafe source archive path')

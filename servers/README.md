@@ -304,6 +304,6 @@ ordinary Containerfile build, the shared step adds the selected `/app/Legal`
 bundle, relevant application source archive and an index of notices already
 installed in the image. Direct Containerfile builds are intermediate development
 images and do not include that final layer. No installed licence files are deleted.
-Changes to Legal/, LICENSE.md, ATTRIBUTION.md or the shared builder invalidate
+Changes to Legal/, LICENSE, LICENSING.md, ATTRIBUTION.md or the shared builder invalidate
 every relevant image's release tag. llama.cpp variants use pinned upstream runtimes
 plus this same legal layer. See ../ATTRIBUTION.md for credits.

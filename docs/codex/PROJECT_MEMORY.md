@@ -114,7 +114,8 @@ Fedora laptop/Ubuntu GPU-passthrough lab has not been validated by these reviews
 
 ## Public-release licence preparation — 2026-10-11 (local worktree)
 
-Owner chose AGPL-3.0-or-later for original code and copyright attribution KonkTheBonk, confirmed no known competing ownership, and prioritised privacy/autonomy.
+Owner chose AGPL-3.0-or-later for original code and copyright attribution KonkTheBonk
+(public name since 2026-10-15), confirmed no known competing ownership, and prioritised privacy/autonomy.
 Keep crawler and Breeze selection; remove/replace bundled Breeze clips, keep
 acknowledgements local, and review AI marking without tracking. Work is uncommitted
 on `codex/public-release-legal`, base a8fbd05689c76b638d2621afb4395573641f6905;

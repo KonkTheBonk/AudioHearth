@@ -106,10 +106,23 @@ class DocumentConverter:
             # multi-volume RAR set missing its other volumes, so a handful of
             # files hit checksum errors while the rest extracted fine. We
             # want whatever did extract, not an all-or-nothing failure.
-            subprocess.run(
-                ["unrar", "x", "-y", str(path), f"{extract_dir}/"],
-                env=self._external_tool_env(),
-            )
+            # unar (The Unarchiver, LGPL) rather than RARLAB's non-free unrar:
+            # same files on RAR5 single and multi-volume sets, and with a
+            # volume missing it still recovers the books that were whole,
+            # where unrar extracted nothing (checked 2026-10-15).
+            # The studio image installs it; a source checkout may not have it.
+            try:
+                subprocess.run(
+                    ["unar", "-force-overwrite", "-no-directory",
+                     "-output-directory", str(extract_dir), str(path)],
+                    env=self._external_tool_env(),
+                )
+            except FileNotFoundError:
+                raise FileNotFoundError(
+                    "RAR import needs `unar`, which is not installed here. Install it "
+                    "(Debian/Ubuntu: unar; Arch: unarchiver; Fedora: unar) or run the "
+                    "import inside the Audiobook Studio container, which has it."
+                ) from None
         else:
             with zipfile.ZipFile(path) as zf:
                 zf.extractall(extract_dir)
