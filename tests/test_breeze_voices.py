@@ -16,6 +16,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
@@ -321,19 +322,23 @@ def test_a_breeze_pack_imports_as_the_anchor_and_its_transcript_alone():
 
 
 def test_only_the_active_backends_servers_run():
-    project = projects.create(Path(tempfile.mkdtemp()), "P")
-    qwen_services = {c["service"] for k in ("tts", "seed_vc") for c in audio_setup.CARDS[k]}
-    breeze_services = {c["service"] for c in audio_setup.CARDS["breeze"]}
-    run, stop = audio_setup.write(project)
-    assert set(run) == qwen_services and set(stop) == breeze_services, (run, stop)
-    audio_backend.set_active(project, "breeze")
-    run, stop = audio_setup.write(project)
-    assert set(run) == breeze_services and set(stop) == qwen_services, (run, stop)
-    projects.save(project, {"audio": {"breeze": {"cards": {"breeze-tts": {"enabled": False},
-                                                            "breeze-tts-amd": {"enabled": True}}}}})
-    run, stop = audio_setup.write(project)
-    assert run == ["breeze-tts-amd"] and "breeze-tts" in stop
-    assert breeze_tts.servers() == ["http://127.0.0.1:7861"], "endpoints.json lists the cards that are on"
+    # This fixture tests the saved endpoint list, rather than an environment
+    # override. All model calls in this script are synthetic.
+    with patch.dict(os.environ):
+        os.environ.pop("AUDIOBOOK_BREEZE_URL", None)
+        project = projects.create(Path(tempfile.mkdtemp()), "P")
+        qwen_services = {c["service"] for k in ("tts", "seed_vc") for c in audio_setup.CARDS[k]}
+        breeze_services = {c["service"] for c in audio_setup.CARDS["breeze"]}
+        run, stop = audio_setup.write(project)
+        assert set(run) == qwen_services and set(stop) == breeze_services, (run, stop)
+        audio_backend.set_active(project, "breeze")
+        run, stop = audio_setup.write(project)
+        assert set(run) == breeze_services and set(stop) == qwen_services, (run, stop)
+        projects.save(project, {"audio": {"breeze": {"cards": {"breeze-tts": {"enabled": False},
+                                                                "breeze-tts-amd": {"enabled": True}}}}})
+        run, stop = audio_setup.write(project)
+        assert run == ["breeze-tts-amd"] and "breeze-tts" in stop
+        assert breeze_tts.servers() == ["http://127.0.0.1:7861"], "endpoints.json lists the cards that are on"
 
 
 def test_a_breeze_project_refuses_pack_stages_and_runs_design():
