@@ -55,7 +55,7 @@ automatically (projects.server_project, tts.with_project).
 ```bash
 python servers/tools/images.py build      # from the committed files; refuses uncommitted build inputs
 python servers/tools/images.py check      # every package in the image at its locked version, nothing extra
-python servers/tools/images.py push       # docker.io/konkthebonk/audiobook-studio:<id>-<commit>, digest into images.json
+python servers/tools/images.py push       # docker.io/konkthebonk/audiohearth:<id>-<commit>, digest into images.json
 ```
 
 One private repository holds every image, a tag each; `<commit>` is the last commit touching that image's inputs, so

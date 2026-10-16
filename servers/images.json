@@ -9,7 +9,7 @@
    "vendor": null,
    "port": 8000,
    "tag": "studio-aed796c",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:869bc1e43af113a5b90afe27242a36d35614cb8fa9e178bf2807c82624732307",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:869bc1e43af113a5b90afe27242a36d35614cb8fa9e178bf2807c82624732307",
    "size": 2654478735,
    "models": []
   },
@@ -20,7 +20,7 @@
    "port": 7860,
    "vram_gib": 7.7,
    "tag": "breeze-tts-cuda-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:54918e37b043524f7164dfd00b5fb1ed4b2fd9e2e98e0287a86982826cd56348",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:54918e37b043524f7164dfd00b5fb1ed4b2fd9e2e98e0287a86982826cd56348",
    "size": 8979722734,
    "torch": {
     "torch": "2.9.1+cu128",
@@ -48,7 +48,7 @@
    "port": 7860,
    "vram_gib": 7.7,
    "tag": "breeze-tts-rocm-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:7fae33a8694f9c4cbf9a572a51802b49ae1a9d05ad5c7cf5d5bbaa60ddea07d9",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:7fae33a8694f9c4cbf9a572a51802b49ae1a9d05ad5c7cf5d5bbaa60ddea07d9",
    "size": 7804296409,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
@@ -70,7 +70,7 @@
    "port": 8090,
    "vram_gib": 7,
    "tag": "qwen3-tts-cuda-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:ecb768a4a2bc69a46df040ef6e60f8e8dec9678f5128ce25b30f3579eca048e2",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:ecb768a4a2bc69a46df040ef6e60f8e8dec9678f5128ce25b30f3579eca048e2",
    "size": 9224375734,
    "torch": {
     "torch": "2.9.1+cu128",
@@ -99,7 +99,7 @@
    "port": 8090,
    "vram_gib": 7,
    "tag": "qwen3-tts-rocm-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:26c25884ff3dcbc7a9ee4b10f75112efd0dea5a30890740ff237bf72141a6711",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:26c25884ff3dcbc7a9ee4b10f75112efd0dea5a30890740ff237bf72141a6711",
    "size": 7623276300,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
@@ -122,7 +122,7 @@
    "port": 8091,
    "vram_gib": 5,
    "tag": "seed-vc-cuda-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:21cec0292588d0fd50146e5b5524e4560c4fa5b9fae713af9fe1f259013ee445",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:21cec0292588d0fd50146e5b5524e4560c4fa5b9fae713af9fe1f259013ee445",
    "size": 9171217372,
    "torch": {
     "torch": "2.4.0",
@@ -150,7 +150,7 @@
    "port": 8091,
    "vram_gib": 5,
    "tag": "seed-vc-rocm-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:2ff3dcf1490a45cf1b6921df8dbc70e22f400708067e61954e1537d19aa86b30",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:2ff3dcf1490a45cf1b6921df8dbc70e22f400708067e61954e1537d19aa86b30",
    "size": 7746949427,
    "torch": {
     "torch": "2.13.0+rocm10.0.0",
@@ -172,7 +172,7 @@
    "min_driver": 580,
    "vram_gib": 7,
    "tag": "llm-cuda-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:6c10fbbbdc91775b9296ff86c25ed4aed75f16d00048ce9c1cf77aea34990497",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:6c10fbbbdc91775b9296ff86c25ed4aed75f16d00048ce9c1cf77aea34990497",
    "size": 3324537314,
    "models": [
     "gemma-4-12b-qat"
@@ -185,7 +185,7 @@
    "port": 8080,
    "vram_gib": 7,
    "tag": "llm-rocm-22432f1",
-   "ref": "docker.io/konkthebonk/audiobook-studio@sha256:ba4fc577e9b3cb54bcb8d3229f3c01b27006b61e6ba4f6afe9ff06e9b0fd697f",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:ba4fc577e9b3cb54bcb8d3229f3c01b27006b61e6ba4f6afe9ff06e9b0fd697f",
    "size": 22871705967,
    "models": [
     "gemma-4-12b-qat"

@@ -40,7 +40,7 @@ test("a one-card laptop gets one server of each kind, by digest, on its card", (
   const s = compose.services;
   assert.equal(s["llm-nvidia0"].image, ref("llm", "nvidia"));
   assert.equal(s["breeze-tts-nvidia0"].image, ref("breeze", "nvidia"));
-  assert.match(s["breeze-tts-nvidia0"].image, /^docker\.io\/konkthebonk\/audiobook-studio@sha256:[0-9a-f]{64}$/);
+  assert.match(s["breeze-tts-nvidia0"].image, /^docker\.io\/konkthebonk\/audiohearth@sha256:[0-9a-f]{64}$/);
   for (const svc of Object.values(s)) {
     assert.deepEqual(svc.devices, ["nvidia.com/gpu=0"]);
     assert.deepEqual(svc.networks, ["audiobook"]);

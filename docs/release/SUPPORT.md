@@ -33,7 +33,7 @@ Read-only checks on 2026-10-10 used the existing GitHub access, without login or
 - `releases/latest` returned HTTP 404; the inventory still listed prereleases. A 404 does not prove that no releases exist.
 - An anonymous Docker Registry V2 `HEAD` of `konkthebonk/audiobook-studio:channel`, using only an anonymously obtained registry token, returned HTTP 401. No saved engine credentials, login, image pull or container were used. Anonymous channel access was not established. This check does not prove the access state of every digest/model-server image or whether authorized users can download them.
 
-The implemented updater uses `docker.io/konkthebonk/audiobook-studio:channel` and image-carried release/AppImage files, not GitHub's latest release. Source `desktop/package.json` and `servers/images.json` may lag registry metadata; do not select a candidate from a version label alone. Record the candidate commit, AppImage SHA-256, image digests and exact model manifest. Bootstrap access to an artifact and authorized registry pulls remains a maintainer/user prerequisite.
+The implemented updater uses `docker.io/konkthebonk/audiohearth:channel` and image-carried release/AppImage files, not GitHub's latest release. Source `desktop/package.json` and `servers/images.json` may lag registry metadata; do not select a candidate from a version label alone. Record the candidate commit, AppImage SHA-256, image digests and exact model manifest. Bootstrap access to an artifact and authorized registry pulls remains a maintainer/user prerequisite.
 
 ## Hardening status
 
