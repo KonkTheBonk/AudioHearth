@@ -3,6 +3,22 @@
 Updated: 2026-10-16. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
 
+## Volume cluster membership safety (#69) — 2026-10-16
+
+Implementation branch `codex/fix-volume-cluster-membership`, based on
+`3b4536e76a397e94f26f905dcef4dbe101b6a62c` after the revamp fixes merged.
+Deleting volume artifacts invalidates the whole/leftover clustering checkpoint
+before removing notes. A rename refreshes reuse only after matching the old
+checkpoint to a before-snapshot and verifying unchanged note content under the
+new identities; numeric membership is remapped when sorted note order changes.
+Only previously matching profile hashes are refreshed. Frozen cast/voice identity
+is preserved; this does not reconstruct data already corrupted by an older run.
+Coordinator validation: 11 new membership regressions; 12 focused fixture scripts
+passed (project-layout uses the release suite's isolated environment); the guarded
+gate passed 27/27 checks including 209 desktop tests. No GPU/model/worker service,
+real container, live data, service restart, package build or release publication.
+Independent review/merge remains required; see the live PR list for current state.
+
 ## Revamp review follow-ups — 2026-10-16
 
 Reviewed `a4629bd` (v0.4.19), then PR #117 at `e68b76a`. Owner authorized isolated
