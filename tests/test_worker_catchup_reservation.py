@@ -14,7 +14,8 @@ for key in list(os.environ):
 os.environ.update(AUDIOBOOK_STATE_DIR=SCRATCH.name,
                   AUDIOBOOK_PROJECT=str(Path(SCRATCH.name) / "project"),
                   AUDIOBOOK_ENDPOINTS=str(Path(SCRATCH.name) / "endpoints.json"))
-sys.path[:0] = [str(ROOT / "lib"), str(ROOT / "web")]
+sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(ROOT / "web"))
 import jobs
 import server
 import worker_setup
