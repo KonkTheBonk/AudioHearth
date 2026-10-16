@@ -112,7 +112,8 @@ def write_inventory(root, dest):
 def source_archive(kind, dest, root=ROOT):
     common = ['LICENSE', 'LICENSING.md', 'ATTRIBUTION.md', 'Legal', '.dockerignore', '.gitignore',
               'servers/tools', 'servers/images.json', 'servers/models.lock.json', 'servers/NOTICE.md']
-    paths = {'studio': ['lib', 'web', 'deploy/studio', 'scripts', 'run.sh', 'pyproject.toml'],
+    paths = {'studio': ['lib', 'web', 'AI Prompts', 'deploy/studio', 'scripts',
+                        'main.py', 'run.sh', 'pyproject.toml', 'README.md', 'PIPELINE.md'],
              'breeze': ['servers/breeze-tts'], 'qwen': ['servers/qwen3-tts'],
              'seed-vc': ['servers/seed-vc'], 'llm': ['servers/llama-cpp'],
              'desktop': ['desktop', 'docs/appimage-sandbox.md']}[kind]
