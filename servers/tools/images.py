@@ -7,12 +7,13 @@
     python servers/tools/images.py probe [ID ...]    re-read the GPU facts of pushed images into images.json
     python servers/tools/images.py write [--release X]   rewrite images.json (models, probes) keeping digests
     python servers/tools/images.py release           publish the release to installed machines (below)
+    python servers/tools/images.py bridge-channel --dry-run  inspect the legacy updater migration
+    python servers/tools/images.py bridge-channel    explicitly publish the legacy compatibility channel
 
 Run from anywhere; podman only (the development machine). IDs default to every
 image in IMAGES.
 
-One registry repository holds every image, one tag each (Docker Hub's free plan
-allows one private repository): `<repo>:<id>-<commit>`, where <commit> is the
+One public registry repository holds every image, one tag each: `<repo>:<id>-<commit>`, where <commit> is the
 last commit that touched the image's build inputs -- an unchanged server keeps
 its tag across releases. A build refuses a working tree with uncommitted
 changes to those inputs, so a tag always names what was built.
@@ -24,8 +25,7 @@ model file from models.lock.json. The llama.cpp images retain their pinned upstr
 legal-bundle layer before publication.
 
 Updates (desktop/src/install/update.js): installed machines learn of a release
-from the same repository -- the GitHub one is private, and every machine is
-already logged in here for the images:
+from the same public Docker repository, independently of GitHub visibility:
 
     <repo>:channel             FROM scratch, /release/images.json = images.json
                                + `appimage` {version, ref, file, sha256, size}
@@ -53,6 +53,8 @@ SERVERS = REPO_ROOT / "servers"
 IMAGES_JSON = SERVERS / "images.json"
 MODELS_LOCK = SERVERS / "models.lock.json"
 REGISTRY_REPO = "docker.io/konkthebonk/audiohearth"
+# Read only by apps through 0.3.11. Current apps always use REGISTRY_REPO.
+LEGACY_REGISTRY_REPO = "docker.io/konkthebonk/audiobook-studio"
 CHANNEL_JSON = SERVERS / "channel.json"      # the AppImage last pushed for updates
 
 # The studio image is built from the repository minus what .dockerignore keeps
@@ -352,12 +354,47 @@ def release():
     print(f"channel -> release {data.get('release')} (app {version}, {appimage['file']}): {ref}")
 
 
+def bridge_channel(dry_run=False):
+    """Publish an exact copy of the live canonical channel for old updaters.
+
+    Use the registry's published image, never a possibly unshipped local
+    images.json. Only the compatibility tag is written; no container runs,
+    service images rebuild, or current updater/release records change.
+    """
+    source_tag = f"{REGISTRY_REPO}:channel"
+    destination = f"{LEGACY_REGISTRY_REPO}:channel"
+    print(f"Compatibility bridge: {source_tag} -> {destination}", flush=True)
+    if dry_run:
+        print("Would pull the published channel, pin its local image ID, and push only the legacy tag.")
+        return None
+    run(["podman", "pull", "-q", source_tag], check=True)
+    image_id = run(["podman", "image", "inspect", "--format", "{{.Id}}", source_tag], check=True).stdout.strip()
+    if not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", image_id):
+        sys.exit("The published channel has no unambiguous image ID; compatibility channel was not written.")
+    with tempfile.TemporaryDirectory(prefix="audiohearth-channel-bridge-") as tmp:
+        digestfile = Path(tmp) / "digest"
+        run(["podman", "push", "--digestfile", str(digestfile), image_id, f"docker://{destination}"], check=True)
+        digest = digestfile.read_text().strip()
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            sys.exit("The registry returned no valid bridge digest; inspect the legacy tag before retrying.")
+    ref = f"{LEGACY_REGISTRY_REPO}@{digest}"
+    print(f"Compatibility channel published: {ref}", flush=True)
+    return ref
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["build", "check", "push", "probe", "write", "release"])
+    parser.add_argument("command", choices=["build", "check", "push", "probe", "write", "release", "bridge-channel"])
     parser.add_argument("ids", nargs="*")
     parser.add_argument("--release", help="write: the release's number (default: kept, else the app's version)")
+    parser.add_argument("--dry-run", action="store_true", help="bridge-channel: show the migration without engine or registry access")
     args = parser.parse_args()
+    if args.command == "bridge-channel":
+        if args.ids or args.release:
+            parser.error("bridge-channel copies the live channel and accepts no image ids or local release override")
+        return bridge_channel(dry_run=args.dry_run)
+    if args.dry_run:
+        parser.error("--dry-run is supported only by bridge-channel")
     if args.command == "write":
         return write(release=args.release)
     if args.command == "release":
