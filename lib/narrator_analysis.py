@@ -559,8 +559,9 @@ def _format_lines(lines: list, batch: list) -> str:
 
 
 def _direct_batch(lines: list, batch: list, context: str, reasoning_effort: str, model: str) -> dict:
-    """{index: direction} for one batch; a line the model skipped or botched
-    keeps its current direction (not written). Raises when nothing came back."""
+    """{index: direction} for EVERY line of one batch. An answer that skips or
+    botches a line is retried; raises when no retry came back complete, so the
+    chapter stays pending (nothing of the batch is written)."""
     prompt = DIRECT_PROMPT.replace("{narration}", context).replace("{lines}", _format_lines(lines, batch))
     def parse(response):
         answers = llm.parse_json_array(response)
