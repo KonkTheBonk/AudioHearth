@@ -1,4 +1,4 @@
-# Audiobook Studio's web server as an image -- stage A of local/Deploy_Plan.md.
+# AudioHearth's web server as an image -- stage A of local/Deploy_Plan.md.
 #
 #   podman build -f deploy/studio/Containerfile -t localhost/audiobook-studio:dev .
 #

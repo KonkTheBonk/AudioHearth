@@ -28,9 +28,9 @@ Workers may commit and push their assigned implementation and open its PR when d
 At planning time:
 
 - Local `main`: `f7909376e6bbaa2d276a6bd668b05570e030d222`, clean before this document was created.
-- Claude PR: [#82 — Freeze cast and proposals; incremental rewrites; progress baselines](https://github.com/KonkTheBonk/Audiobook-Studio/pull/82).
+- Claude PR: [#82 — Freeze cast and proposals; incremental rewrites; progress baselines](https://github.com/KonkTheBonk/AudioHearth/pull/82).
 - Reviewed Claude head: `b34985a65a335d938131e87ec50b76e3938c665c`; still the open PR head when this plan was written.
-- [Review findings posted to #82](https://github.com/KonkTheBonk/Audiobook-Studio/pull/82#issuecomment-6097655951): merge mutates the cast before rejecting a busy book; completed zero-edit rewrite passes cannot be accepted through the UI.
+- [Review findings posted to #82](https://github.com/KonkTheBonk/AudioHearth/pull/82#issuecomment-6097655951): merge mutates the cast before rejecting a busy book; completed zero-edit rewrite passes cannot be accepted through the UI.
 - Sixteen targeted pipeline regression scripts passed at that head. Additional isolated reproductions demonstrated both review findings. They remain open until the corrected head is reviewed.
 - GitHub reported no status checks for #82. No successful CI or clean-machine acceptance should be inferred from mergeability.
 
@@ -225,7 +225,7 @@ Validated on 2026-10-10 with H2:
 6. When authorized and checks pass, record the review on the PR and merge with an exact-head guard. Same-account comments do not claim separate-account approval or bypass branch rules.
 7. Verify remote merge state and commit, fast-forward a clean integration checkout while preserving unrelated work, compare merged files with the tested head, and record outcome/follow-ups. Do not restart the live application or publish a release implicitly.
 
-H2 evidence: [PR #83](https://github.com/KonkTheBonk/Audiobook-Studio/pull/83), reviewed head `38fe21b875dd3f6c2f9d6410ea2dc26c2d7447d1`, base `cada80796e010fb21dff860389c71d02bd563e8c`, [coordinator approval](https://github.com/KonkTheBonk/Audiobook-Studio/pull/83#issuecomment-6097940519), merge `16070bc173534b319e38a19eb3004d72e3c5b1d7`. Independent `node --test test/` in the desktop snapshot passed 85 tests with zero failures/skips, including 23 focused model tests; diff whitespace checks passed. The merged model files match the tested head. No blocking findings.
+H2 evidence: [PR #83](https://github.com/KonkTheBonk/AudioHearth/pull/83), reviewed head `38fe21b875dd3f6c2f9d6410ea2dc26c2d7447d1`, base `cada80796e010fb21dff860389c71d02bd563e8c`, [coordinator approval](https://github.com/KonkTheBonk/AudioHearth/pull/83#issuecomment-6097940519), merge `16070bc173534b319e38a19eb3004d72e3c5b1d7`. Independent `node --test test/` in the desktop snapshot passed 85 tests with zero failures/skips, including 23 focused model tests; diff whitespace checks passed. The merged model files match the tested head. No blocking findings.
 
 H2 integration follow-up: a graphical action advertised as full integrity verification/repair must call `models.download({...options, forceVerify: true})`. Normal setup/update retains the metadata performance cache. UI wiring was explicitly outside H2. Calls for one models directory remain serialized. Real model downloads, GPU inference, packaged release acceptance, idle coordinator wake-up, and automatic multi-worker scheduling were not validated by this trial.
 

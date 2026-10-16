@@ -2,7 +2,7 @@
 
 ## C0/H5 merged — 2026-10-11
 
-[PR #93](https://github.com/KonkTheBonk/Audiobook-Studio/pull/93) merged as
+[PR #93](https://github.com/KonkTheBonk/AudioHearth/pull/93) merged as
 `44e34b873e856172cb4b5c58717e5f1b297210f3`, guarded against exact reviewed head
 `aee7b9f5b2738bf710eab752e651c8a1c439ae43`. The coordinator posted the same-account review on the PR;
 no independent-account approval or CI status was claimed. Primary main was fast-forwarded and its entire
@@ -77,28 +77,28 @@ H5 initial handoff received: local commit `5bcb19978dba7c00523ae9666d4b7c699109b
 the human explicitly chose to keep it local after publishing approval failures. Do not push H5 without later human
 authorization. No code review has begun; keep the eight-worker barrier.
 
-H7 initial handoff received: [PR #85](https://github.com/KonkTheBonk/Audiobook-Studio/pull/85), head
+H7 initial handoff received: [PR #85](https://github.com/KonkTheBonk/AudioHearth/pull/85), head
 `7c2d8f38874fc1bdb1c6d44731d29c2007a40db5`, base `4430895`. Worker reports compliance with the stop-tests
 instruction, no GPU access, and manual-only workflow_dispatch. Earlier tests passed, but final-head changes have
 only static inspection and await coordinator validation after the barrier. Preserve its desktop/package.json
 test-command change when integrating H6. Runner selection must include C0/H5 regressions explicitly or by its
 documented conventions. This records receipt only, not code review or approval.
 
-H8 initial handoff received: [PR #86](https://github.com/KonkTheBonk/Audiobook-Studio/pull/86), head
+H8 initial handoff received: [PR #86](https://github.com/KonkTheBonk/AudioHearth/pull/86), head
 `761b9ac5e6bc3747d754dc80265c6402394bc274`, base `4430895`. Documentation-only changes. Worker reports no further
 tests after the updated rule, and no GPU/model/real-engine access. Pre-rule focused suite: 60 passing tests;
 baseline npm test failed directory discovery under Node 24.21.0. Unreviewed integration observation to investigate
 after the barrier: generated state/config.json versus web/config.py reading state/web/config.json. Refresh candidate
 documentation against sibling changes after review. Receipt only; no review or approval.
 
-H3 initial handoff received: [PR #88](https://github.com/KonkTheBonk/Audiobook-Studio/pull/88), head
+H3 initial handoff received: [PR #88](https://github.com/KonkTheBonk/AudioHearth/pull/88), head
 `a3737259fa6e8fdba490c8aa6a5c1027239261b3`, base `4430895`. Worker reports no tests after the rule and no GPU or
 real-engine access. Intermediate suites passed; final refinements and four additional regressions are unexecuted.
 Expected final selections: 41 lifecycle / 106 desktop tests before sibling integration. Review later for Linux /proc
 ownership semantics, legacy Compose name fallback, and command timeout/process cleanup limitations. H5 reports no
 production identity-contract changes, but integration still needs verification. Receipt only; no review or approval.
 
-H4 initial handoff received: [PR #89](https://github.com/KonkTheBonk/Audiobook-Studio/pull/89), head
+H4 initial handoff received: [PR #89](https://github.com/KonkTheBonk/AudioHearth/pull/89), head
 `f59096d033b6d930bdcc05c2d199b536d0a5064c`, base `4430895`. Worker reports pre-rule 27 passing focused fixture tests,
 no tests/probes after the instruction, and no GPU/real-engine access. Full suite and real-engine/package acceptance
 are unrun. Includes proposed setup Verify/Repair integration using H2 forceVerify and serialized wizard model calls.
@@ -116,8 +116,8 @@ callback was retried or bypassed. The user's request authorized inspecting their
 | Task | Delivery | Exact reported head | Remaining handoff limitation |
 |---|---|---|---|
 | C0 | Local commit on codex/voice-transfer-recovery | `db3306c92a8eb1ec198f798529bbc4003f32a873` | Push/PR and callback rejected by approval review; no PR |
-| H1 | [PR #84](https://github.com/KonkTheBonk/Audiobook-Studio/pull/84) | `38c3bff741578d778ac49e0d008db4dd92ca270a` | Callback rejected; final handoff retrieved |
-| H6 | [Draft PR #87](https://github.com/KonkTheBonk/Audiobook-Studio/pull/87) | `6b2f5a1604139701d9eb5d993ec98dea768a5585` | Callback rejected; final-head/package acceptance pending |
+| H1 | [PR #84](https://github.com/KonkTheBonk/AudioHearth/pull/84) | `38c3bff741578d778ac49e0d008db4dd92ca270a` | Callback rejected; final handoff retrieved |
+| H6 | [Draft PR #87](https://github.com/KonkTheBonk/AudioHearth/pull/87) | `6b2f5a1604139701d9eb5d993ec98dea768a5585` | Callback rejected; final-head/package acceptance pending |
 
 All three report base `4430895` and no further test execution after receipt of the updated restriction. Historical
 worker results: C0 72 checks; H1 29 focused / 114 desktop tests; H6 16 focused / 101 desktop tests at intermediate

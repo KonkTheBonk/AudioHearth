@@ -1,4 +1,4 @@
-# Installing Audiobook Studio
+# Installing AudioHearth
 
 This guide describes `main` at `05491c28631f340b9626a3f8ada4034e4777c8c9` (2026-10-10). That commit includes the merged hardening work: H1 update recovery, H2 model integrity, H3 server lifecycle, H4 storage checks, H6 AppImage sandbox and H7 test gate. H5 (identity boundary) and the C0 voice-transfer follow-up are not merged. This guide prepares for a release candidate; it is not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
 
@@ -18,7 +18,7 @@ Obtain the AppImage and its expected SHA-256 from the maintainer for the exact c
 
 ```bash
 # Replace VERSION with the actual candidate version.
-candidate_appimage="./Audiobook-Studio-VERSION-x86_64.AppImage"
+candidate_appimage="./AudioHearth-VERSION-x86_64.AppImage"
 sha256sum "$candidate_appimage"
 chmod +x "$candidate_appimage"
 "$candidate_appimage"
@@ -33,7 +33,7 @@ Compare the hash to the supplied candidate hash before launching. On every launc
 
 The app never changes system security settings itself. About shows whether the sandbox is on. Do not add `--no-sandbox` as a routine installation step. FUSE failures happen before this check; see [startup recovery](RECOVERY.md#startup-and-stopping).
 
-The [GitHub repository](https://github.com/KonkTheBonk/Audiobook-Studio) and the images on Docker Hub (`konkthebonk/audiobook-studio`) are public: setup pulls the images without a login. Releases are GitHub prereleases, and only a release that changes the desktop app attaches an AppImage. If your maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
+The [GitHub repository](https://github.com/KonkTheBonk/AudioHearth) and the images on Docker Hub (`konkthebonk/audiobook-studio`) are public: setup pulls the images without a login. Releases are GitHub prereleases, and only a release that changes the desktop app attaches an AppImage. If your maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
 
 ## Follow the wizard
 
@@ -43,7 +43,7 @@ The [GitHub repository](https://github.com/KonkTheBonk/Audiobook-Studio) and the
 4. Choose distinct, absolute **Install folder** and **Books folder** paths. Models and generated configuration go under Install; complete projects go under Books. The initial suggestions are `~/.local/share/audiobook-studio` and `~/Audiobooks`. **Check space** measures every disk involved without moving on. That includes the engine's image store, which can be on another disk; see [storage](#storage-and-persistent-data).
 5. Click **Install**. Setup writes Compose files, pulls pinned images, creates the shared network, starts selected model servers and checks health and GPU visibility. It may take time. A refused registry pull displays a login command; run it as yourself, without `sudo`, using the access provided by the maintainer, then click **I have logged in -- try again**. Do not paste a token into a support ticket.
 6. Read the model licences and accept those you intend to use, then click **Download**. Files come from pinned Hugging Face revisions and are checksum-checked; no manual Hugging Face file hunt is required for the listed models. **Pause** preserves resumable partial downloads. Network/access failures still need resolving before continuation. **Verify and repair** hashes every selected model file, not only new ones, and downloads replacements for missing or corrupt files. It can take a while even when nothing needs downloading.
-7. Run **Check**. This performs real short model jobs: it consumes GPU time. Proceed only when the selected checks pass, then click **Open Audiobook Studio**. The finished installation record is written at this point. **Verify and repair models…** on this screen goes back to the model step.
+7. Run **Check**. This performs real short model jobs: it consumes GPU time. Proceed only when the selected checks pass, then click **Open AudioHearth**. The finished installation record is written at this point. **Verify and repair models…** on this screen goes back to the model step.
 
 Setup progress is saved between launches. A retry reuses completed image/model downloads where possible. Re-entering **File → Set up this machine…** on a finished install first finishes any interrupted update, then opens the Install step with prior choices and recreates containers. This is a consequential operation: finish jobs and take backups first. [Recovery](RECOVERY.md) covers setup retries and interrupted updates.
 

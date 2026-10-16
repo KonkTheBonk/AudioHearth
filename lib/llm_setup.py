@@ -253,7 +253,7 @@ def render(c: dict, setup: dict) -> str:
     workers = setup["cards"][c["service"]]["workers"]
     overrides = {"parallel": str(workers), "ctx-size": str(workers * setup["ctx_per_worker"])}
     lines = [
-        f"; Written by Audiobook Studio's LLM Setup from ../{c['preset']} -- do not edit by hand.",
+        f"; Written by AudioHearth's LLM Setup from ../{c['preset']} -- do not edit by hand.",
         f"; {workers} worker(s) x {setup['ctx_per_worker']:,} tokens of context each.",
         f"; Reset in the app points ../{_active_link(c).name} back at the starting file.",
         f"[{section}]",

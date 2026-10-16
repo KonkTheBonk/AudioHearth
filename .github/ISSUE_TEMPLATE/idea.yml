@@ -1,12 +1,12 @@
 name: Idea or suggestion
-description: Something that would make Audiobook Studio better.
+description: Something that would make AudioHearth better.
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
         Ideas are welcome. This is a one-person project, so there is no promise that an idea will be
-        built, and pull requests are not accepted ([why](https://github.com/KonkTheBonk/Audiobook-Studio/blob/main/CONTRIBUTING.md)).
+        built, and pull requests are not accepted ([why](https://github.com/KonkTheBonk/AudioHearth/blob/main/CONTRIBUTING.md)).
         A short code excerpt in the issue is fine; anything you post is offered under the project's
         licence, AGPL-3.0-or-later.
   - type: textarea

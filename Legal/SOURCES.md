@@ -1,6 +1,6 @@
 # Sources and modifications
 
-Original application: https://github.com/KonkTheBonk/Audiobook-Studio
+Original application: https://github.com/KonkTheBonk/AudioHearth
 
 Release licence bundles include an archive of the tracked application source,
 with the exact commit recorded in SOURCE_CODE.md. Recipients get that exact

@@ -224,9 +224,9 @@ def test_a_worker_that_is_off_is_offline_not_a_problem():
 
 
 def test_a_worker_that_answers_with_an_error_is_one_line_per_error():
-    results = [{"label": f"{card} on ws", "error": "the worker at ws runs an older Audiobook Studio"}
+    results = [{"label": f"{card} on ws", "error": "the worker at ws runs an older AudioHearth"}
                for card in ("RTX", "Radeon", "RTX", "Radeon")] + [{"label": "RTX on other", "offline": True}]
-    assert worker_setup.summarize(results) == ["RTX on ws, Radeon on ws: the worker at ws runs an older Audiobook Studio"]
+    assert worker_setup.summarize(results) == ["RTX on ws, Radeon on ws: the worker at ws runs an older AudioHearth"]
 
 
 def test_a_worker_that_comes_back_gets_the_projects_setup():

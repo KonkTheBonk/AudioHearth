@@ -33,7 +33,7 @@ function addedButNotActive(name, env) {
 }
 
 const RELOGIN = "You were added to it, but this session started before that. Log out and back in (if that is not "
-  + "enough, restart the computer), then open Audiobook Studio again.";
+  + "enough, restart the computer), then open AudioHearth again.";
 
 // "fedora" | "arch" | "debian" | null, from ID and ID_LIKE.
 function osFamily(osRelease) {
@@ -158,7 +158,7 @@ async function check(engine, cards, env = defaultEnv, options = {}) {
       return { ok: false, family, version, problems };
     }
     version = v.stdout.trim();
-    if (env.uid() === 0) problems.push(problem("root", "Running as root", "Run Audiobook Studio as your own user: Podman then runs rootless and files are yours.", []));
+    if (env.uid() === 0) problems.push(problem("root", "Running as root", "Run AudioHearth as your own user: Podman then runs rootless and files are yours.", []));
     const compose = await env.run("podman-compose", ["--version"], { timeoutMs: 15000 });
     if (compose.code !== 0) problems.push(problem("podman-compose", "podman-compose is not installed", "", commands(INSTALL["podman-compose"], family)));
   } else if (engine === "docker") {

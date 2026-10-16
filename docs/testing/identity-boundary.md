@@ -15,7 +15,7 @@ socket peers, Origin, forwarded headers, instance IDs, or PIDs.
 
 | Request configuration | Observed identity response |
 | --- | --- |
-| Password configured, no credentials or wrong credentials | 401; `{"detail":"Authentication required."}` and the existing Audiobook Studio Basic realm |
+| Password configured, no credentials or wrong credentials | 401; `{"detail":"Authentication required."}` and the existing AudioHearth Basic realm |
 | Link configured, no credentials or wrong credentials | 403; existing incomplete-link page |
 | Both configured, no valid credential | 401; Basic challenge |
 | Either configured credential is valid | Full operational identity |

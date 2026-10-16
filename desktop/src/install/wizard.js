@@ -92,7 +92,7 @@ class Wizard {
 
   // -- steps --------------------------------------------------------------
 
-  // "studio": this computer runs Audiobook Studio. "worker": it lends its
+  // "studio": this computer runs AudioHearth. "worker": it lends its
   // cards to another one (local/Worker_Plan.md).
   chooseRole(role) {
     if (!["studio", "worker"].includes(role)) throw new Error(`Unknown role ${role}.`);

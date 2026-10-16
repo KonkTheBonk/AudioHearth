@@ -39,8 +39,8 @@ Run your downloaded file from a terminal to capture the error (substitute its re
 filename):
 
 ```sh
-./Audiobook-Studio-<version>-x86_64.AppImage
-./Audiobook-Studio-<version>-x86_64.AppImage --audiobook-sandbox-help
+./AudioHearth-<version>-x86_64.AppImage
+./AudioHearth-<version>-x86_64.AppImage --audiobook-sandbox-help
 ```
 
 The second command prints this guide from inside the artifact without opening
@@ -99,7 +99,7 @@ npm test
 # If the host Node rejects directory discovery, use explicit files:
 node --test --test-isolation=none test/*.test.js
 npm run dist -- --publish never
-node build/verify-appimage.cjs dist/Audiobook-Studio-<version>-x86_64.AppImage
+node build/verify-appimage.cjs dist/AudioHearth-<version>-x86_64.AppImage
 ```
 
 Fixture tests simulate allowed/blocked probes, retry, cancellation, missing tools,
@@ -186,7 +186,7 @@ Coordinator rerun commands (from `desktop/`, when authorized):
 node --test --test-isolation=none test/sandbox.test.js
 node --test --test-isolation=none test/*.test.js
 npm run dist -- --publish never
-node build/verify-appimage.cjs dist/Audiobook-Studio-0.3.5-x86_64.AppImage
+node build/verify-appimage.cjs dist/AudioHearth-<version>-x86_64.AppImage
 ```
 
 The worker's cached build command, if the same verified cache is available, was:

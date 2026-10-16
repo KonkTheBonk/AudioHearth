@@ -1,5 +1,5 @@
 "use strict";
-// Audiobook Studio desktop shell. Shows the existing web interface in a
+// AudioHearth desktop shell. Shows the existing web interface in a
 // locked-down window and owns the server's lifecycle: attach to one already
 // running on 127.0.0.1:8000, or start ./run.sh and stop it on quit.
 //
@@ -56,7 +56,10 @@ const TEST = !app.isPackaged ? {
   // channel: another update channel than Docker Hub's (a localhost/ test image).
   channel: process.env.AUDIOBOOK_DESKTOP_TEST_CHANNEL || null,
 } : {};
-if (TEST.userData) app.setPath("userData", TEST.userData);
+// The profile keeps the folder of the app's first name. Electron derives it
+// from productName, and the rename to AudioHearth would otherwise move it:
+// every install would lose install.json and reopen the setup wizard.
+app.setPath("userData", TEST.userData || path.join(app.getPath("appData"), "Audiobook Studio"));
 
 // The launcher probes the actual packaged renderer before normal startup. The
 // sandbox is strongly recommended, never forced (src/sandbox.js): blocked, the
@@ -78,7 +81,7 @@ let win = null;
 let server = null;          // OwnedServer while this app owns the server, else null
 let controller = null;      // the container controller, while the server runs as a container
 let attached = false;       // the Studio page is (being) shown
-let status = { state: "starting", title: "Starting Audiobook Studio…" };
+let status = { state: "starting", title: "Starting AudioHearth…" };
 let quitting = false;
 let quitInProgress = null;
 let restartInProgress = null;
@@ -124,7 +127,7 @@ function chooseServerFolder(folder) {
 
 async function pickServerFolder() {
   const { canceled, filePaths } = await openDialog(win, {
-    title: "Where is Audiobook Studio? -- the folder with compose.studio.yaml, or a checkout with run.sh",
+    title: "Where is AudioHearth? -- the folder with compose.studio.yaml, or a checkout with run.sh",
     properties: ["openDirectory"], buttonLabel: "Use this folder",
   });
   if (canceled || !filePaths.length) return null;
@@ -229,7 +232,7 @@ function newServer(spec) {
 }
 
 // -- worker mode -------------------------------------------------------------
-// A worker lends its cards to another Audiobook Studio (local/Worker_Plan.md):
+// A worker lends its cards to another AudioHearth (local/Worker_Plan.md):
 // no web app here, only its model servers and the agent on the LAN. The app
 // starts them, shows what they are doing, and stops them when it quits.
 
@@ -397,9 +400,9 @@ async function askRole() {
   if (found.state === "studio" || found.state === "locked") return "keep";
   const current = install.role === "worker" ? "worker" : "studio";
   for (;;) {
-    const choice = await ask({ type: "question", title: "Audiobook Studio", message: "How will this computer be used this time?",
-      detail: "Make audiobooks here: Audiobook Studio runs on this computer, with the books kept here. It can use another computer's cards too.\n\n"
-        + "Lend this computer's graphics cards: another computer running Audiobook Studio uses this one's cards. This one shows only what it is working on.\n\n"
+    const choice = await ask({ type: "question", title: "AudioHearth", message: "How will this computer be used this time?",
+      detail: "Make audiobooks here: AudioHearth runs on this computer, with the books kept here. It can use another computer's cards too.\n\n"
+        + "Lend this computer's graphics cards: another computer running AudioHearth uses this one's cards. This one shows only what it is working on.\n\n"
         + `Last time: ${current === "worker" ? "lending its cards" : "making audiobooks"}.`,
       buttons: ["Make audiobooks here", "Lend this computer's graphics cards", "Quit"], defaultId: current === "worker" ? 1 : 0, cancelId: 2 });
     if (choice === 2) return "quit";
@@ -510,14 +513,14 @@ async function doCheck({ quiet = false } = {}) {
   const needApp = updates.olderThan(app.getVersion(), release.app_version);
   if (!needApp && !updates.olderThan(current, releaseName(release))) {
     try { fs.unlinkSync(file); } catch { /* gone */ }
-    if (!quiet) await ask({ type: "info", title: "Check for updates", message: `Audiobook Studio is up to date (${current}).`, buttons: ["OK"], defaultId: 0 });
+    if (!quiet) await ask({ type: "info", title: "Check for updates", message: `AudioHearth is up to date (${current}).`, buttons: ["OK"], defaultId: 0 });
     return { state: "current", release: current };
   }
   fs.renameSync(file, RELEASE_FILE());
   wizard = null;                         // the next one reads the new release (imagesFile)
   const size = release.appimage && release.appimage.size ? ` (${Math.round(release.appimage.size / 1e6)} MB)` : "";
   const choice = await ask({ type: "question", title: "Update available",
-    message: `Audiobook Studio ${releaseName(release)} is available; this computer runs ${current}.`,
+    message: `AudioHearth ${releaseName(release)} is available; this computer runs ${current}.`,
     detail: (needApp ? `It needs a new version of this app${size}: it is downloaded and swapped in, the app restarts, and then the server images that changed are updated.`
       : "The server images that changed are downloaded and their containers restarted; nothing else.")
       + "\n\nBooks, voices, setups and models are kept; a model is downloaded only if the release changed it.",
@@ -534,7 +537,7 @@ async function updateApp(release, install) {
   const target = process.env.APPIMAGE;
   if (!app.isPackaged || !target) {
     await ask({ type: "info", title: "Update available", message: "This copy of the app cannot replace itself.",
-      detail: `It is not running as the AppImage. Download Audiobook Studio ${release.app_version} and run it instead.`, buttons: ["OK"], defaultId: 0 });
+      detail: `It is not running as the AppImage. Download AudioHearth ${release.app_version} and run it instead.`, buttons: ["OK"], defaultId: 0 });
     return;
   }
   const previous = status;
@@ -548,7 +551,7 @@ async function updateApp(release, install) {
   } finally {
     win.setProgressBar(-1);
   }
-  const choice = await ask({ type: "info", title: "Update", message: `Audiobook Studio ${release.app_version} is downloaded.`,
+  const choice = await ask({ type: "info", title: "Update", message: `AudioHearth ${release.app_version} is downloaded.`,
     detail: "Restart now to finish: the app opens again and updates the server images that changed.",
     buttons: ["Restart now", "Later"], defaultId: 0, cancelId: 1 });
   if (choice !== 0) return;
@@ -613,7 +616,7 @@ async function doRunUpdate() {
   if (workerInstall) { clearInterval(workerTimer); workerTimer = null; }
   wizard = null;
   const w = getWizard();
-  const title = `Updating to Audiobook Studio ${releaseName(w.images)}…`;
+  const title = `Updating to AudioHearth ${releaseName(w.images)}…`;
   showShell({ state: "starting", title, detail: "Working out what changed." });
   let result;
   try {
@@ -637,7 +640,7 @@ async function doRunUpdate() {
   if (install2 && install2.role === "worker") openWorker();
   else await connect();
   const what = [result.studio ? "the web app" : null, ...result.services].filter(Boolean);
-  await ask({ type: "info", title: "Update", message: `This computer runs Audiobook Studio ${releaseName(w.images)} now.`,
+  await ask({ type: "info", title: "Update", message: `This computer runs AudioHearth ${releaseName(w.images)} now.`,
     detail: what.length ? `Updated: ${what.join(", ")}.` : "Nothing needed changing.", buttons: ["OK"], defaultId: 0 });
 }
 
@@ -674,8 +677,8 @@ async function offerUpdate() {
   if (!install || (!pending && !updates.olderThan(install.app_version, app.getVersion()))) return;
   updateOffered = true;
   const choice = await ask({ type: "question", title: "Update this computer",
-    message: pending ? `The update to Audiobook Studio ${releaseName(pending.images)} did not finish.`
-      : `This computer was set up by Audiobook Studio ${install.app_version}; this is ${app.getVersion()}.`,
+    message: pending ? `The update to AudioHearth ${releaseName(pending.images)} did not finish.`
+      : `This computer was set up by AudioHearth ${install.app_version}; this is ${app.getVersion()}.`,
     detail: "Updating downloads the server images that changed and restarts those servers. Books, voices, setups and models are kept."
       + "\n\nLater: Check for updates (in the sidebar's Setup section, the File menu, or the right-click menu) does it.",
     buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 });
@@ -727,11 +730,11 @@ async function doConnect() {
   }
   const first = serverSpec();
   if (first && first.kind === "worker") return startWorker(first.install);
-  showShell({ state: "starting", title: "Starting Audiobook Studio…", detail: "Looking for the server." });
+  showShell({ state: "starting", title: "Starting AudioHearth…", detail: "Looking for the server." });
   const found = await backend.probe(backend.PORT, 2500);
   if (found.state === "studio") return studioReady(found.identity);
   if (found.state === "locked") {
-    return failed("A protected Audiobook Studio server is running",
+    return failed("A protected AudioHearth server is running",
       `The server on ${ORIGIN} was started with AUDIOBOOK_PASSWORD or AUDIOBOOK_LINK_TOKEN, and this window cannot sign in to it. `
       + "Stop it, or start it without those settings, then retry.");
   }
@@ -742,7 +745,7 @@ async function doConnect() {
   }
   if (found.state === "foreign") {
     return failed(`Port ${backend.PORT} is in use by another program`,
-      `Something other than Audiobook Studio answers on ${ORIGIN} (${found.detail}). `
+      `Something other than AudioHearth answers on ${ORIGIN} (${found.detail}). `
       + "The app needs that port: close the other program, then retry.");
   }
   const spec = serverSpec();
@@ -751,7 +754,7 @@ async function doConnect() {
 }
 
 async function startServer(spec) {
-  showShell({ state: "starting", title: "Starting Audiobook Studio…",
+  showShell({ state: "starting", title: "Starting AudioHearth…",
     detail: spec.kind === "stack" ? `Starting the server container (${spec.file}).` : `Starting the server from ${spec.repo}.` });
   const s = newServer(spec);
   server = s;
@@ -861,7 +864,7 @@ function startMonitor() {
     if (r.state === "none" && !ownedAlive()) { serverLost("Nothing answers on the server's port any more."); return; }
     if (++misses >= 3) {
       stalled(r.state === "foreign" && r.detail !== "not answering"
-        ? `Something answers on port ${backend.PORT} that is not Audiobook Studio (${r.detail}).`
+        ? `Something answers on port ${backend.PORT} that is not AudioHearth (${r.detail}).`
         : "It has not answered for about ten seconds. It may be busy; this page returns to it when it answers.");
     }
   }, 3000);
@@ -925,7 +928,7 @@ function keepAwake(why) {
     child = require("node:child_process").spawn("systemd-inhibit",
       // Held by `tail --pid`, which ends with this process: a crashed app must
       // not keep the computer awake forever.
-      ["--what=sleep", "--who=Audiobook Studio", `--why=${why}`, "--mode=block", "tail", `--pid=${process.pid}`, "-f", "/dev/null"],
+      ["--what=sleep", "--who=AudioHearth", `--why=${why}`, "--mode=block", "tail", `--pid=${process.pid}`, "-f", "/dev/null"],
       { stdio: "ignore" });
     child.on("error", () => {});              // no systemd: Electron's lock alone
   } catch { child = null; }
@@ -936,7 +939,7 @@ async function awakeTick() {
   if (quitting) return keepAwake(null);
   if (workerInstall) {
     if (workerStatus && workerStatus.in_flight) workerLastBusy = Date.now();
-    return keepAwake(Date.now() - workerLastBusy < WORKER_AWAKE_AFTER_MS ? "Lending its graphics cards to another Audiobook Studio" : null);
+    return keepAwake(Date.now() - workerLastBusy < WORKER_AWAKE_AFTER_MS ? "Lending its graphics cards to another AudioHearth" : null);
   }
   const a = attached ? await activity().catch(() => null) : null;
   const n = a ? a.jobs.length : 0;
@@ -1025,7 +1028,7 @@ async function clearToStop(s, purpose) {
         message: a.jobs.length === 1 ? "A job is still running." : `${a.jobs.length} jobs are still running.`,
         detail: purpose === "quit"
           ? `${describeJobs(a.jobs)}\n\nKeep the server running in the background and the job carries on; `
-            + "opening Audiobook Studio again picks it back up. Or stop the job: what it finished so far is kept."
+            + "opening AudioHearth again picks it back up. Or stop the job: what it finished so far is kept."
           : `${describeJobs(a.jobs)}\n\n${purpose === "setup" ? "Running setup" : purpose === "update" ? "Updating" : purpose === "switch" ? "Changing the role" : "Restarting"} stops it; what it finished so far is kept.`,
         buttons: purpose === "quit" ? ["Keep running in the background", "Stop the job and quit", "Cancel"] : [`Stop the job and ${verb}`, "Cancel"],
         defaultId: 0, cancelId: purpose === "quit" ? 2 : 1 });
@@ -1086,7 +1089,7 @@ async function confirmQuit() {
   try { await s.stop(); }
   catch (err) {
     await ask({ type: "error", title: "The server is still running", message: "The server container could not be stopped.",
-      detail: `${err.message}\n\nOpening Audiobook Studio again picks it back up.`, buttons: ["Quit"], defaultId: 0 });
+      detail: `${err.message}\n\nOpening AudioHearth again picks it back up.`, buttons: ["Quit"], defaultId: 0 });
   }
   return true;
 }
@@ -1172,7 +1175,7 @@ function secure(contents) {
 function windowOptions() {
   return {
     width: 1440, height: 920, minWidth: 900, minHeight: 600,
-    backgroundColor: "#121316", title: "Audiobook Studio",
+    backgroundColor: "#121316", title: "AudioHearth",
     icon: path.join(__dirname, "..", "build", "icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -1227,7 +1230,7 @@ async function chooseFolderFromMenu() {
     return;
   }
   if (chosen === null) return;
-  await ask({ type: "info", title: "Server folder", message: `Audiobook Studio starts its server from ${chosen}.`,
+  await ask({ type: "info", title: "Server folder", message: `AudioHearth starts its server from ${chosen}.`,
     detail: "It takes effect the next time the app starts a server: after the current one is stopped, or at the next launch.",
     buttons: ["OK"], defaultId: 0 });
 }
@@ -1257,7 +1260,7 @@ function buildMenu() {
     ] },
     { label: "Help", submenu: [
       { label: "Open the classic interface", enabled: attached, click: () => openClassic() },
-      { label: "About Audiobook Studio", click: () => about() },
+      { label: "About AudioHearth", click: () => about() },
     ] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -1276,7 +1279,7 @@ function about() {
       + "We strongly recommend fixing that: run the AppImage with --audiobook-sandbox-help for the guide."
     : "Chromium sandbox: OFF -- started with a sandbox-disable flag. We strongly recommend starting without it.";
   messageBox(win, {
-    type: "info", title: "About Audiobook Studio", message: `Audiobook Studio ${app.getVersion()}`,
+    type: "info", title: "About AudioHearth", message: `AudioHearth ${app.getVersion()}`,
     detail: `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}\n`
       + (server ? "The server was started by this app." : attached ? "Using a server that was already running." : "No server connected.")
       + `\n\n${sandboxLine}`,
@@ -1523,7 +1526,7 @@ if (SANDBOX_PROBE) {
     });
   }
 } else if (!electronLock || !claimInstance()) {
-  if (electronLock) console.error(`Another Audiobook Studio is running (${INSTANCE_LOCK()}).`);
+  if (electronLock) console.error(`Another AudioHearth is running (${INSTANCE_LOCK()}).`);
   app.exit(0);
 } else {
   app.on("will-quit", () => {

@@ -143,15 +143,20 @@ test("the checkout is recognised by an executable run.sh, web/server.py and lib/
 
 test("a password- or link-protected Studio server is 'locked', not foreign", async () => {
   const password = await serve((req, res) => {
+    res.statusCode = 401; res.setHeader("www-authenticate", 'Basic realm="AudioHearth", charset="UTF-8"'); res.end("");
+  });
+  // A server from before the rename still names the old realm.
+  const oldName = await serve((req, res) => {
     res.statusCode = 401; res.setHeader("www-authenticate", 'Basic realm="Audiobook Studio", charset="UTF-8"'); res.end("");
   });
   const link = await serve((req, res) => { res.statusCode = 403; res.end("<h1>This link is incomplete</h1>"); });
   const otherAuth = await serve((req, res) => { res.statusCode = 401; res.setHeader("www-authenticate", 'Basic realm="Router"'); res.end(""); });
   try {
     assert.equal((await backend.probe(password.address().port)).state, "locked");
+    assert.equal((await backend.probe(oldName.address().port)).state, "locked");
     assert.equal((await backend.probe(link.address().port)).state, "locked");
     assert.equal((await backend.probe(otherAuth.address().port)).state, "foreign");
-  } finally { password.close(); link.close(); otherAuth.close(); }
+  } finally { password.close(); oldName.close(); link.close(); otherAuth.close(); }
 });
 
 test("a run.sh that cannot be executed is reported with the reason", async () => {
@@ -259,7 +264,7 @@ test("a ./run.sh server on the port is not taken for the container", async () =>
     const s = stack();
     try {
       await s.start();
-      await assert.rejects(s.waitReady(5000), /Another Audiobook Studio server \(pid 4242, not the container\)/);
+      await assert.rejects(s.waitReady(5000), /Another AudioHearth server \(pid 4242, not the container\)/);
     } finally { squatter.close(); await s.stop(); }
   });
 });

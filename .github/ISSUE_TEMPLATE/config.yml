@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/KonkTheBonk/Audiobook-Studio/security/advisories/new
+    url: https://github.com/KonkTheBonk/AudioHearth/security/advisories/new
     about: Please report security problems privately, never in a public issue.
   - name: How to contribute
-    url: https://github.com/KonkTheBonk/Audiobook-Studio/blob/main/CONTRIBUTING.md
+    url: https://github.com/KonkTheBonk/AudioHearth/blob/main/CONTRIBUTING.md
     about: Issues are welcome, pull requests are not accepted, forks are encouraged.

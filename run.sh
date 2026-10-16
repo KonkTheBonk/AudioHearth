@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Start the Audiobook Studio server from any directory.
+# Start the AudioHearth server from any directory.
 #
 # Replaces the invocation the README used to spell out by hand:
 #   cd web && ../.venv/bin/python -m uvicorn server:app --port 8000
@@ -59,7 +59,7 @@ done
 # server listens, not an address a browser can open.
 shown="$host"
 [[ "$host" == "0.0.0.0" ]] && shown="localhost"
-echo "Audiobook Studio:  http://$shown:$port/"
+echo "AudioHearth:  http://$shown:$port/"
 echo "Classic interface: http://$shown:$port/v2"
 
 # A browser holding a chapter wav for an audio player (a paused player stops

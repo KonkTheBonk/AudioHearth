@@ -1,4 +1,4 @@
-# Audiobook Studio
+# AudioHearth
 
 Turns an ebook or a web serial into a fully voiced, multi-character audiobook using local models only. No cloud services, no per-character voice acting, no API keys.
 
@@ -82,7 +82,7 @@ npm start
 npm run dist
 ```
 
-The AppImage is written under `desktop/dist/`, named `Audiobook-Studio-<version>-<arch>.AppImage`. Source desktop startup can find this checkout and launch `./run.sh`; use **File → Set up this machine…** to enter the wizard when working from a checkout. Keep any existing installation separate from acceptance testing.
+The AppImage is written under `desktop/dist/`, named `AudioHearth-<version>-<arch>.AppImage`. Source desktop startup can find this checkout and launch `./run.sh`; use **File → Set up this machine…** to enter the wizard when working from a checkout. Keep any existing installation separate from acceptance testing.
 
 The generated installation keeps Studio and model servers in separate Compose projects on a shared network. The host UI is published on loopback port 8000. The Studio container receives a restricted controller socket from the desktop app, rather than a general container-engine socket. Persistent books, models and settings live outside the replaceable images. See the installation guide for their exact locations and the recovery guide before changing folders.
 

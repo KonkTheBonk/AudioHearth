@@ -23,7 +23,7 @@ const machineHeading = (cards, i) => {
 // A worker that does not answer at all is Offline, not a problem: the pools
 // leave its cards out, and it gets this project's setup when it is back.
 const OFFLINE = html`<span class="tag">Offline</span>`;
-const workerTrouble = c => c.offline ? html`<div class="note">${OFFLINE} Its computer is off, or Audiobook Studio is not lending its cards there. Nothing waits for it: it gets this project's setup when it is back.</div>`
+const workerTrouble = c => c.offline ? html`<div class="note">${OFFLINE} Its computer is off, or AudioHearth is not lending its cards there. Nothing waits for it: it gets this project's setup when it is back.</div>`
   : c.error ? html`<div class="note warn">${c.error} -- its cards keep what they have.</div>` : "";
 const offlineResult = c => html`${c.label}: ${OFFLINE} -- gets this setup when it is back.`;
 

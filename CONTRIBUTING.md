@@ -1,11 +1,11 @@
 # Contributing
 
-Thank you for your interest in Audiobook Studio. It is a one-person project, built
+Thank you for your interest in AudioHearth. It is a one-person project, built
 around specific hardware and reading habits, and that shapes how you can help.
 
 ## Issues, not pull requests
 
-**Bug reports and ideas are welcome as [issues](https://github.com/KonkTheBonk/Audiobook-Studio/issues).
+**Bug reports and ideas are welcome as [issues](https://github.com/KonkTheBonk/AudioHearth/issues).
 Pull requests are not accepted** and will be closed without review.
 
 That is not a judgement on anyone's work. The app drives containers and GPUs on the

@@ -1,4 +1,4 @@
-# Audiobook Studio's web server, as a container beside the model servers.
+# AudioHearth's web server, as a container beside the model servers.
 #
 #   podman-compose -f compose.studio.yaml up -d      # what the desktop app runs
 #   podman-compose -f compose.studio.yaml down
