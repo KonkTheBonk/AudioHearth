@@ -201,6 +201,20 @@ class Wizard {
       cards: this.chosenCards() };
   }
 
+  previousStudioProject(studioFile) {
+    // Saved ownership wins; interrupted setup may have written its Compose
+    // file before saving rendered/install records, so retain that fallback.
+    if (this.state.rendered && this.state.rendered.studioProject) return this.state.rendered.studioProject;
+    try {
+      const installed = JSON.parse(fs.readFileSync(this.installFile, "utf8"));
+      if (installed.studioProject) return installed.studioProject;
+    } catch { /* no completed install yet */ }
+    try {
+      const name = fs.readFileSync(studioFile, "utf8").match(/^name:\s*["']?([a-z0-9][a-z0-9_-]*)["']?\s*(?:#.*)?$/m);
+      return name ? name[1] : null;
+    } catch { return null; }
+  }
+
   // Files, network, images, containers, checks. Returns the view; a refused
   // pull leaves `needsLogin` set (the page shows the login command).
   async install() {
@@ -215,7 +229,10 @@ class Wizard {
     const studioFile = path.join(installDir, "compose.studio.yaml");
     if (rendered.studioProject && fs.existsSync(studioFile)) {
       report("files", { message: "Removing the previous web-app container" });
-      await deploy.composeDown(engine, rendered.studioProject, studioFile);
+      const previousStudio = this.previousStudioProject(studioFile);
+      if (!previousStudio) throw new Error("Cannot determine the previous web-app project; its Compose file was left unchanged.");
+      const down = await deploy.composeDown(engine, previousStudio, studioFile);
+      if (down.code !== 0) throw new Error(`Could not remove the previous web-app container:\n${down.out}`);
     }
     report("files", { message: "Writing the install folder" });
     deploy.writeInstall(installDir, rendered);
@@ -355,7 +372,7 @@ class Wizard {
       // The web app's project as it runs now, by its recorded name: an install
       // from before the AudioHearth rename runs "audiobook-studio". A new name is
       // a new container, so the old one must go first or it keeps port 8000.
-      const previousStudio = (this.state.rendered && this.state.rendered.studioProject) || installed.studioProject || null;
+      const previousStudio = this.previousStudioProject(path.join(installDir, "compose.studio.yaml"));
       if (previousStudio && rendered.studioProject && previousStudio !== rendered.studioProject) studio = true;
       pending = { version: 1, images: this.images, appVersion: this.appVersion, rendered, previousStudio,
         services, studio, files: diff.files, stage: "planned", verified: false };

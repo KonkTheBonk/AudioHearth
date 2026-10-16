@@ -158,6 +158,48 @@ test("an install from before the rename has its audiobook-studio container repla
   assert.deepEqual(downs, ["audiohearth"]);
 });
 
+for (const ownership of ["setup record", "install record", "Compose file"]) {
+  test(`rerunning setup cleans up the legacy project from its ${ownership}`, async t => {
+    const f = fixture(t);
+    const studioFile = path.join(f.installDir, "compose.studio.yaml");
+    fs.writeFileSync(studioFile, fs.readFileSync(studioFile, "utf8").replaceAll('"audiohearth"', '"audiobook-studio"'));
+    const before = fs.readFileSync(studioFile, "utf8");
+    const state = JSON.parse(fs.readFileSync(f.progressFile, "utf8"));
+    state.rendered.studioProject = ownership === "setup record" ? "audiobook-studio" : null;
+    fs.writeFileSync(f.progressFile, JSON.stringify(state));
+    fs.writeFileSync(f.installFile, JSON.stringify({ ...f.install(), studioProject: ownership === "Compose file" ? null : "audiobook-studio" }));
+    const removed = [];
+    t.mock.method(deploy, "composeDown", async (engine, project) => { removed.push(project); return { code: 0 }; });
+    t.mock.method(deploy, "writeInstall", (dir, rendered) => {
+      assert.equal(rendered.studioProject, "audiohearth");
+      throw new Error("fixture stops before writing the replacement");
+    });
+    await assert.rejects(f.load().install(), /fixture stops/);
+    assert.deepEqual(removed, ["audiobook-studio"]);
+    assert.equal(fs.readFileSync(studioFile, "utf8"), before);
+  });
+}
+
+test("setup cleanup failure or unknown ownership leaves existing Compose files intact", async t => {
+  const f = fixture(t);
+  const studioFile = path.join(f.installDir, "compose.studio.yaml");
+  const before = fs.readFileSync(studioFile, "utf8");
+  const write = t.mock.method(deploy, "writeInstall", () => { throw new Error("must not write"); });
+  const down = t.mock.method(deploy, "composeDown", async () => ({ code: 1, out: "fixture refused cleanup" }));
+  await assert.rejects(f.load().install(), /Could not remove.*[\s\S]*fixture refused cleanup/);
+  assert.equal(fs.readFileSync(studioFile, "utf8"), before);
+  assert.equal(write.mock.calls.length, 0);
+  const state = JSON.parse(fs.readFileSync(f.progressFile, "utf8"));
+  state.rendered.studioProject = null;
+  fs.writeFileSync(f.progressFile, JSON.stringify(state));
+  fs.writeFileSync(f.installFile, JSON.stringify({ ...f.install(), studioProject: null }));
+  fs.writeFileSync(studioFile, "services: {}\n");
+  const count = down.mock.calls.length;
+  await assert.rejects(f.load().install(), /Cannot determine the previous/);
+  assert.equal(down.mock.calls.length, count);
+  assert.equal(write.mock.calls.length, 0);
+});
+
 test("Studio requires an ownership-aware start callback before stamp", async t => {
   const f = fixture(t);
   const w = f.load();
