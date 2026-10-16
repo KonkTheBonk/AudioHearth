@@ -58,11 +58,11 @@ python servers/tools/images.py check      # every package in the image at its lo
 python servers/tools/images.py push       # docker.io/konkthebonk/audiohearth:<id>-<commit>, digest into images.json
 ```
 
-One private repository holds every image, a tag each; `<commit>` is the last commit touching that image's inputs, so
+One public Docker Hub repository holds every release image, a tag each; `<commit>` is the last commit touching that image's inputs, so
 an unchanged server keeps its tag. `images.json` lists each image by digest with its size, port, VRAM estimate, the GPU
 architectures it runs on (CUDA: torch's compiled list; ROCm: the `rocm-sdk-device-<gfx>` packages installed --
 torch alone lists 25 targets, the libraries carry gfx1201's kernels only), its model ids, and every model from
-`models.lock.json`. The llama.cpp images are listed by their upstream digests and never pushed.
+`models.lock.json`. The llama.cpp release images preserve the pinned upstream runtime and add the project legal/source layer before publication.
 
 Checked 2026-10-08 on the rebuilt images: all seven match their locks exactly; each server starts and answers `/health`
 with an EMPTY models folder (Qwen needed its `config.ini` baked in -- it was a host mount); with the models mounted
@@ -80,11 +80,11 @@ The notes below are the original ai-tts README (written when it served Qwen3-TTS
 
 # ai-tts — containerized Qwen3-TTS server
 
-A sidecar for the [ai-audiobook](../ai-audiobook) pipeline, following the same
-pattern as [ai-stack](../ai-stack): a long-running container that owns the
+Originally a sidecar for what is now [AudioHearth](../README.md), following the
+same pattern as the former local `ai-stack`: a long-running container that owns the
 model, exposes an HTTP API on localhost, and holds at most one model in VRAM at
 a time. The pipeline stays free of torch and talks to it over HTTP through
-`ai-audiobook/tts.py`, exactly as it talks to llama.cpp through `llm.py`.
+`lib/tts.py`, exactly as it talks to llama.cpp through `lib/llm.py`.
 
 | | ai-stack | ai-tts |
 |---|---|---|

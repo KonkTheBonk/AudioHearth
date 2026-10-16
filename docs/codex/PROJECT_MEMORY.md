@@ -1,7 +1,33 @@
 # Codex project memory — AudioHearth
 
-Updated: 2026-10-11. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
+Updated: 2026-10-16. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
+
+## Revamp review follow-ups — 2026-10-16
+
+Reviewed `a4629bd` (v0.4.19), then PR #117 at `e68b76a`. Owner authorized isolated
+implementation branches and one PR per fix, with independent review/merge;
+no self-merge, release publication or live service changes. Primary main stays
+untouched by this chat. Consult the [current PR list](https://github.com/KonkTheBonk/AudioHearth/pulls)
+and each PR's latest description for current implementation/review state and
+exact validation; do not infer readiness from this dated note. Worker catch-up
+must recover during running jobs: serialize setup pushes with project switches
+and Applies rather than taking the global job reservation. Retain the full
+release Python suite and isolate model URLs/endpoint state per test.
+
+Docker's new `konkthebonk/audiohearth` manifests/channel are anonymously readable;
+GitHub still reports private. Maintainer clarification (2026-10-16): release
+0.4.19 temporarily bridged the old `audiobook-studio:channel`; both existing
+0.3.11 installations updated to app 0.3.12 before the old repository was
+intentionally deleted. A friend received the new AppImage directly. This is
+maintainer-reported deployment history, not independently reconstructed acceptance.
+Any remaining app through 0.3.11 needs the current AppImage installed manually;
+keep the retired registry repository retired. App 0.3.12 uses the new channel;
+v0.4.19 package hash matches GitHub/channel. The published Studio archive lacks
+`AI Prompts/`; the merged source-packaging fix affects future artifacts until a
+new Studio image is published.
+
+
 
 ## C0/H5 completed — 2026-10-11
 
