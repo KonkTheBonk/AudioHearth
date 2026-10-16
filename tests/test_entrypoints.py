@@ -19,6 +19,7 @@ before the first one. The check is static (ast) rather than a real import
 because importing these modules pulls in torch, parselmouth and live service
 clients -- far too heavy, and several would try to reach the network.
 """
+# hardening-gate: isolated
 import ast
 import sys
 from pathlib import Path

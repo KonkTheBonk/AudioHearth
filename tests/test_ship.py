@@ -151,50 +151,26 @@ def test_a_release_shipped_before_the_github_step_gets_its_page_by_resuming():
     assert names(p)[-1] == "github" and "appimage" not in names(p) and "build" not in names(p), names(p)
 
 
-def test_the_tests_step_runs_the_whole_python_suite():
-    # 0.4.3 shipped a failing test_entrypoints: the gate ran 3 Python files only.
-    assert "every tests/test_*.py" in dict(ship.plan(facts())["steps"])["tests"]
+def test_the_tests_step_runs_only_the_isolated_gate_and_stops_on_failure():
+    from unittest.mock import patch
+    command = []
+    p = {"steps": [("tests", "fixture gate")], "images": [], "release": "fixture", "app": "fixture"}
+    with patch.object(ship, "sh", side_effect=lambda argv: command.append(argv)), \
+         patch.object(ship.subprocess, "run", side_effect=AssertionError("unguarded subprocess")):
+        ship.execute(p, "fixture")
+    assert len(command) == 1 and command[0][1:] == ["scripts/run_hardening_tests.py", "--python", command[0][0]]
+    assert "isolated" in dict(ship.plan(facts())["steps"])["tests"]
 
-    class Result:
-        def __init__(self, code):
-            self.returncode, self.stdout, self.stderr = code, "OK -- 0 failure(s)" if not code else "boom", ""
-    seen = []
-
-    def run(argv, **kw):
-        seen.append(Path(argv[1]).name)
-        assert kw["env"] == {"PATH": "/bin"} and kw["timeout"] == ship.SUITE_TIMEOUT_S
-        if argv[1].endswith("test_ship.py"):
-            raise ship.subprocess.TimeoutExpired(argv, 1)
-        return Result(1 if argv[1].endswith("test_entrypoints.py") else 0)
-
-    printed = []
-    failed = ship.full_suite("python", {"PATH": "/bin"}, run=run, echo=lambda *a, **k: printed.append(a[0]))
-    assert len(seen) == len(list((ROOT / "tests").glob("test_*.py"))) and "test_frozen_cast.py" in seen, seen
-    assert failed == ["test_entrypoints.py", "test_ship.py"], failed
-    assert "  FAIL test_entrypoints.py" in printed and "boom" in printed, printed
-
-    # The running-job check, without a socket (the hardening gate blocks them).
-    def refused(url, timeout):
-        raise OSError("connection refused")
-
-    class Answer:
-        def __init__(self, body):
-            self.body = json.dumps(body).encode()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return self.body
-
-    assert ship.studio_jobs(urlopen=refused) == [], "nothing answering is not a running job"
-    busy = {"app": "audiobook-studio", "jobs": ["narration_batch"], "busy": None}
-    assert ship.studio_jobs(urlopen=lambda url, timeout: Answer(busy)) == ["narration_batch"]
-    other = {"app": "something-else", "jobs": ["x"]}
-    assert ship.studio_jobs(urlopen=lambda url, timeout: Answer(other)) == []
+    def failure(argv):
+        raise SystemExit("fixture gate failed")
+    with patch.object(ship, "sh", side_effect=failure), patch.object(ship.im, "build") as build:
+        try:
+            ship.execute({**p, "steps": p["steps"] + [("build", "must not build")]}, "fixture")
+        except SystemExit as error:
+            assert "fixture gate failed" in str(error)
+        else:
+            raise AssertionError("failed fixture gate was ignored")
+        build.assert_not_called()
 
 
 if __name__ == "__main__":

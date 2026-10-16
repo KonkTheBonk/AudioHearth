@@ -148,3 +148,17 @@ The fixture gate intentionally leaves these checks unperformed:
 
 Record platform, versions, exact tested commit/artifact and measured results for each lab check in
 the release acceptance report. A green CPU gate does not replace any required release check.
+
+## Release helper isolation (2026-10-16)
+
+`servers/tools/ship.py` runs this gate as its only automated tests step. It no
+longer follows it with an unguarded loop over every historical Python script.
+That loop could run ordinary job-completion cleanup against model ports even
+when the fixture's own job was synthetic. A one-time idle check was not test
+isolation. `--skip-tests` skips the fixture gate; it does not establish any
+acceptance result. The static entry-point audit is now explicitly included so
+fresh-checkout import-path coverage remains part of the release checks.
+
+Expand coverage only after auditing a script's state, configuration, workers,
+network, and subprocess behavior. Use the isolation marker after its fixture
+works with the runner's guards. Hardware/package acceptance remains separate.
