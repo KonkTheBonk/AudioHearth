@@ -83,7 +83,7 @@ function breezeBatch(card) {
 function llmPreset(card) {
   const workers = llmWorkers(card);
   return [
-    `; Written by Audiobook Studio's setup for ${card.label} (${card.id}).`,
+    `; Written by AudioHearth's setup for ${card.label} (${card.id}).`,
     "; The STARTING POINT: the LLM Setup popup writes its own copy to custom/ and points",
     `; active-${card.id}.ini at it; "Reset" points it back here. The model id must be the`,
     "; same on every card -- it is what makes them one pool.",
@@ -207,7 +207,7 @@ function nvidiaForMonitoring(plan) {
     ? { devices: ["nvidia.com/gpu=all"] } : {};
 }
 
-// A worker lends its cards to another Audiobook Studio (local/Worker_Plan.md):
+// A worker lends its cards to another AudioHearth (local/Worker_Plan.md):
 // no web app; its model servers serve the agent's MIRROR (passed as booksDir,
 // mounted at /projects as the books folder is), and the agent is published on
 // the LAN. Every other service setting is the same as a studio install's.
@@ -315,7 +315,7 @@ function render(plan) {
 }
 
 function header(what) {
-  return `# ${what} of this Audiobook Studio install, written by its setup.\n`
+  return `# ${what} of this AudioHearth install, written by its setup.\n`
     + "# Run setup again to change it: an edit here is overwritten.\n\n";
 }
 

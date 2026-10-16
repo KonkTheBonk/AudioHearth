@@ -3,7 +3,7 @@
     .venv/bin/python tests/test_identity.py
 
 The desktop app (desktop/src/backend.js) loads a page into a window with a
-privileged bridge only when this answers as Audiobook Studio, adopts a server
+privileged bridge only when this answers as AudioHearth, adopts a server
 it left running only when `pid` matches, and warns before quitting when
 `jobs` is not empty -- for ANY book, unlike /api/jobs/active -- or `busy`
 names an exclusive operation.

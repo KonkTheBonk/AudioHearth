@@ -1,11 +1,11 @@
 """The worker agent: what a WORKER machine shows the network (local/Worker_Plan.md).
 
-A worker lends its GPUs to another Audiobook Studio on the LAN: its model
+A worker lends its GPUs to another AudioHearth on the LAN: its model
 servers stay on its own container network, and this agent -- the only thing
 published on the LAN -- passes requests to them and keeps a MIRROR of the
 files those requests read and write:
 
-    GET  /ping                                   no token: "an Audiobook Studio worker answers here"
+    GET  /ping                                   no token: "an AudioHearth worker answers here"
     GET  /status                                 its servers, requests in flight, GPU telemetry
     ANY  /s/<service>/<path>                     the request, passed to that model server
     POST /files/have {project, files: [...]}     which of these the mirror lacks (by sha256)
@@ -64,7 +64,7 @@ def _token() -> str:
 
 
 TOKEN = _token()
-app = FastAPI(title="Audiobook Studio worker")
+app = FastAPI(title="AudioHearth worker")
 
 
 def _services() -> dict:
@@ -287,7 +287,7 @@ def _controls() -> bool:
 
 def _require_controls() -> None:
     if not _controls():
-        raise HTTPException(501, "This worker was set up by an older Audiobook Studio and cannot change its own "
+        raise HTTPException(501, "This worker was set up by an older AudioHearth and cannot change its own "
                                  "servers. Run setup on it again with the current version.")
 
 

@@ -142,7 +142,7 @@ def blocks(method: str, path: str) -> bool:
     return path.rstrip("/") not in READ_ONLY_ALLOWED_POSTS
 
 
-BASIC_REALM = 'Basic realm="Audiobook Studio", charset="UTF-8"'
+BASIC_REALM = 'Basic realm="AudioHearth", charset="UTF-8"'
 
 
 def _password_matches(authorization: str | None) -> bool:

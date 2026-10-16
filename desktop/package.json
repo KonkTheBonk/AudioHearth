@@ -1,8 +1,8 @@
 {
   "name": "audiobook-studio-desktop",
-  "productName": "Audiobook Studio",
+  "productName": "AudioHearth",
   "version": "0.3.11",
-  "description": "Desktop shell for Audiobook Studio",
+  "description": "Desktop shell for AudioHearth",
   "author": "KonkTheBonk",
   "desktopName": "audiobook-studio.desktop",
   "private": true,
@@ -18,9 +18,9 @@
     "electron-builder": "26.15.3"
   },
   "build": {
-    "appId": "io.github.konkthebonk.audiobookstudio",
-    "productName": "Audiobook Studio",
-    "artifactName": "Audiobook-Studio-${version}-${arch}.${ext}",
+    "appId": "io.github.konkthebonk.audiohearth",
+    "productName": "AudioHearth",
+    "artifactName": "AudioHearth-${version}-${arch}.${ext}",
     "directories": {
       "output": "dist",
       "buildResources": "build"

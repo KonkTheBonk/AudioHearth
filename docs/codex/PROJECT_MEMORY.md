@@ -1,4 +1,4 @@
-# Codex project memory — Audiobook Studio
+# Codex project memory — AudioHearth
 
 Updated: 2026-10-11. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
@@ -6,7 +6,7 @@ convention, not a built-in automatic-memory filename. Do not store private book 
 ## C0/H5 completed — 2026-10-11
 
 User explicitly authorized publishing and merging both local deliverables, superseding the earlier H5 keep-local
-instruction. [PR #93](https://github.com/KonkTheBonk/Audiobook-Studio/pull/93) merged as
+instruction. [PR #93](https://github.com/KonkTheBonk/AudioHearth/pull/93) merged as
 `44e34b873e856172cb4b5c58717e5f1b297210f3` from reviewed head `aee7b9f5b2738bf710eab752e651c8a1c439ae43`
 with an exact-head guard. Same-account coordinator review is posted on the PR. Primary main was fast-forwarded;
 the merge tree matched the reviewed head in full. All original batch deliverables are now integrated.
@@ -80,13 +80,13 @@ every worker callback will be accepted. See BATCH_STATUS.md for heads and test l
 
 These are historical verification records; fetch current refs before assigning new work.
 
-- [PR #82](https://github.com/KonkTheBonk/Audiobook-Studio/pull/82), Claude pipeline changes: user merged as
+- [PR #82](https://github.com/KonkTheBonk/AudioHearth/pull/82), Claude pipeline changes: user merged as
   `cada80796e010fb21dff860389c71d02bd563e8c`, including fixes at `b8925c3` for busy merge/fold mutation and zero-edit
   rewrite acceptance. Coordinator independently ran nineteen isolated regression scripts successfully.
 - Remaining #82 follow-up: server exit during voice copying can strand a persisted `pending` transfer with no live
   job; the UI only exposes Retry for `failed`. Reconcile or allow safe retry when idle, retaining job reservation.
   Identified by code review; crash-injection acceptance remains to be added.
-- [PR #83](https://github.com/KonkTheBonk/Audiobook-Studio/pull/83), H2 model integrity: reviewed head
+- [PR #83](https://github.com/KonkTheBonk/AudioHearth/pull/83), H2 model integrity: reviewed head
   `38fe21b875dd3f6c2f9d6410ea2dc26c2d7447d1`; merged by coordinator as
   `16070bc173534b319e38a19eb3004d72e3c5b1d7`. Independent desktop suite: 85 passed, zero failed/skipped, including
   23 model tests. No blocking findings; merged model files matched the tested head.

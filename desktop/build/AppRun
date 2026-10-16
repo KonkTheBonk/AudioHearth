@@ -69,7 +69,7 @@ rm -rf "$PROFILE"
 trap - EXIT
 if [ "$code" -ne 0 ]; then
   printf '%s\n' "$REPORT" >&2
-  blocked "Audiobook Studio could not verify a sandboxed renderer (exit $code).
+  blocked "AudioHearth could not verify a sandboxed renderer (exit $code).
 $REPORT" "$@"
 fi
 # No flag injection, and all arguments keep their original boundaries.

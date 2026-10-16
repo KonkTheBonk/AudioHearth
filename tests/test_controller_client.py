@@ -168,7 +168,7 @@ def test_a_missing_controller_says_the_app_is_needed():
         try:
             tts_mounts.start_services(["breeze-tts"])
         except RuntimeError as e:
-            assert "desktop app" in str(e) or "Audiobook Studio app" in str(e), str(e)
+            assert "desktop app" in str(e) or "AudioHearth app" in str(e), str(e)
         else:
             raise AssertionError("a compose call with no controller succeeded")
     finally:

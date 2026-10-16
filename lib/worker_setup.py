@@ -61,7 +61,7 @@ def remote_cards(kind: str) -> list:
 
 class WorkerOffline(workers.WorkerError):
     """Nothing answers at the worker's address: its computer is off or asleep,
-    or Audiobook Studio is not running there in the lending role. Not a
+    or AudioHearth is not running there in the lending role. Not a
     problem (2026-10-13, the user: a worker that was added and is gone "should
     just show Offline"): its cards read Offline, the pools leave them out (they
     health-check every server), and it is sent the project's setup when it
@@ -108,7 +108,7 @@ def _call(worker: dict, method: str, path: str, payload: dict = None, timeout=DE
     except httpx.HTTPError as e:
         raise workers.WorkerError(f"the worker at {worker['address']} did not answer ({e})")
     if r.status_code == 404:
-        raise workers.WorkerError(f"the worker at {worker['address']} runs an older Audiobook Studio -- "
+        raise workers.WorkerError(f"the worker at {worker['address']} runs an older AudioHearth -- "
                                   f"run setup on it again with the current version")
     if r.status_code >= 400:
         try:

@@ -1,9 +1,9 @@
 # Attribution
 
-Audiobook Studio is built by KonkTheBonk with software and assets from the
+AudioHearth is built by KonkTheBonk with software and assets from the
 projects below. Thank you to their authors and contributors.
 
-Original Audiobook Studio code uses [AGPL-3.0-or-later](LICENSING.md). Each third-party
+Original AudioHearth code uses [AGPL-3.0-or-later](LICENSING.md). Each third-party
 component retains its own terms; this page does not relicense it. The
 [legal directory](Legal/README.md) holds licence copies and source information.
 

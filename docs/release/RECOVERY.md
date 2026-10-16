@@ -28,7 +28,7 @@ For an AppImage that fails before a window appears, capture the terminal error a
 
 ```bash
 # Replace VERSION with the actual candidate file name.
-./Audiobook-Studio-VERSION-x86_64.AppImage
+./AudioHearth-VERSION-x86_64.AppImage
 ```
 
 Record whether the error concerns the AppImage runtime/FUSE or Chromium sandbox/user namespaces.

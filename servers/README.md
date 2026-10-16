@@ -1,6 +1,6 @@
 # Model servers
 
-The model servers Audiobook Studio talks to over HTTP, one image per server and GPU vendor. Until 2026-10-07 this was
+The model servers AudioHearth talks to over HTTP, one image per server and GPU vendor. Until 2026-10-07 this was
 a separate repository (`ai-tts`, no remote) on one disk; it was brought in with its history (`git log -- servers/`).
 The live stack on the development machine still runs from `/mnt/SteamSSD/ai-tts` until the setup step
 (local/Install_Plan.md) replaces it -- make server changes HERE, not there.

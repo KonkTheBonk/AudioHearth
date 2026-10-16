@@ -191,7 +191,7 @@ def plan(f, release=None, app=None, no_app=False, images=None, skip_tests=False)
     steps += [("write", f"images.py write --release {release} (app_version {app})"),
               ("commit", f"git commit servers/images.json{' desktop/package.json' if bump else ''}: Release {release}")]
     if new_app:
-        steps.append(("appimage", f"cd desktop && npm ci (if needed) && npm run dist -- --publish never -> Audiobook-Studio-{app}-x86_64.AppImage (verified by the build)"))
+        steps.append(("appimage", f"cd desktop && npm ci (if needed) && npm run dist -- --publish never -> AudioHearth-{app}-x86_64.AppImage (verified by the build)"))
     steps += [("publish", f"images.py release: {'push the AppImage ' + app + ', then ' if new_app else ''}publish channel -> release {release}"),
               ("record", "git commit servers/channel.json (the AppImage pushed), if it changed"),
               ("git-push", f"git tag v{release}; git push origin HEAD:main v{release}"),
@@ -261,7 +261,7 @@ def full_suite(python, env, run=subprocess.run, echo=print):
 
 
 def appimage_of(p):
-    return REPO_ROOT / "desktop" / "dist" / f"Audiobook-Studio-{p['app']}-x86_64.AppImage"
+    return REPO_ROOT / "desktop" / "dist" / f"AudioHearth-{p['app']}-x86_64.AppImage"
 
 
 def sh(argv, cwd=REPO_ROOT, env=None):

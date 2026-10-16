@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
-<title>Set up Audiobook Studio</title>
+<title>Set up AudioHearth</title>
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="setup.css">
 </head>
@@ -11,7 +11,7 @@
 <main class="card wide">
   <header>
     <img src="../../build/icon.png" alt="" width="36" height="36">
-    <div><h1>Set up Audiobook Studio</h1><p class="sub" id="version"></p></div>
+    <div><h1>Set up AudioHearth</h1><p class="sub" id="version"></p></div>
   </header>
   <ol class="steps" id="steps"></ol>
 
@@ -19,8 +19,8 @@
     <h2>What is this computer for first?</h2>
     <p class="note">Setup prepares both. Each time you open the app it asks again, so this computer can make audiobooks one day and lend its cards the next.</p>
     <div class="roles">
-      <button class="role" data-role="studio"><b>Make audiobooks here</b><span>Audiobook Studio runs on this computer: your books, the interface and the model servers.</span></button>
-      <button class="role" data-role="worker"><b>Lend this computer's graphics cards</b><span>Another computer running Audiobook Studio uses this one's cards too. This computer shows only what it is working on.</span></button>
+      <button class="role" data-role="studio"><b>Make audiobooks here</b><span>AudioHearth runs on this computer: your books, the interface and the model servers.</span></button>
+      <button class="role" data-role="worker"><b>Lend this computer's graphics cards</b><span>Another computer running AudioHearth uses this one's cards too. This computer shows only what it is working on.</span></button>
     </div>
   </section>
 
@@ -98,7 +98,7 @@
     <h2>Ready</h2>
     <p id="done-studio">Everything is installed and working. Your books will be in <b id="done-books"></b>.</p>
     <p id="done-worker" hidden>Everything is installed and working. Next, this computer shows its address and token: add them on the other computer, in Model servers → Workers.</p>
-    <div class="actions"><button data-back="models">Verify and repair models…</button><button id="finish" class="primary">Open Audiobook Studio</button></div>
+    <div class="actions"><button data-back="models">Verify and repair models…</button><button id="finish" class="primary">Open AudioHearth</button></div>
   </section>
 </main>
 <script src="setup.js"></script>

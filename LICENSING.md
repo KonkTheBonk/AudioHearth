@@ -1,4 +1,4 @@
-# Audiobook Studio — licence and project principles
+# AudioHearth — licence and project principles
 
 Copyright (C) 2026 KonkTheBonk.
 
@@ -8,7 +8,7 @@ third-party terms and release packaging is still in progress.
 
 ## Why this project exists
 
-Audiobook Studio is built around a simple belief: people should have control over
+AudioHearth is built around a simple belief: people should have control over
 their own computers, their creative work and their private data. The project's
 aim is to put users first, respect their privacy, and give them the freedom to
 inspect, run, change and share the software on hardware they control.
@@ -24,7 +24,7 @@ for the development principles behind them.
 
 ## Software licence
 
-Except where otherwise indicated, original Audiobook Studio code is licensed
+Except where otherwise indicated, original AudioHearth code is licensed
 under the GNU Affero General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later version.
 
@@ -34,7 +34,7 @@ The [complete, unmodified licence text](LICENSE) is included
 with this repository and governs the permissions and conditions of that grant. No additional use restrictions are imposed by the project-principles
 statements in this document or the linked development principles.
 
-Audiobook Studio is distributed in the hope that it will be useful, but WITHOUT
+AudioHearth is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for details,
 including its provisions on warranty and liability and their limits under law.

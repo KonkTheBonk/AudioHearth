@@ -94,7 +94,7 @@ def _controller(method: str, path: str, payload: dict = None, timeout: float = 3
             response = client.request(method, path, json=payload)
     except httpx.HTTPError as e:
         raise RuntimeError(f"The desktop app's container controller did not answer ({e}) -- the model "
-                           f"servers are started and stopped by the Audiobook Studio app; is it running?")
+                           f"servers are started and stopped by the AudioHearth app; is it running?")
     try:
         body = response.json()
     except ValueError:

@@ -338,7 +338,7 @@ def release():
     channel = json.loads(CHANNEL_JSON.read_text()) if CHANNEL_JSON.exists() else {}
     appimage = channel.get("appimage")
     if not appimage or appimage["version"] != version:
-        file = REPO_ROOT / "desktop" / "dist" / f"Audiobook-Studio-{version}-x86_64.AppImage"
+        file = REPO_ROOT / "desktop" / "dist" / f"AudioHearth-{version}-x86_64.AppImage"
         if not file.is_file():
             sys.exit(f"{file.relative_to(REPO_ROOT)} is missing -- build the AppImage first (cd desktop && npm run dist).")
         print(f"push the AppImage {file.name}", flush=True)

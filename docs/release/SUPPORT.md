@@ -28,8 +28,8 @@ Historical evidence above is retained from tracked documentation, not remeasured
 
 Read-only checks on 2026-10-10 used the existing GitHub access, without login or publication changes:
 
-- GitHub repository API reported `private: true`, `visibility: private` for [KonkTheBonk/Audiobook-Studio](https://github.com/KonkTheBonk/Audiobook-Studio).
-- The [release inventory](https://github.com/KonkTheBonk/Audiobook-Studio/releases) returned prereleases. `v0.4.1` was published on 2026-10-10 and had no GitHub assets; `v0.3.5` listed `Audiobook-Studio-0.3.5-x86_64.AppImage`. These historical artifacts are not an integrated hardening candidate.
+- GitHub repository API reported `private: true`, `visibility: private` for [KonkTheBonk/AudioHearth](https://github.com/KonkTheBonk/AudioHearth).
+- The [release inventory](https://github.com/KonkTheBonk/AudioHearth/releases) returned prereleases. `v0.4.1` was published on 2026-10-10 and had no GitHub assets; `v0.3.5` listed `AudioHearth-0.3.5-x86_64.AppImage`. These historical artifacts are not an integrated hardening candidate.
 - `releases/latest` returned HTTP 404; the inventory still listed prereleases. A 404 does not prove that no releases exist.
 - An anonymous Docker Registry V2 `HEAD` of `konkthebonk/audiobook-studio:channel`, using only an anonymously obtained registry token, returned HTTP 401. No saved engine credentials, login, image pull or container were used. Anonymous channel access was not established. This check does not prove the access state of every digest/model-server image or whether authorized users can download them.
 

@@ -138,7 +138,7 @@ def bundle(kind, dest, commit, root=ROOT, with_source=True):
             shutil.copy2(src, target)
     for name in ('USER_FREEDOM.md',):
         (dest / name).write_text((root / 'Legal' / name).read_text().replace('(../LICENSING.md)', '(LICENSE.md)'))
-    (dest / 'LICENSE.md').write_text('''# Original Audiobook Studio code
+    (dest / 'LICENSE.md').write_text('''# Original AudioHearth code
 
 Copyright (C) 2026 KonkTheBonk.
 
@@ -156,7 +156,7 @@ See [attribution](ATTRIBUTION.md), [project principles](USER_FREEDOM.md) and
     (dest / 'SOURCE_CODE.md').write_text(f'''# Source information
 
 Application / packaging source commit: `{commit}`.
-Repository: https://github.com/KonkTheBonk/Audiobook-Studio
+Repository: https://github.com/KonkTheBonk/AudioHearth
 
 SOURCE.tar.gz contains the relevant tracked application source and build/legal
 material at this commit, so access does not depend on the GitHub repository.

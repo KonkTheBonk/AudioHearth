@@ -121,7 +121,7 @@ class DocumentConverter:
                 raise FileNotFoundError(
                     "RAR import needs `unar`, which is not installed here. Install it "
                     "(Debian/Ubuntu: unar; Arch: unarchiver; Fedora: unar) or run the "
-                    "import inside the Audiobook Studio container, which has it."
+                    "import inside the AudioHearth container, which has it."
                 ) from None
         else:
             with zipfile.ZipFile(path) as zf:

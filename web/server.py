@@ -136,7 +136,7 @@ async def _lifespan(_app):
     yield
 
 
-app = FastAPI(title="Audiobook Studio backend", lifespan=_lifespan)
+app = FastAPI(title="AudioHearth backend", lifespan=_lifespan)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # The classic UI: a developer option, never served unless asked for (see index_classic).
@@ -249,7 +249,7 @@ def _unauthenticated_response():
             headers={"WWW-Authenticate": access.BASIC_REALM},
         )
     return HTMLResponse(
-        "<title>Audiobook Studio</title>"
+        "<title>AudioHearth</title>"
         "<div style='font:16px/1.5 system-ui;max-width:34em;margin:16vh auto;padding:0 1.5em'>"
         "<h1 style='font-size:20px'>This link is incomplete</h1>"
         "<p>Open the full link you were sent -- it ends in a long access key. "
@@ -6317,7 +6317,7 @@ async def job_events(job_id: str, since: int = 0):
 # (servers/tools/legal.py) in a release -- whose SOURCE.tar.gz is this exact
 # version's source.
 LEGAL_DIR = Path(__file__).resolve().parent.parent / "Legal"
-SOURCE_REPOSITORY = "https://github.com/KonkTheBonk/Audiobook-Studio"
+SOURCE_REPOSITORY = "https://github.com/KonkTheBonk/AudioHearth"
 
 
 def _legal_files() -> list[str]:
@@ -6349,7 +6349,7 @@ a {{ color: #8ab4ff; overflow-wrap: anywhere; }}
 li {{ font-family: "JetBrains Mono", monospace; font-size: 13px; }}
 </style></head><body><main>
 <h1>Licences and source</h1>
-<p>Audiobook Studio's original code is free software under the GNU Affero General Public License,
+<p>AudioHearth's original code is free software under the GNU Affero General Public License,
 version 3 or any later version. Third-party code, models and media keep their own terms, listed below.</p>
 <h2>Source code</h2><p>{source}</p>
 <h2>Files</h2><ul>{items}</ul>

@@ -163,7 +163,7 @@ async function downloadAppImage(engine, appimage, target, onProgress = () => {})
   if (!appimage || !appimage.ref || !appimage.file || !/^[0-9a-f]{64}$/.test(appimage.sha256 || "")) {
     throw new UpdateError("The release names no AppImage to update to.");
   }
-  onProgress({ message: `Downloading Audiobook Studio ${appimage.version} (${Math.round((appimage.size || 0) / 1e6)} MB)` });
+  onProgress({ message: `Downloading AudioHearth ${appimage.version} (${Math.round((appimage.size || 0) / 1e6)} MB)` });
   const pulled = await pullQuiet(engine, appimage.ref, 3600000);
   if (pulled.code !== 0) throw new UpdateError(`Could not download the new app: ${pulled.out.trim().split("\n").pop()}`, { denied: DENIED.test(pulled.out) });
   const next = `${target}.new`;

@@ -94,7 +94,7 @@ def status(address: str, token: str) -> dict:
     if r.status_code == 401:
         raise WorkerError(f"{address} refused the token. Copy it again from the worker's screen.")
     if r.status_code != 200 or r.json().get("app") != "audiobook-worker":
-        raise WorkerError(f"{address} is not an Audiobook Studio worker.")
+        raise WorkerError(f"{address} is not an AudioHearth worker.")
     return r.json()
 
 

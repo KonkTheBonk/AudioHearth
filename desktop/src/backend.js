@@ -1,5 +1,5 @@
 "use strict";
-// The Audiobook Studio server, seen from the desktop app: find out who is on
+// The AudioHearth server, seen from the desktop app: find out who is on
 // the port, start ./run.sh when nobody is, stop only what this app started.
 //
 // No Electron import here, so `node --test` can exercise all of it. Until the
@@ -49,7 +49,8 @@ async function probe(port = PORT, timeoutMs = 1500) {
   if (r.error) return { state: "foreign", detail: r.error === "timeout" ? "not answering" : r.error };
   if (r.status === 200 && r.json && r.json.app === APP_ID) return { state: "studio", identity: r.json };
   // web/access.py's two refusals: Basic auth for the password, a page for a link.
-  if (r.status === 401 && /realm="Audiobook Studio"/.test(r.headers["www-authenticate"] || "")) return { state: "locked" };
+  // The realm was "Audiobook Studio" before the rename: a server not yet updated says that.
+  if (r.status === 401 && /realm="(AudioHearth|Audiobook Studio)"/.test(r.headers["www-authenticate"] || "")) return { state: "locked" };
   if (r.status === 403 && /This link is incomplete/.test(r.body || "")) return { state: "locked" };
   if (r.status === 404) {
     // A server started before this endpoint existed: /api/jobs/active has
@@ -319,11 +320,11 @@ class OwnedServer {
       }
       const r = await probe(this.port, 1000);
       if (r.state === "locked") {
-        throw new Error(`Another Audiobook Studio server, protected by a password or link, holds port ${this.port}.`);
+        throw new Error(`Another AudioHearth server, protected by a password or link, holds port ${this.port}.`);
       }
       if (r.state === "studio") {
         if (r.identity && r.identity.pid !== this.pid && !(ownedGroup(this) || []).some(p => p.pid === r.identity.pid)) {
-          throw new Error(`Another Audiobook Studio server (pid ${r.identity.pid}) took port ${this.port} first.`);
+          throw new Error(`Another AudioHearth server (pid ${r.identity.pid}) took port ${this.port} first.`);
         }
         this.instance = r.identity ? r.identity.instance : null;
         this.remember();
@@ -587,10 +588,10 @@ class ComposeServer {
         throw new Error(`The server container stopped while starting.\n\n${log.trim().split("\n").slice(-40).join("\n")}`);
       }
       const r = await probe(this.port, 1000);
-      if (r.state === "locked") throw new Error(`Another Audiobook Studio server, protected by a password or link, holds port ${this.port}.`);
+      if (r.state === "locked") throw new Error(`Another AudioHearth server, protected by a password or link, holds port ${this.port}.`);
       if (r.state === "studio") {
         if (!r.identity || !r.identity.container) {
-          throw new Error(`Another Audiobook Studio server (pid ${r.identity ? r.identity.pid : "?"}, not the container) holds port ${this.port}.`);
+          throw new Error(`Another AudioHearth server (pid ${r.identity ? r.identity.pid : "?"}, not the container) holds port ${this.port}.`);
         }
         this.instance = r.identity.instance;
         this._alive = true;

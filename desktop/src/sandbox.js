@@ -48,7 +48,7 @@ async function confirmBlocked({ dialog, openGuide, userData, detail = "", canRet
   const buttons = canRetry ? BUTTONS : BUTTONS.filter(b => b !== "Check again");
   for (;;) {
     const { response, checkboxChecked } = await dialog.showMessageBox({
-      type: "warning", title: "Audiobook Studio: sandbox blocked",
+      type: "warning", title: "AudioHearth: sandbox blocked",
       message: "This system blocks the Chromium sandbox. We strongly recommend fixing that before you continue.",
       detail: "The sandbox keeps web content the app shows away from the rest of your computer. Without it the app "
         + "still works, but a flaw in a page it displays would reach further.\n\n"
@@ -84,7 +84,7 @@ async function runProbe(BrowserWindow) {
     if (!result.sandboxed || !result.isolated || result.node !== "undefined" || result.process !== "undefined") {
       throw new Error("The packaged renderer did not pass the sandbox/isolation check.");
     }
-    console.log("Audiobook Studio: Chromium sandbox probe passed.");
+    console.log("AudioHearth: Chromium sandbox probe passed.");
   } finally {
     probe.destroy();
   }
