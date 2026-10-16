@@ -1,9 +1,9 @@
 "use strict";
 // Updates without downloading anything by hand (local/Install_Plan.md, "updates").
 //
-// The GitHub repository is private, so releases reach installed machines the
-// way the images already do -- through Docker Hub, with the login every
-// machine has for the private images:
+// Releases reach installed machines through the public Docker Hub repository,
+// independently of GitHub repository visibility. Normal image/update reads
+// require no registry login:
 //
 //   <repo>:channel             the latest release: /release/images.json
 //   <repo>:appimage-<version>  an AppImage: /release/<its file name>
