@@ -3,6 +3,25 @@
 Updated: 2026-10-11. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
 
+## Revamp review follow-ups — 2026-10-16
+
+Reviewed `a4629bd` (v0.4.19), then PR #117 at `e68b76a`. Owner authorized isolated
+implementation branches and one PR per fix, with independent review/merge;
+no self-merge, release publication or live service changes. Primary main stays
+untouched. Open implementation PRs: #118 worker reservation, #119 worker retry
+state (based on #118), #120 narrator completion, #121 complete Studio source
+archive, #122 release-test isolation, #123 setup legacy-project cleanup.
+Their test evidence is in the PR descriptions; these are proposed changes,
+not merged/release-certified behavior. Documentation access correction and an
+explicit old-channel bridge operation follow separately.
+
+Docker's new `konkthebonk/audiohearth` manifests/channel are anonymously readable;
+GitHub still reports private. The old channel tag is missing even with the
+existing login, so apps through 0.3.11 cannot learn the new repository automatically.
+App 0.3.12 uses the new channel; v0.4.19 package hash matches GitHub/channel.
+The published Studio archive lacks `AI Prompts/`; #121 addresses future artifacts.
+
+
 ## C0/H5 completed — 2026-10-11
 
 User explicitly authorized publishing and merging both local deliverables, superseding the earlier H5 keep-local

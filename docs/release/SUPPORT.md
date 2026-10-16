@@ -35,6 +35,26 @@ Read-only checks on 2026-10-10 used the existing GitHub access, without login or
 
 The implemented updater uses `docker.io/konkthebonk/audiohearth:channel` and image-carried release/AppImage files, not GitHub's latest release. Source `desktop/package.json` and `servers/images.json` may lag registry metadata; do not select a candidate from a version label alone. Record the candidate commit, AppImage SHA-256, image digests and exact model manifest. Bootstrap access to an artifact and authorized registry pulls remains a maintainer/user prerequisite.
 
+## Access verification — 2026-10-16
+
+The current source head reviewed was `e68b76abd1df32361022e89c188a6e8f95febdc4`.
+GitHub still reported `private: true`, `visibility: private`; release assets need
+repository access. Release v0.4.19 has app 0.3.12 attached. Its asset metadata,
+the channel metadata, and the locally inspected AppImage agree on SHA-256
+`10df8907cca9dcc601d8001b0b25fa73a1c8584a786d5b19871b07415df26a1d`.
+
+Anonymous Registry V2 reads succeeded for all nine pinned service-image manifests
+and configs under `konkthebonk/audiohearth`, the AppImage manifest/config, and
+the small channel/legal payloads. The channel advertises release 0.4.19 / app
+0.3.12 and its image list matches `servers/images.json`. This establishes those
+reads, not full uncached runtime-layer downloads or a clean installation.
+
+Apps through 0.3.11 still check the old `konkthebonk/audiobook-studio:channel`.
+That old tag returned `manifest unknown` with the existing registry login at
+review time. Those apps need a compatibility channel or a manually supplied
+AppImage before their updater can learn the new repository. Do not describe
+that migration as operational until the bridge is published and verified.
+
 ## Hardening status
 
 Merged means implemented and covered by fixture tests in the gate below; it does not mean accepted on a real machine. Rows marked pending have no merged code.
