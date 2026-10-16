@@ -73,7 +73,8 @@ class Model:
         elif label == "direct_narration":
             shown = [int(line.split(".", 1)[0]) for line in prompt.split("LINES:\n", 1)[1].splitlines()
                      if line[:1].isdigit()]
-            return [{"i": i, "direction": f"Wry and quick ({i})."} for i in shown] + [{"i": 999, "direction": "x"}]
+            return parse_fn(json.dumps([{"i": i, "direction": f"Wry and quick ({i})."} for i in shown]
+                                       + [{"i": 999, "direction": "x"}]))
         else:
             raise AssertionError(label)
         for answer in answers if isinstance(answers, list) else [answers]:
