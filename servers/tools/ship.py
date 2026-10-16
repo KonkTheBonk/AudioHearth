@@ -230,7 +230,7 @@ SUITE_TIMEOUT_S = 600
 
 def studio_jobs(url="http://127.0.0.1:8000/api/identity", urlopen=urllib.request.urlopen):
     """What the Studio on this machine is running ([] when none answers): the
-    full suite must not compete with a job (some tests reach real services)."""
+    full suite must not compete with a job, even with model URLs isolated."""
     try:
         with urlopen(url, timeout=3) as r:
             identity = json.loads(r.read())
@@ -246,13 +246,25 @@ def full_suite(python, env, run=subprocess.run, echo=print):
     is the only signal (the healthy summary line contains "failure")."""
     failed = []
     for test in sorted((REPO_ROOT / "tests").glob("test_*.py")):
-        try:
-            r = run([str(python), str(test)], cwd=REPO_ROOT, env=env, capture_output=True, text=True,
-                    timeout=SUITE_TIMEOUT_S)
-            ok = r.returncode == 0
-            output = (r.stdout or "") + (r.stderr or "")
-        except subprocess.TimeoutExpired:
-            ok, output = False, f"timed out after {SUITE_TIMEOUT_S} s"
+        # Clearing overrides alone selects the production localhost defaults.
+        # Pin every model client before the child imports it, and give every
+        # file an empty endpoint list and its own install state. Individual
+        # fixtures may still install explicit fake clients/listeners.
+        with tempfile.TemporaryDirectory(prefix="ship-test-") as directory:
+            root = Path(directory)
+            endpoints = root / "endpoints.json"
+            endpoints.write_text("{}\n")
+            child_env = {k: v for k, v in env.items() if not k.startswith("AUDIOBOOK_")}
+            child_env.update(AUDIOBOOK_STATE_DIR=str(root / "state"), AUDIOBOOK_ENDPOINTS=str(endpoints))
+            for service in ("LLM", "TTS", "SEED_VC", "BREEZE"):
+                child_env[f"AUDIOBOOK_{service}_URL"] = "http://fixture.invalid:9"
+            try:
+                r = run([str(python), str(test)], cwd=REPO_ROOT, env=child_env, capture_output=True, text=True,
+                        timeout=SUITE_TIMEOUT_S)
+                ok = r.returncode == 0
+                output = (r.stdout or "") + (r.stderr or "")
+            except subprocess.TimeoutExpired:
+                ok, output = False, f"timed out after {SUITE_TIMEOUT_S} s"
         echo(f"  {'ok  ' if ok else 'FAIL'} {test.name}", flush=True)
         if not ok:
             failed.append(test.name)
@@ -284,14 +296,14 @@ def execute(p, notes, notes_text=None):
                 sys.exit("podman is not logged in to docker.io: podman login docker.io (as yourself), then run this again.")
         elif name == "tests":
             python = REPO_ROOT / ".venv" / "bin" / "python"
-            # A clean environment: an exported state dir or project leaks into tests (CLAUDE.md).
+            # Drop deployment overrides; full_suite also pins model URLs and endpoint/state files per child.
             env = {k: v for k, v in os.environ.items() if not k.startswith("AUDIOBOOK_")}
             python = python if python.exists() else Path(sys.executable)
             busy = studio_jobs()
             if busy:
                 sys.exit(f"The Studio on this machine is running {', '.join(map(str, busy))}: the test suite must not "
                          "compete with it. Run this again when it is done.")
-            sh([str(python), "scripts/run_hardening_tests.py"], env=env)
+            sh([str(python), "scripts/run_hardening_tests.py", "--python", str(python)], env=env)
             failed = full_suite(python, env)
             if failed:
                 sys.exit(f"{len(failed)} test file(s) failed: {', '.join(failed)}")

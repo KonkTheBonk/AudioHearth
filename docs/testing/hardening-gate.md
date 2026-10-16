@@ -148,3 +148,20 @@ The fixture gate intentionally leaves these checks unperformed:
 
 Record platform, versions, exact tested commit/artifact and measured results for each lab check in
 the release acceptance report. A green CPU gate does not replace any required release check.
+
+## Release helper isolation (2026-10-16)
+
+`servers/tools/ship.py` runs this gate, then **every** `tests/test_*.py`.
+The full-suite step gives each script its own temporary install state and empty
+endpoint file, and sets all four `AUDIOBOOK_{LLM,TTS,SEED_VC,BREEZE}_URL`
+variables to `http://fixture.invalid:9` before imports. This prevents ordinary
+job-completion cleanup from selecting live localhost model services. Merely
+unsetting deployment overrides would select those defaults again. The helper
+also retains the running-job refusal and fails before any build if either test
+step fails. `--skip-tests` skips both steps and establishes no acceptance result.
+
+The full suite includes historical fixtures that install their own fake clients
+or listeners; it is separate from this gate's audited socket/engine guards.
+The static entry-point audit is now explicitly selected by the gate as well.
+Audit a script's state, configuration, workers, network and subprocess behavior
+before adding its isolation marker. Hardware/package acceptance remains separate.

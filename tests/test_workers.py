@@ -19,6 +19,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "web"))
@@ -30,6 +31,10 @@ STATE = Path(tempfile.mkdtemp())          # the main machine's state (workers.js
 BOOKS = Path(tempfile.mkdtemp())
 os.environ["AUDIOBOOK_STATE_DIR"] = str(STATE)
 os.environ["AUDIOBOOK_PROJECTS_ROOT"] = str(BOOKS)
+# These fixtures exercise the endpoint lists they write and their own local
+# fake agent. Deployment/release model URL overrides must not mask those lists.
+for service in ("LLM", "TTS", "SEED_VC", "BREEZE"):
+    os.environ.pop(f"AUDIOBOOK_{service}_URL", None)
 requests_seen = []
 
 
@@ -87,15 +92,22 @@ worker_state = Path(tempfile.mkdtemp())
 os.environ.update(WORKER_TOKEN=TOKEN, WORKER_MIRROR=str(MIRROR), WORKER_CARDS=str(worker_state / "cards.json"))
 
 import uvicorn  # noqa: E402
+import resource_monitor  # noqa: E402
+resource_monitor.query_gpus = lambda: []   # /status belongs to the fake agent, not this host
 import worker_agent  # noqa: E402
 
-with socket.socket() as s:
-    s.bind(("127.0.0.1", 0))
-    AGENT_PORT = s.getsockname()[1]
+agent_socket = socket.socket()
+agent_socket.bind(("127.0.0.1", 0))
+AGENT_PORT = agent_socket.getsockname()[1]
+allowed_listeners = getattr(sys, "_hardening_fixture_listeners", set())
+allowed_listeners.add(agent_socket)
 server = uvicorn.Server(uvicorn.Config(worker_agent.app, host="127.0.0.1", port=AGENT_PORT, log_level="warning"))
-threading.Thread(target=server.run, daemon=True).start()
+server_thread = threading.Thread(target=server.run, kwargs={"sockets": [agent_socket]}, daemon=True)
+server_thread.start()
+deadline = time.monotonic() + 5
 while not server.started:
-    time.sleep(0.05)
+    assert server_thread.is_alive() and time.monotonic() < deadline, "fake worker did not start"
+    time.sleep(0.01)
 ADDRESS = f"http://127.0.0.1:{AGENT_PORT}"
 
 import breeze_tts  # noqa: E402
@@ -206,8 +218,10 @@ def test_a_worker_that_is_gone_fails_like_a_server_that_is_down():
     stored[0]["address"] = "http://127.0.0.1:9"            # nothing listens there
     workers._save(stored)
     try:
-        breeze_tts.synthesize_items([{"text": "x", "voice": "Book One/main_characters/Jax/neutral", "seed": 1, "output_path": "o"}],
-                                    base_url="http://127.0.0.1:9/s/breeze-tts-nvidia0")
+        # The transport failure is synthetic: port 9 need not be unused.
+        with patch.object(workers.httpx, "post", side_effect=workers.httpx.ConnectError("synthetic offline")):
+            breeze_tts.synthesize_items([{"text": "x", "voice": "Book One/main_characters/Jax/neutral", "seed": 1, "output_path": "o"}],
+                                        base_url="http://127.0.0.1:9/s/breeze-tts-nvidia0")
     except breeze_tts.BreezeTTSError as e:
         assert "worker" in str(e).lower(), e
     else:
@@ -228,4 +242,10 @@ if __name__ == "__main__":
                 print(f"  FAIL {name}: {type(e).__name__}: {e}")
     print(f"{'OK' if not failures else 'FAILED'} -- {failures} failure(s)")
     server.should_exit = True
+    server_thread.join(5)
+    allowed_listeners.discard(agent_socket)
+    agent_socket.close()
+    fake.shutdown()
+    fake.server_close()
+    assert not server_thread.is_alive(), "fake worker did not stop"
     sys.exit(1 if failures else 0)

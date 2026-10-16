@@ -221,6 +221,25 @@ def test_node_blocks_network_and_real_engine_but_reports_caught_errors():
         assert result["status"] == "isolation-failed" and result["exit_code"] == 97, result
 
 
+def test_fixture_job_cleanup_does_not_call_model_unloaders():
+    # These spies never reach transport, even if the runner's jobs guard
+    # regresses. The production cleanup path would call all four.
+    status, report = _aggregate(f"""
+        import sys
+        sys.path.insert(0, {str(ROOT / 'lib')!r})
+        sys.path.insert(0, {str(ROOT / 'web')!r})
+        import jobs, tts, seed_vc, breeze_tts, llm
+        calls = []
+        tts.unload_all = lambda: calls.append('qwen')
+        seed_vc.unload_all = lambda: calls.append('seed-vc')
+        breeze_tts.unload_all = lambda: calls.append('breeze')
+        llm.release_dedicated = lambda: calls.append('llm')
+        jobs._release_gpu_when_idle()
+        assert calls == [], calls
+    """)
+    assert status == 0 and report["not_passed"] == 0, report
+
+
 if __name__ == "__main__":
     failures = 0
     for name, function in sorted(globals().copy().items()):

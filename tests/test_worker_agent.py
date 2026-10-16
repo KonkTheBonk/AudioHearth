@@ -104,6 +104,8 @@ os.environ.update(WORKER_TOKEN=TOKEN, WORKER_MIRROR=str(MIRROR), WORKER_CARDS=st
                   AUDIOBOOK_CONTROLLER=f"http://127.0.0.1:{controller.server_port}")
 
 from fastapi.testclient import TestClient  # noqa: E402
+import resource_monitor  # noqa: E402
+resource_monitor.query_gpus = lambda: []   # fake agent status must not inspect host GPUs
 import worker_agent  # noqa: E402
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}

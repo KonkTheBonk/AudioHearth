@@ -96,7 +96,7 @@ Python regressions are standalone scripts; each file runs directly and its docst
 .venv/bin/python scripts/run_hardening_tests.py   # the release-hardening gate
 ```
 
-The gate runs the selected Python fixtures and the desktop suite, each in its own temporary environment, and blocks real sockets and container engines. Any failure, timeout or skip fails it. See [docs/testing/hardening-gate.md](docs/testing/hardening-gate.md). Before looping over every `tests/test_*.py` by hand, run them with a clean environment: an exported `AUDIOBOOK_STATE_DIR` or `AUDIOBOOK_PROJECT` decides which real installation they touch.
+The gate runs the selected Python fixtures and the desktop suite, each in its own temporary environment, and blocks real sockets and container engines. Any failure, timeout or skip fails it. See [docs/testing/hardening-gate.md](docs/testing/hardening-gate.md). The release helper runs the gate, then every `tests/test_*.py` with a fresh temporary state directory, an empty endpoint file and all four model URLs pointed at `http://fixture.invalid:9`. It keeps the running-job refusal. Do not loop over the historical suite against a live installation with only environment overrides removed: clients then select real localhost services. Audit additional scripts, pin temporary state and project roots, and stub model/worker calls before running them directly.
 
 Trust exit codes. None of these certifies GPU inference, a real container engine or an AppImage. The **[candidate acceptance report template](docs/release/CANDIDATE_ACCEPTANCE.md)** lists the clean-machine, package and recovery checks.
 
