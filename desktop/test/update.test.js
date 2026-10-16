@@ -47,15 +47,15 @@ test("an install already on the release has nothing to update", () => {
 
 test("a release that rebuilt the web app changes only the web app", () => {
   const dir = installed();
-  const next = render(plan(withNew("studio", null, "docker.io/konkthebonk/audiobook-studio@sha256:" + "a".repeat(64))));
+  const next = render(plan(withNew("studio", null, "docker.io/konkthebonk/audiohearth@sha256:" + "a".repeat(64))));
   const c = changes(next, dir);
   assert.deepEqual(c.services, { "compose.yaml": [], "compose.studio.yaml": ["studio"] });
-  assert.deepEqual(imagesOf(next, "compose.studio.yaml", ["studio"]), ["docker.io/konkthebonk/audiobook-studio@sha256:" + "a".repeat(64)]);
+  assert.deepEqual(imagesOf(next, "compose.studio.yaml", ["studio"]), ["docker.io/konkthebonk/audiohearth@sha256:" + "a".repeat(64)]);
 });
 
 test("a release that rebuilt one server changes that server only", () => {
   const dir = installed();
-  const ref = "docker.io/konkthebonk/audiobook-studio@sha256:" + "b".repeat(64);
+  const ref = "docker.io/konkthebonk/audiohearth@sha256:" + "b".repeat(64);
   const next = render(plan(withNew("breeze", "nvidia", ref)));
   const c = changes(next, dir);
   assert.deepEqual(c.services["compose.yaml"], ["breeze-tts-nvidia0"]);

@@ -52,7 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SERVERS = REPO_ROOT / "servers"
 IMAGES_JSON = SERVERS / "images.json"
 MODELS_LOCK = SERVERS / "models.lock.json"
-REGISTRY_REPO = "docker.io/konkthebonk/audiobook-studio"
+REGISTRY_REPO = "docker.io/konkthebonk/audiohearth"
 CHANNEL_JSON = SERVERS / "channel.json"      # the AppImage last pushed for updates
 
 # The studio image is built from the repository minus what .dockerignore keeps

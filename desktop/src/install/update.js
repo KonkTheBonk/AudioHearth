@@ -22,7 +22,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { run } = require("../backend");
 
-const REPO = "docker.io/konkthebonk/audiobook-studio";
+const REPO = "docker.io/konkthebonk/audiohearth";
 const CHANNEL = `${REPO}:channel`;
 const DENIED = /denied|unauthorized|authentication required|requested access to the resource/i;
 

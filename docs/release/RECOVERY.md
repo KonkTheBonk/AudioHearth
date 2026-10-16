@@ -88,7 +88,7 @@ Select `breeze` instead of the Qwen kinds for a Breeze-only install; use all ins
 
 ## Update failure and retry
 
-**Check for updates…** fetches release metadata through the selected engine from `docker.io/konkthebonk/audiobook-studio:channel`. It is not the GitHub latest-release API. It may require registry access. A container-only release can keep the same app version. A required AppImage update downloads to `.new`, verifies its SHA-256, replaces the writable AppImage and offers restart. Source desktop mode cannot replace itself. Keep a known-good artifact/backup beforehand; there is no documented automatic rollback of app, images, Compose and data together.
+**Check for updates…** fetches release metadata through the selected engine from `docker.io/konkthebonk/audiohearth:channel`. It is not the GitHub latest-release API. It may require registry access. A container-only release can keep the same app version. A required AppImage update downloads to `.new`, verifies its SHA-256, replaces the writable AppImage and offers restart. Source desktop mode cannot replace itself. Keep a known-good artifact/backup beforehand; there is no documented automatic rollback of app, images, Compose and data together.
 
 Read the update prompt and finish jobs first.
 

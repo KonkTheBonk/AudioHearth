@@ -22,7 +22,7 @@ test("a Podman progress bar, where a build draws one, is read too; other lines a
   assert.equal(p.layer, "1a2b3c4d5e6f");
   assert.equal(Math.round(p.total), Math.round(45.6 * 1048576));
   assert.equal(parsePullLine("Getting image source signatures"), null);
-  assert.equal(parsePullLine("Trying to pull docker.io/konkthebonk/audiobook-studio@sha256:abc..."), null);
+  assert.equal(parsePullLine("Trying to pull docker.io/konkthebonk/audiohearth@sha256:abc..."), null);
 });
 
 test("commands run without the AppImage's own libraries and folders", () => {
