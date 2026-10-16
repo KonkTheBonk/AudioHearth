@@ -762,6 +762,13 @@ def _push_workers(path, only: str = None) -> list:
         results += audio_setup.worker_results(path, only=only)
     except (audio_setup.SetupError, OSError) as e:
         problems.append(f"audio: {e}")
+    # Each individual request records its reachability. Reconcile the whole
+    # push too: a later audio success must not erase an earlier LLM failure.
+    addresses = {result["worker"] for result in results if result.get("worker")}
+    if only is not None:
+        addresses.add(only)  # a removed worker has no remaining setup to send
+    for address in addresses:
+        worker_setup._mark(address, any(r.get("offline") for r in results if r.get("worker") == address))
     return problems + worker_setup.summarize(results)
 
 
@@ -796,7 +803,10 @@ def _catch_up_worker(address: str) -> None:
         if active is None:
             return
         problems = _push_workers(active, only=address)
-        worker_setup._mark(address, False)     # it answered: whatever it said is in the log
+        if address in worker_setup.missed():
+            logging.getLogger("uvicorn.error").info(
+                f"Worker {address} went offline during setup; recovery remains queued.")
+            return
         logging.getLogger("uvicorn.error").info(
             f"Worker {address} is back: sent it {active.name}'s setup"
             + (f" ({'; '.join(problems)})" if problems else "") + ".")
