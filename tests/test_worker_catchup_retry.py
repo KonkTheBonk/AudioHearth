@@ -15,6 +15,7 @@ os.environ.update(AUDIOBOOK_STATE_DIR=SCRATCH.name, AUDIOBOOK_PROJECT=str(Path(S
                   AUDIOBOOK_ENDPOINTS=str(Path(SCRATCH.name) / "endpoints.json"))
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "web"))
+import jobs
 import server
 import worker_setup
 
@@ -51,7 +52,8 @@ def test_a_successful_ping_followed_by_an_offline_push_is_retried():
     with patch.object(worker_setup, "_missed", {ADDRESS}), patch.object(worker_setup, "on_missed", None), \
          patch.object(worker_setup, "answers", return_value=True), \
          patch.object(server.projects, "active_project", return_value=PROJECT), \
-         patch.object(server, "_push_workers", side_effect=push):
+         patch.object(server, "_push_workers", side_effect=push), \
+         patch.object(jobs, "_jobs", {"running": jobs.Job(id="running", book_name="fixture")}):
         server._catch_up_worker(ADDRESS)
         assert worker_setup.missed() == [ADDRESS]
         server._catch_up_worker(ADDRESS)

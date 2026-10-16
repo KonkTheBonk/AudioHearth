@@ -776,6 +776,10 @@ def _push_workers(path, only: str = None) -> list:
 WORKER_CATCH_UP_SECONDS = 30
 _catch_up_thread = None
 _catch_up_lock = threading.Lock()
+# Serialize worker setup pushes, independently of job admission. A returning
+# worker must recover even during a long render. Hold through setup saves so
+# catch-up cannot overwrite an Apply with the previous project manifest.
+_worker_push_lock = threading.Lock()
 # Any push that finds a worker offline -- a project load, an LLM/TTS Setup Apply.
 worker_setup.on_missed = lambda: _start_worker_catch_up()
 
@@ -789,35 +793,28 @@ def _start_worker_catch_up():
 
 
 def _catch_up_worker(address: str) -> None:
-    """Probe without reserving the machine, then apply the current project's
-    setup under the same reservation as project switches and job admission.
-    A project may change while the ping is in flight, so read it only after
-    acquiring the reservation. Busy workers remain queued for a later tick.
+    """Probe first, then read and push the current project under the worker
+    setup lock. Recovery remains available while narration or LLM jobs run.
     """
     if not worker_setup.answers(address):
         return
-    try:
-        with jobs.exclusive("catch up a worker"):
-            active = projects.active_project()
-            if active is None:
-                return
-            problems = _push_workers(active, only=address)
-            if address in worker_setup.missed():
-                logging.getLogger("uvicorn.error").info(
-                    f"Worker {address} went offline during setup; recovery remains queued.")
-                return
+    with _worker_push_lock:
+        active = projects.active_project()
+        if active is None:
+            return
+        problems = _push_workers(active, only=address)
+        if address in worker_setup.missed():
             logging.getLogger("uvicorn.error").info(
-                f"Worker {address} is back: sent it {active.name}'s setup"
-                + (f" ({'; '.join(problems)})" if problems else "") + ".")
-    except jobs.BookBusyError:
-        # A switch, setup change or running job won admission. Never mutate
-        # its servers; the missed marker keeps recovery pending.
-        return
+                f"Worker {address} went offline during setup; recovery remains queued.")
+            return
+        logging.getLogger("uvicorn.error").info(
+            f"Worker {address} is back: sent it {active.name}'s setup"
+            + (f" ({'; '.join(problems)})" if problems else "") + ".")
 
 
 def _catch_up_workers():
-    """Retry offline workers when the studio is idle. The reservation in
-    _catch_up_worker keeps recovery from racing a project switch or job.
+    """Retry offline workers, including during running jobs. Worker pushes
+    serialize with project switches and setup Applies, not job admission.
     """
     while worker_setup.missed():
         time.sleep(WORKER_CATCH_UP_SECONDS)
@@ -871,7 +868,8 @@ def _switch_project(path: Path) -> dict:
                                 f"Could not switch to {path.name}: {why}. {back}")
     config.set_project(path, book_name=projects.book_of(path))
     narration.reset_voice_fingerprints()
-    problems = _push_workers(path)
+    with _worker_push_lock:
+        problems = _push_workers(path)
     if problems:
         note = ((note + " ") if note else "") + "Not every worker took this project's setup: " + "; ".join(problems) + "."
     global _stack_error, _stack_warning
@@ -1009,7 +1007,7 @@ def set_audio_backend(req: AudioBackendChoice):
         audio_backend.validate(req.backend)
     except audio_backend.BackendError as e:
         raise HTTPException(400, str(e))
-    with _exclusive("switch the audio backend"):
+    with _exclusive("switch the audio backend"), _worker_push_lock:
         project = projects.active_project()
         if project is None:
             raise HTTPException(400, "No project loaded -- the audio backend is a project setting.")
@@ -2361,9 +2359,9 @@ def start_tts():
     same rationale as start_llm. With a project loaded, its backend's enabled
     cards (TTS Setup), the same as loading it does; without one, the Qwen
     pair. Through tts_mounts, so every compose profile is seen."""
-    project = projects.active_project()
     try:
-        with _exclusive("start the audio servers"):
+        with _exclusive("start the audio servers"), _worker_push_lock:
+            project = projects.active_project()
             if project is not None:
                 audio_setup.apply_backend(project)
             else:
@@ -2427,10 +2425,10 @@ def apply_llm_setup(req: LLMSetup):
     """Save this setup to the project, write the presets, recreate the
     containers whose preset changed, and load once per card to measure.
     Synchronous -- tens of seconds -- and refused while any job runs."""
-    project = projects.active_project()
-    if project is None:
-        raise HTTPException(400, "Load a project first -- the LLM setup is saved per project.")
-    with _exclusive("change the LLM setup"):
+    with _exclusive("change the LLM setup"), _worker_push_lock:
+        project = projects.active_project()
+        if project is None:
+            raise HTTPException(400, "Load a project first -- the LLM setup is saved per project.")
         try:
             setup = llm_setup.validate(req.model_dump())
             result = llm_setup.apply(setup)
@@ -2447,10 +2445,10 @@ def apply_llm_setup(req: LLMSetup):
 @app.post("/api/llm/setup/reset")
 def reset_llm_setup():
     """Back to the ai-tts starting presets, for this project."""
-    project = projects.active_project()
-    if project is None:
-        raise HTTPException(400, "No project loaded.")
-    with _exclusive("reset the LLM setup"):
+    with _exclusive("reset the LLM setup"), _worker_push_lock:
+        project = projects.active_project()
+        if project is None:
+            raise HTTPException(400, "No project loaded.")
         try:
             result = llm_setup.apply(None)
         except llm_setup.SetupError as e:
@@ -2499,10 +2497,10 @@ def _save_audio(project, kind: str, setup: dict | None, measured: dict) -> None:
 def apply_audio_setup(kind: str, req: AudioSetup):
     """Save the setup to the project, start or stop the card's containers, and
     for TTS render one worst-case batch per card to measure it."""
-    project = projects.active_project()
-    if project is None:
-        raise HTTPException(400, "Load a project first -- the setup is saved per project.")
-    with _exclusive(f"change the {audio_setup.LABELS[_audio_kind(kind)]} setup"):
+    with _exclusive(f"change the {audio_setup.LABELS[_audio_kind(kind)]} setup"), _worker_push_lock:
+        project = projects.active_project()
+        if project is None:
+            raise HTTPException(400, "Load a project first -- the setup is saved per project.")
         try:
             setup = audio_setup.validate(kind, req.model_dump(exclude_none=True))
             result = audio_setup.apply(project, kind, setup)
@@ -2520,10 +2518,10 @@ def apply_audio_setup(kind: str, req: AudioSetup):
 @app.post("/api/audio/setup/{kind}/reset")
 def reset_audio_setup(kind: str):
     """Back to every card on at today's batch size, for this project."""
-    project = projects.active_project()
-    if project is None:
-        raise HTTPException(400, "No project loaded.")
-    with _exclusive(f"reset the {audio_setup.LABELS[_audio_kind(kind)]} setup"):
+    with _exclusive(f"reset the {audio_setup.LABELS[_audio_kind(kind)]} setup"), _worker_push_lock:
+        project = projects.active_project()
+        if project is None:
+            raise HTTPException(400, "No project loaded.")
         try:
             result = audio_setup.apply(project, kind, None, measure=False)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
