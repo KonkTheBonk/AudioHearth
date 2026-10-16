@@ -234,7 +234,11 @@ def test_a_worker_that_comes_back_gets_the_projects_setup():
     pushed = []
     saved = (server.WORKER_CATCH_UP_SECONDS, server._push_workers, worker_setup.answers)
     server.WORKER_CATCH_UP_SECONDS = 0
-    server._push_workers = lambda path, only=None: pushed.append(only) or []
+    def successful_push(path, only=None):
+        pushed.append(only)
+        worker_setup._mark(only, False)  # _push_workers reconciles the complete push
+        return []
+    server._push_workers = successful_push
     worker_setup.answers = lambda address: address == "http://w1"
     worker_setup._mark("http://w1", True)
     worker_setup._mark("http://w2", True)
