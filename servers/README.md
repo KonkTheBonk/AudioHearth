@@ -142,7 +142,7 @@ sandbox, and this stack owns its own weights so changes on either side can't
 disturb the other. Should they ever need re-copying:
 
 ```bash
-cp -a /home/alex/VFX_Software/ComfyUI/ComfyUI/models/TTS/Qwen3-TTS-12Hz-1.7B-{VoiceDesign,CustomVoice} /mnt/SteamSSD/ai-tts/models/
+cp -a ~/VFX_Software/ComfyUI/ComfyUI/models/TTS/Qwen3-TTS-12Hz-1.7B-{VoiceDesign,CustomVoice} /mnt/SteamSSD/ai-tts/models/
 ```
 
 **Base is not downloaded.** It's the one `generate_voice_clone()` requires, and
@@ -253,7 +253,7 @@ ComfyUI node writes, so voices you designed there drop straight in. Copy the
 `.wav` and `.reference.txt` (not the `.txt` metadata sidecar) into `voices/`:
 
 ```bash
-cp /home/alex/VFX_Software/ComfyUI/ComfyUI/models/voices/{NARRATOR,CHADE,BOY}.{wav,reference.txt} /mnt/SteamSSD/ai-tts/voices/
+cp ~/VFX_Software/ComfyUI/ComfyUI/models/voices/{NARRATOR,CHADE,BOY}.{wav,reference.txt} /mnt/SteamSSD/ai-tts/voices/
 ```
 
 The transcript matters. Cloning runs in ICL mode by default, conditioning on

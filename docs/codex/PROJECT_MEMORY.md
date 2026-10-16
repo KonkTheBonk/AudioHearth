@@ -67,7 +67,7 @@ every worker callback will be accepted. See BATCH_STATUS.md for heads and test l
 
 - Coordinator chat: `01a105d5-acbf-7cb1-8bbe-aa76f7bc5d3f`.
 - H2 worker chat: `01a125eb-6725-7f42-801c-31fed4d02721`, title **H2 — Model integrity proof of concept**.
-- Worker managed worktree: `/home/alex/.codex/worktrees/42ca/ai-audiobook`; branch `codex/model-integrity`.
+- Worker managed worktree: `~/.codex/worktrees/42ca/ai-audiobook`; branch `codex/model-integrity`.
 - The first dispatch omitted a completion callback, so the worker's final answer did not notify this chat.
   An explicit `send_message_to_thread` handoff was then authorized, sent, and received during an active coordinator
   turn. Future dispatches must include this callback contract and verifiable human authorization. Avoid reply loops.

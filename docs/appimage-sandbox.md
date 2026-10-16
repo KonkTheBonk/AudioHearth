@@ -195,7 +195,7 @@ The worker's cached build command, if the same verified cache is available, was:
 env -u ELECTRON_RUN_AS_NODE \
   ELECTRON_BUILDER_CACHE=/tmp/h6-builder-cache \
   XDG_CACHE_HOME=/tmp/h6-xdg-cache \
-  APPIMAGE_TOOLS_PATH=/home/alex/.cache/electron-builder/appimage-12.0.1/appimage-12.0.1-qkv17 \
+  APPIMAGE_TOOLS_PATH=$HOME/.cache/electron-builder/appimage-12.0.1/appimage-12.0.1-qkv17 \
   timeout 90s npm run dist -- --publish never --config.electronDist=node_modules/electron/dist
 ```
 
