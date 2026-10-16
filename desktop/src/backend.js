@@ -441,7 +441,9 @@ class OwnedServer {
 // `busy` = "start the model servers" until done. Same surface as OwnedServer.
 class ComposeServer {
   // engine: "podman" | "docker"; project: the compose project name (an
-  // install's "audiobook-studio"), else the file's own `name:`.
+  // install's "audiohearth", or "audiobook-studio" from before the rename), else
+  // the file's own `name:`. container: the web app's container_name -- in an
+  // install the same as its project; the default is the development stack's.
   constructor({ composeFile, logFile, stateFile, port = PORT, container = "audiobook-studio", engine = "podman", project = null }) {
     Object.assign(this, { composeFile, logFile, stateFile, port, container, engine: engine || "podman", project });
     this.pid = null;                // the container is "alive" while running; no host pid to watch

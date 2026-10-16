@@ -70,7 +70,7 @@ test("lending takes the studio's containers down first, then serves the mirror a
   assert.equal(r.changed, true);
   // Both projects down, BEFORE any file changed: a stopped container started
   // again keeps the mount it was created with.
-  assert.deepEqual(f.calls.map(c => c.slice(0, 2)), [["down", "audiobook-models"], ["down", "audiobook-studio"], ["write"]]);
+  assert.deepEqual(f.calls.map(c => c.slice(0, 2)), [["down", "audiobook-models"], ["down", "audiohearth"], ["write"]]);
   assert.equal(f.calls[0][2], before);
   const models = f.read("compose.yaml");
   assert.match(models, /audiobook-worker-agent/);

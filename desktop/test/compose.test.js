@@ -66,8 +66,9 @@ test("a one-card laptop gets one server of each kind, by digest, on its card", (
 
 test("the web app gets the books, its state and the controller, and nothing more", () => {
   const studio = parse(render(laptop()).files["compose.studio.yaml"]);
-  assert.equal(studio.name, "audiobook-studio");
+  assert.equal(studio.name, "audiohearth");
   const s = studio.services.studio;
+  assert.equal(s.container_name, "audiohearth", "the container is named after its project");
   assert.equal(s.image, ref("studio"));
   assert.deepEqual(s.ports, ["127.0.0.1:8000:8000"]);
   assert.equal(s.network_mode, undefined);

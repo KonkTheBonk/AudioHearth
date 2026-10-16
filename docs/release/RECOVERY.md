@@ -113,10 +113,10 @@ Report the failing step, exact displayed message, app/release version and candid
 Use **Open the server log**, normally under Electron user data at `logs/server.log` (previous run `.1`). Engine logs for a known service can be inspected without managing containers. Use only the chosen engine and installation's names:
 
 ```bash
-podman logs --tail 200 audiobook-studio
+podman logs --tail 200 audiohearth
 # OR:
-docker logs --tail 200 audiobook-studio
+docker logs --tail 200 audiohearth
 # Model names are listed in this install's state/cards.json and compose.yaml.
 ```
 
-Worker installs use the worker agent rather than `audiobook-studio`; source mode uses the launcher/desktop log. Read logs/config locally before sharing: they can include paths, book text, endpoint addresses, tokens or credentials. Send a redacted excerpt with an original/synthetic reproduction; do not attach entire books, a worker token, engine auth files, `setup.json` unredacted, or private project data.
+The web app's container is `audiohearth`; an install not yet updated past release 0.4.19 still calls it `audiobook-studio`. Worker installs use the worker agent rather than the web app's container; source mode uses the launcher/desktop log. Read logs/config locally before sharing: they can include paths, book text, endpoint addresses, tokens or credentials. Send a redacted excerpt with an original/synthetic reproduction; do not attach entire books, a worker token, engine auth files, `setup.json` unredacted, or private project data.
