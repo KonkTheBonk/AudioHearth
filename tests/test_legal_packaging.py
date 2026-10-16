@@ -52,8 +52,42 @@ def test_source_bundle_includes_shared_build_metadata():
         with patch.object(legal.subprocess, 'check_output', return_value=raw.getvalue()) as git:
             legal.source_archive('studio', Path(tmp))
         args = git.call_args.args[0]
-        for required in ('servers/images.json', 'servers/models.lock.json', 'servers/tools', '.dockerignore'):
+        for required in ('servers/images.json', 'servers/models.lock.json', 'servers/tools', '.dockerignore',
+                         'AI Prompts', 'main.py', 'run.sh', 'pyproject.toml'):
             assert required in args, required
+
+
+def test_extracted_studio_source_imports_the_application_without_a_checkout():
+    import subprocess
+    import tarfile
+    # Read the actual tracked source, not a fabricated tar header. The child
+    # gets its own guarded state and imports only from the extracted archive.
+    runner_spec = importlib.util.spec_from_file_location("source_fixture_gate", ROOT / "scripts/run_hardening_tests.py")
+    runner = importlib.util.module_from_spec(runner_spec)
+    runner_spec.loader.exec_module(runner)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        legal.source_archive('studio', tmp)
+        source = tmp / 'source'; source.mkdir()
+        with tarfile.open(tmp / 'SOURCE.tar.gz') as archive:
+            names = archive.getnames()
+            assert 'AI Prompts/prompt_to_read_narration' in names
+            assert 'AI Prompts/prompt_to_add_vocal_events' in names
+            assert not any(n.startswith(('local/', 'web/data/', '.git/')) for n in names)
+            archive.extractall(source, filter='data')
+        state = tmp / 'state'; state.mkdir()
+        env = runner.isolated_env(state, sys.executable)
+        code = ("import sys; from pathlib import Path; "
+                f"sys.path[:0] = [{str(source / 'lib')!r}, {str(source / 'web')!r}]; "
+                "import server, narrator_analysis, scene_chunking, script_enhancement; "
+                f"assert Path(server.__file__).is_relative_to({str(source)!r}); "
+                "assert server.app.title == 'AudioHearth backend'; "
+                "assert narrator_analysis.READ_PROMPT and script_enhancement.PROMPT_TEMPLATE")
+        result = subprocess.run([sys.executable, '-c', code], cwd=source, env=env,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stdout + result.stderr
+        violations = Path(env['HARDENING_VIOLATIONS'])
+        assert not violations.exists() or not violations.read_text(), 'startup accessed a real service'
 
 
 def test_manifest_builder_does_not_drop_llama_or_its_driver_requirement():

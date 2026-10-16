@@ -559,26 +559,36 @@ def _format_lines(lines: list, batch: list) -> str:
 
 
 def _direct_batch(lines: list, batch: list, context: str, reasoning_effort: str, model: str) -> dict:
-    """{index: direction} for one batch; a line the model skipped or botched
-    keeps its current direction (not written). Raises when nothing came back."""
+    """{index: direction} for EVERY line of one batch. An answer that skips or
+    botches a line is retried; raises when no retry came back complete, so the
+    chapter stays pending (nothing of the batch is written)."""
     prompt = DIRECT_PROMPT.replace("{narration}", context).replace("{lines}", _format_lines(lines, batch))
-    answers = llm.chat_with_retry(
-        prompt, DIRECT_MAX_TOKENS, MAX_RETRIES, "direct_narration", llm.parse_json_array,
+    def parse(response):
+        answers = llm.parse_json_array(response)
+        if answers is None:
+            return None
+        allowed, chosen = set(batch), {}
+        for answer in answers:
+            if not isinstance(answer, dict):
+                continue
+            index, direction = answer.get("i"), answer.get("direction")
+            if type(index) is not int or index not in allowed:
+                continue
+            if not isinstance(direction, str) or not direction.strip() or validation.direction(direction):
+                continue
+            chosen[index] = " ".join(direction.split())
+        missing = sorted(allowed - chosen.keys())
+        if missing:
+            raise llm.Rejected(f"missing valid narrator directions for lines {missing}")
+        return chosen
+
+    directions = llm.chat_with_retry(
+        prompt, DIRECT_MAX_TOKENS, MAX_RETRIES, "direct_narration", parse,
         reasoning_effort=reasoning_effort, **({"model": model} if model else {}),
     )
-    if answers is None:
-        raise RuntimeError("every retry returned an unusable response")
-    allowed, chosen = set(batch), {}
-    for answer in answers:
-        if not isinstance(answer, dict):
-            continue
-        index, direction = answer.get("i"), answer.get("direction")
-        if not isinstance(index, int) or index not in allowed:
-            continue
-        if not isinstance(direction, str) or not direction.strip() or validation.direction(direction):
-            continue
-        chosen[index] = " ".join(direction.split())
-    return chosen
+    if directions is None:
+        raise RuntimeError("every retry returned incomplete or unusable narrator directions")
+    return directions
 
 
 def direct_narration(vault_path: Path, book_name: str, text: str, chapters: list, characters: list,
@@ -600,7 +610,7 @@ def direct_narration(vault_path: Path, book_name: str, text: str, chapters: list
         return {"lines": 0, "chapters": 0, "failed": [], "cancelled": False}
     workers = workers or llm.parallel_slots(model)
     written, done, cancelled = 0, 0, False
-    finished, failed = Counter(), set()
+    finished, failed, completed = Counter(), set(), set()
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(jobs)))) as pool:
         futures = {}
         for job in jobs:
@@ -624,12 +634,18 @@ def direct_narration(vault_path: Path, book_name: str, text: str, chapters: list
             path = breeze_extend.script_path(vault_path, book_name, label)
             wrote = breeze_extend._write_batch(path, {i: lines[i].get("text") for i in batch}, directions)
             written += wrote
+            if wrote != len(batch):
+                failed.add(label)
+                report({"message": f"[{done}/{len(jobs)}] {label}: script changed before every direction could be "
+                                   "saved -- left for the next run", "current": done, "total": len(jobs)})
+                continue
             finished[label] += 1
             if finished[label] == count and label not in failed:
                 record_directed(vault_path, book_name, label, context_sha)
+                completed.add(label)
             report({"message": f"[{done}/{len(jobs)}] {label}: {wrote} narrator direction(s)",
                     "current": done, "total": len(jobs)})
-    chapters_done = sum(1 for label, _, _, _ in plan if finished[label] and label not in failed)
+    chapters_done = len(completed)
     report({"message": f"Narrator directions written: {written} line(s); {chapters_done} chapter(s) done"
                        + (f", {len(failed)} to run again" if failed else "") + ".", "phase": "narrator_directions_complete"})
     return {"lines": written, "chapters": chapters_done, "failed": sorted(failed), "cancelled": cancelled}
