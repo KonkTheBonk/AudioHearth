@@ -781,26 +781,38 @@ def _start_worker_catch_up():
             _catch_up_thread.start()
 
 
-def _catch_up_workers():
-    """While a worker that was offline when the project's setup went out is
-    still missing it: look for it, and send it the setup -- to that worker
-    only -- once it answers. Not under the switch lock and not refused by a
-    running job: nothing of this studio runs on a worker that was offline,
-    and the others are not touched. A project switch in progress waits a tick
-    (it sends every worker the new setup itself)."""
-    log = logging.getLogger("uvicorn.error")
-    while worker_setup.missed():
-        time.sleep(WORKER_CATCH_UP_SECONDS)
-        active = projects.active_project()
-        if active is None or jobs.exclusive_holder():
-            continue
-        for address in worker_setup.missed():
-            if not worker_setup.answers(address):
-                continue
+def _catch_up_worker(address: str) -> None:
+    """Probe without reserving the machine, then apply the current project's
+    setup under the same reservation as project switches and job admission.
+    A project may change while the ping is in flight, so read it only after
+    acquiring the reservation. Busy workers remain queued for a later tick.
+    """
+    if not worker_setup.answers(address):
+        return
+    try:
+        with jobs.exclusive("catch up a worker"):
+            active = projects.active_project()
+            if active is None:
+                return
             problems = _push_workers(active, only=address)
             worker_setup._mark(address, False)     # it answered: whatever it said is in the log
-            log.info(f"Worker {address} is back: sent it {active.name}'s setup"
-                     + (f" ({'; '.join(problems)})" if problems else "") + ".")
+            logging.getLogger("uvicorn.error").info(
+                f"Worker {address} is back: sent it {active.name}'s setup"
+                + (f" ({'; '.join(problems)})" if problems else "") + ".")
+    except jobs.BookBusyError:
+        # A switch, setup change or running job won admission. Never mutate
+        # its servers; the missed marker keeps recovery pending.
+        return
+
+
+def _catch_up_workers():
+    """Retry offline workers when the studio is idle. The reservation in
+    _catch_up_worker keeps recovery from racing a project switch or job.
+    """
+    while worker_setup.missed():
+        time.sleep(WORKER_CATCH_UP_SECONDS)
+        for address in worker_setup.missed():
+            _catch_up_worker(address)
 
 
 def _switch_project(path: Path) -> dict:
