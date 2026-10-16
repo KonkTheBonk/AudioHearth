@@ -80,11 +80,11 @@ The notes below are the original ai-tts README (written when it served Qwen3-TTS
 
 # ai-tts — containerized Qwen3-TTS server
 
-A sidecar for the [ai-audiobook](../ai-audiobook) pipeline, following the same
-pattern as [ai-stack](../ai-stack): a long-running container that owns the
+Originally a sidecar for what is now [AudioHearth](../README.md), following the
+same pattern as the former local `ai-stack`: a long-running container that owns the
 model, exposes an HTTP API on localhost, and holds at most one model in VRAM at
 a time. The pipeline stays free of torch and talks to it over HTTP through
-`ai-audiobook/tts.py`, exactly as it talks to llama.cpp through `llm.py`.
+`lib/tts.py`, exactly as it talks to llama.cpp through `lib/llm.py`.
 
 | | ai-stack | ai-tts |
 |---|---|---|

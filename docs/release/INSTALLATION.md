@@ -35,6 +35,8 @@ The app never changes system security settings itself. About shows whether the s
 
 The images on Docker Hub (`konkthebonk/audiohearth`) are public and setup normally pulls them without a login. GitHub access is separate: as checked on 2026-10-16, the [source repository](https://github.com/KonkTheBonk/AudioHearth) is private, so its [release downloads](https://github.com/KonkTheBonk/AudioHearth/releases) require repository access. If that page is inaccessible, obtain the AppImage and expected hash directly from the maintainer; public container images do not themselves provide a browser download of the installer.
 
+Apps through 0.3.11 can no longer self-update: the temporary migration bridge was used and the old Docker Hub repository was then retired. Install the current AudioHearth AppImage manually using the steps above. App 0.3.12 and later check the current repository automatically. See [the migration history](SUPPORT.md#access-verification--2026-10-16).
+
 Releases are GitHub prereleases, and only a release that changes the desktop app attaches a new AppImage. If the maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
 
 ## Follow the wizard

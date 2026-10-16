@@ -49,11 +49,19 @@ the small channel/legal payloads. The channel advertises release 0.4.19 / app
 0.3.12 and its image list matches `servers/images.json`. This establishes those
 reads, not full uncached runtime-layer downloads or a clean installation.
 
-Apps through 0.3.11 still check the old `konkthebonk/audiobook-studio:channel`.
-That old tag returned `manifest unknown` with the existing registry login at
-review time. Those apps need a compatibility channel or a manually supplied
-AppImage before their updater can learn the new repository. Do not describe
-that migration as operational until the bridge is published and verified.
+Apps through 0.3.11 check the old `konkthebonk/audiobook-studio:channel`.
+The maintainer reports that release 0.4.19 temporarily published the new channel
+there: both existing 0.3.11 installations updated across it to app 0.3.12, and
+the old Docker Hub repository was then deliberately deleted. The friend testing
+the app received the new AppImage directly. This migration history is
+maintainer-reported; the missing old tag observed during this review reflects
+the retired bridge, not an unfinished migration.
+
+Any machine still running an app through 0.3.11 can no longer self-update and
+needs the current AudioHearth AppImage installed manually. Obtain it and its
+expected SHA-256 through the [installation guide](INSTALLATION.md#obtain-and-launch-the-candidate).
+App 0.3.12 and later use `konkthebonk/audiohearth:channel`. Keep the retired
+repository retired; no new old-channel publication is required.
 
 ## Hardening status
 
