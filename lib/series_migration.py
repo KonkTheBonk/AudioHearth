@@ -21,8 +21,10 @@ note's `note_path` and `chapter`, both of which this rename changes -- so
 left alone, every character's member_notes_hash and the B1 clusters
 checkpoint would go stale and force a full LLM re-consolidation of the
 entire cast. This module therefore recomputes and rewrites those hashes
-after renaming, making the whole migration free of LLM work: Phase B then
-re-consolidates only the characters that genuinely gained new notes.
+after a proven rename, remapping member indexes if the sorted note order
+changes. A deletion invalidates the clustering cache before touching notes;
+a rename cannot turn an already stale checkpoint or profile into valid reuse.
+The established cast and its voice identity are kept in either case.
 """
 import json
 import re
@@ -280,6 +282,13 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
     removed book keeps their voice so re-adding it costs no regeneration.
     """
     book_dir = vault.book_dir(vault_path, book_name)
+    # A removed note shifts every later numeric member index, including the
+    # relative indexes in the frozen-cast leftovers cache (#69). Invalidate
+    # BEFORE deletion so even a partial failure cannot leave a trusted cache.
+    # Profiles/cast/voices stay intact; their old member hashes are not blessed
+    # against the smaller note set by a subsequent label migration.
+    if labels:
+        character_modeling._clusters_checkpoint_path(vault_path, book_name).unlink(missing_ok=True)
     removed = 0
     for label in labels:
         targets = [
@@ -341,6 +350,8 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
     if final_conflicts:
         raise RuntimeError(f"Refusing to rename: target already exists, e.g. {final_conflicts[0]}")
 
+    previous_notes = character_modeling.read_character_notes(vault_path, book_name)
+
     # Per-chapter notes carry their own `chapter:` frontmatter, rewritten
     # while the folders are still at their current paths.
     rewritten = 0
@@ -385,7 +396,7 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
         rewritten += 1
     rewritten += _relabel_rewrite_layers(vault_path, book_name, label_map)
 
-    refreshed = _refresh_reuse_hashes(vault_path, book_name)
+    refreshed = _refresh_reuse_hashes(vault_path, book_name, previous_notes, label_map)
     if progress_callback:
         progress_callback({"message": f"Renamed {renamed} path(s); repointed {rewritten} file(s); refreshed {refreshed} reuse hash(es)."})
     return {"renamed": renamed, "rewritten": rewritten, "hashes_refreshed": refreshed}
@@ -459,38 +470,67 @@ def _rewrite_labels_in_json(content: str, label_map: dict) -> str:
     return json.dumps(characters, indent=2, ensure_ascii=False)
 
 
-def _refresh_reuse_hashes(vault_path: Path, book_name: str) -> int:
-    """Re-point Phase B's reuse checkpoints at the current note paths/labels.
+def _refresh_reuse_hashes(vault_path: Path, book_name: str, previous_notes: list, label_map: dict) -> int:
+    """Carry trusted reuse through a rename, never through a changed note set.
 
-    Membership comes from the B1 clusters checkpoint, NOT from matching
-    names/aliases: run_phase_b's reuse test builds member_notes as
-    [notes[i] for i in cluster["members"]] and _hash_notes is order-sensitive
-    on that exact list. Reconstructing membership any other way yields a hash
-    that never matches, silently forcing a full LLM re-consolidation of the
-    whole cast -- the precise cost this exists to avoid. (Measured: the
-    name-matching version scored 0/45 where the real logic scores 45/45.)
-
-    Indices stay valid across a rename because read_character_notes walks
-    sorted(book_dir.glob("Chapter *")) and a whole volume's folders move
-    together, preserving their relative order.
+    The checkpoint must match the BEFORE snapshot, and the AFTER notes must
+    be exactly that snapshot with paths/labels renamed. Numeric indexes are
+    mapped by note identity because sorted folder order can change. A page's
+    member hash is refreshed only if it matched its original members too.
     """
     book_dir = vault.book_dir(vault_path, book_name)
-    notes = character_modeling.read_character_notes(vault_path, book_name)
     clusters_path = character_modeling._clusters_checkpoint_path(vault_path, book_name)
-    refreshed = 0
     if not clusters_path.is_file():
         return 0
+
+    def invalidate():
+        clusters_path.unlink(missing_ok=True)
+        return 0
+
     try:
         data = json.loads(clusters_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return 0
-    for cluster in data.get("clusters", []):
-        members = [notes[i] for i in cluster.get("members", []) if 0 <= i < len(notes)]
+        return invalidate()
+    if (not isinstance(data, dict) or data.get("source") != character_modeling.CLUSTERS_FROM_LLM
+            or data.get("notes_hash") != character_modeling._hash_notes(previous_notes)):
+        return invalidate()
+
+    expected = []
+    for note in previous_notes:
+        path = Path(note["note_path"])
+        label = path.parent.name.removeprefix("Chapter ")
+        renamed_path = path.parent.with_name(f"Chapter {label_map.get(label, label)}") / path.name
+        expected.append({**note, "note_path": renamed_path,
+                         "chapter": label_map.get(note.get("chapter"), note.get("chapter"))})
+    notes = character_modeling.read_character_notes(vault_path, book_name)
+    identities = [character_modeling._note_identity(n) for n in notes]
+    expected_ids = [character_modeling._note_identity(n) for n in expected]
+    if (len(set(identities)) != len(identities) or len(set(expected_ids)) != len(expected_ids)
+            or set(identities) != set(expected_ids)
+            or character_modeling._hash_notes(notes) != character_modeling._hash_notes(expected)):
+        return invalidate()
+    position = {identity: i for i, identity in enumerate(identities)}
+    remap = {i: position[identity] for i, identity in enumerate(expected_ids)}
+    clusters = data.get("clusters")
+    if not isinstance(clusters, list) or any(
+            not isinstance(c, dict) or not isinstance(c.get("members"), list)
+            or any(type(i) is not int or i not in remap for i in c["members"])
+            for c in clusters):
+        return invalidate()
+
+    refreshed, migrated = 0, []
+    for cluster in clusters:
+        old_members = [previous_notes[i] for i in cluster["members"]]
+        members = [notes[remap[i]] for i in cluster["members"]]
+        migrated.append({**cluster, "members": [remap[i] for i in cluster["members"]]})
         if not members:
             continue
-        name = cluster.get("canonical_name") or members[0].get("character", "unknown")
+        name = cluster.get("profile_name") or cluster.get("canonical_name") or members[0].get("character", "unknown")
         note_path = book_dir / "Characters" / f"{character_modeling._safe_filename(name)}.md"
         if not note_path.is_file():
+            continue
+        profile = character_modeling._parse_final_note(note_path)
+        if not profile or profile.get("member_notes_hash") != character_modeling._hash_notes(old_members):
             continue
         content = note_path.read_text(encoding="utf-8")
         updated = re.sub(
@@ -502,6 +542,11 @@ def _refresh_reuse_hashes(vault_path: Path, book_name: str) -> int:
             fileio.atomic_write_text(note_path, updated)
             refreshed += 1
     data["notes_hash"] = character_modeling._hash_notes(notes)
+    data["clusters"] = migrated
+    # These indexes are relative to a separate leftover-note list that is not
+    # recorded here. Drop that subcache; Phase B can derive it from the trusted
+    # whole-note checkpoint instead of assuming its relative ordering survived.
+    data.pop("leftovers", None)
     fileio.atomic_write_text(clusters_path, json.dumps(data, indent=2))
     return refreshed
 
