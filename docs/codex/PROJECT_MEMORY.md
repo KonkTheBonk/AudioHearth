@@ -1,6 +1,6 @@
 # Codex project memory — AudioHearth
 
-Updated: 2026-10-11. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
+Updated: 2026-10-16. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
 
 ## Revamp review follow-ups — 2026-10-16
@@ -11,9 +11,11 @@ no self-merge, release publication or live service changes. Primary main stays
 untouched. Open implementation PRs: #118 worker reservation, #119 worker retry
 state (based on #118), #120 narrator completion, #121 complete Studio source
 archive, #122 release-test isolation, #123 setup legacy-project cleanup.
-Their test evidence is in the PR descriptions; these are proposed changes,
-not merged/release-certified behavior. Documentation access correction and an
-explicit old-channel bridge operation follow separately.
+#124 corrects installation access/docs; #125 prepares the explicit old-channel
+bridge operation and runbook. Their test evidence is in the PR descriptions;
+these are proposed changes, not merged/release-certified behavior. #119 targets
+#118's branch and must follow it; the other PRs target main. The compatibility
+registry tag still needs separately authorized publication and old-app acceptance.
 
 Docker's new `konkthebonk/audiohearth` manifests/channel are anonymously readable;
 GitHub still reports private. The old channel tag is missing even with the
