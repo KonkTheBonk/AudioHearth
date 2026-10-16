@@ -227,7 +227,10 @@ async function ensureController(spec) {
 
 function newServer(spec) {
   const common = { logFile: LOG_FILE(), stateFile: userPath("server.json") };
-  return spec.kind === "stack" ? new backend.ComposeServer({ composeFile: spec.file, engine: spec.engine, project: spec.studioProject, ...common })
+  // An install names its web-app container after its project ("audiohearth", or
+  // "audiobook-studio" before the rename); a bare stack keeps the default.
+  return spec.kind === "stack" ? new backend.ComposeServer({ composeFile: spec.file, engine: spec.engine, project: spec.studioProject,
+    container: spec.studioProject || undefined, ...common })
     : new backend.OwnedServer({ repo: spec.repo, ...common });
 }
 
@@ -622,7 +625,7 @@ async function doRunUpdate() {
   try {
     if (install.role === "worker") await ensureController({ kind: "stack", models: install.compose, project: install.project, engine: install.engine });
     result = await w.update({ onProgress: p => showShell({ state: "starting", title, detail: updateLine(p) }),
-      startStudio: () => startUpdatedStudio(install), startWorker: () => startWorker(install, { forUpdate: true }) });
+      startStudio: rendered => startUpdatedStudio({ ...install, studioProject: (rendered && rendered.studioProject) || install.studioProject }), startWorker: () => startWorker(install, { forUpdate: true }) });
     w.stamp();
   } catch (e) {
     if (e.storage) {

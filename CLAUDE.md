@@ -77,7 +77,7 @@ after reading several modules.
   the app opens it (test hook `AUDIOBOOK_DESKTOP_SETUP=1`; menu "Set up this machine…"). hardware.js (nvidia-smi + sysfs/
   KFD, no ROCm on the host) -> engine.js (Podman/Docker + NVIDIA toolkit/CDI + AMD groups; per-OS commands SHOWN, never
   run) -> compose.js (pure: compose.yaml project `audiobook-models`, one service per kind x card named
-  `<qwen3-tts|seed-vc|breeze-tts|llm>-<nvidia0|amd0>` = container_name; compose.studio.yaml project `audiobook-studio`,
+  `<qwen3-tts|seed-vc|breeze-tts|llm>-<nvidia0|amd0>` = container_name; compose.studio.yaml project + container `audiohearth` (installs from 0.4.19 and older: `audiobook-studio`, replaced by the next update -- Wizard.update downs `previousStudio` by its recorded name),
   127.0.0.1:8000, no host net/socket/GPU; network `audiobook`; state/{cards,endpoints,config}.json; llm presets sized
   with a 3.5 GiB desktop reserve -- 5 workers failed to load on the display 4070) -> deploy.js (pull skips present
   images; refused pull = login step; `up --force-recreate`) -> models.js (HF at the locked revision, resume, sha256 /

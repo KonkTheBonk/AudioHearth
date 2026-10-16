@@ -132,6 +132,32 @@ test("Studio-only failure never stamps success and retries the overwritten Studi
   assert.equal(f.install().release, "0.3.6");
 });
 
+test("an install from before the rename has its audiobook-studio container replaced by audiohearth", async t => {
+  const f = fixture(t, { kind: "llm" });
+  // What 0.4.19 and older wrote: project and container "audiobook-studio".
+  const studioFile = path.join(f.installDir, "compose.studio.yaml");
+  fs.writeFileSync(studioFile, fs.readFileSync(studioFile, "utf8").replaceAll('"audiohearth"', '"audiobook-studio"'));
+  const state = JSON.parse(fs.readFileSync(f.progressFile, "utf8"));
+  state.rendered.studioProject = compose.LEGACY_STUDIO_PROJECT;
+  fs.writeFileSync(f.progressFile, JSON.stringify(state));
+  fs.writeFileSync(f.installFile, JSON.stringify({ ...f.install(), studioProject: compose.LEGACY_STUDIO_PROJECT }));
+  const downs = [];
+  t.mock.method(deploy, "composeDown", async (engine, project) => { downs.push(project); return { code: 0 }; });
+  let started = null;
+  const w = f.load();
+  // The release changes only a model image: the rename alone recreates the web app.
+  await w.update({ ...f.callbacks, startStudio: async rendered => { started = rendered.studioProject; } });
+  assert.deepEqual(downs, ["audiobook-studio"], "the old project is taken down by its own name, freeing port 8000");
+  assert.equal(started, "audiohearth");
+  assert.match(fs.readFileSync(studioFile, "utf8"), /container_name: "audiohearth"/);
+  w.stamp();
+  assert.equal(f.install().studioProject, "audiohearth", "the app starts the new container from now on");
+  // The next update takes the new project down by its new name.
+  downs.length = 0;
+  await f.load(replace("0.3.7", "studio")).update({ ...f.callbacks, startStudio: async () => {} });
+  assert.deepEqual(downs, ["audiohearth"]);
+});
+
 test("Studio requires an ownership-aware start callback before stamp", async t => {
   const f = fixture(t);
   const w = f.load();

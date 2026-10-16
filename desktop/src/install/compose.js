@@ -5,7 +5,7 @@
 //
 //   <install>/compose.yaml          model servers, compose project "audiobook-models":
 //                                   one service per (kind, card)
-//   <install>/compose.studio.yaml   the web app, its own project "audiobook-studio"
+//   <install>/compose.studio.yaml   the web app, its own project "audiohearth"
 //                                   (the server stops and starts the model servers
 //                                   through the app's controller; it must never take
 //                                   itself down with them)
@@ -24,7 +24,11 @@
 // where each was found; comments there say why.
 
 const PROJECT = "audiobook-models";
-const STUDIO_PROJECT = "audiobook-studio";
+// The web app's project AND container name. Installs made before the rename
+// run LEGACY_STUDIO_PROJECT until an update replaces it (Wizard.update takes
+// the old project down by its recorded name first).
+const STUDIO_PROJECT = "audiohearth";
+const LEGACY_STUDIO_PROJECT = "audiobook-studio";
 const NETWORK = "audiobook";
 const KINDS = ["llm", "tts", "seed_vc", "breeze"];
 // images.json's kind for each server kind.
@@ -163,7 +167,7 @@ function modelService(plan, card, kind, port) {
 function studioService(plan) {
   return Object.assign({
     image: imageFor(plan.images, "studio"),
-    container_name: "audiobook-studio",
+    container_name: STUDIO_PROJECT,
     // The image binds 127.0.0.1 (stage A ran on the host network); here the
     // port is published on the host's 127.0.0.1 only, so 0.0.0.0 inside is safe.
     command: ["python", "-m", "uvicorn", "server:app", "--app-dir", "/app/web",
@@ -336,4 +340,4 @@ function yaml(value, indent = 0) {
 function isScalar(v) { return v === null || ["string", "number", "boolean"].includes(typeof v); }
 function scalar(v) { return typeof v === "string" ? JSON.stringify(v) : String(v); }
 
-module.exports = { render, yaml, llmWorkers, breezeBatch, PlanError, PROJECT, STUDIO_PROJECT, NETWORK, KINDS, AGENT_PORT };
+module.exports = { render, yaml, llmWorkers, breezeBatch, PlanError, PROJECT, STUDIO_PROJECT, LEGACY_STUDIO_PROJECT, NETWORK, KINDS, AGENT_PORT };

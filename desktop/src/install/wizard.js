@@ -65,7 +65,7 @@ class Wizard {
   }
 
   defaults() {
-    return { installDir: path.join(os.homedir(), ".local", "share", "audiobook-studio"),
+    return { installDir: path.join(os.homedir(), ".local", "share", "audiohearth"),
       booksDir: path.join(os.homedir(), "Audiobooks") };
   }
 
@@ -352,7 +352,12 @@ class Wizard {
         services.push(...Object.keys(updates.serviceBlocks(rendered.files["compose.yaml"])));
         studio = !!rendered.studioProject;
       }
-      pending = { version: 1, images: this.images, appVersion: this.appVersion, rendered,
+      // The web app's project as it runs now, by its recorded name: an install
+      // from before the AudioHearth rename runs "audiobook-studio". A new name is
+      // a new container, so the old one must go first or it keeps port 8000.
+      const previousStudio = (this.state.rendered && this.state.rendered.studioProject) || installed.studioProject || null;
+      if (previousStudio && rendered.studioProject && previousStudio !== rendered.studioProject) studio = true;
+      pending = { version: 1, images: this.images, appVersion: this.appVersion, rendered, previousStudio,
         services, studio, files: diff.files, stage: "planned", verified: false };
       this.save({ updatePending: pending });
     }
@@ -379,7 +384,7 @@ class Wizard {
     stage("files");
     if (studio && fs.existsSync(path.join(installDir, "compose.studio.yaml"))) {
       onProgress({ phase: "files", message: "Removing the previous web-app container" });
-      const down = await deploy.composeDown(engine, rendered.studioProject, path.join(installDir, "compose.studio.yaml"));
+      const down = await deploy.composeDown(engine, pending.previousStudio || rendered.studioProject, path.join(installDir, "compose.studio.yaml"));
       if (down.code !== 0) throw new Error(`Could not remove the previous web-app container:\n${down.out}`);
     }
     onProgress({ phase: "files", message: "Writing the install folder" });
@@ -417,7 +422,7 @@ class Wizard {
     if (rendered.studioProject) {
       stage("studio");
       if (!startStudio) throw new Error("The update needs the desktop to start and check Studio before it can finish.");
-      await startStudio();
+      await startStudio(rendered);
     }
     if (rendered.role === "worker") {
       stage("worker");
@@ -456,6 +461,7 @@ class Wizard {
     const install = JSON.parse(fs.readFileSync(this.installFile, "utf8"));
     Object.assign(install, { app_version: this.appVersion, release: this.images.release || this.images.app_version,
       updated: new Date().toISOString() });
+    if (pending.rendered && pending.rendered.studioProject) install.studioProject = pending.rendered.studioProject;
     fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
     fs.renameSync(`${this.installFile}.tmp`, this.installFile);
     // Commit the success record first. A crash before clearing the journal is
