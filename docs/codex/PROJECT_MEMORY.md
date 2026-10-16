@@ -3,6 +3,23 @@
 Updated: 2026-10-16. Maintained project notes, explicitly read through root `AGENTS.md`; this filename is a project
 convention, not a built-in automatic-memory filename. Do not store private book data, credentials, or transcripts.
 
+## Rendered voice fingerprints (#56) — 2026-10-16
+
+Implementation branch `codex/fix-rendered-voice-fingerprints`, based on merged
+main `af3f78f486124d452925c3ddff8339e760846205`. Qwen synthesis now uses one
+result-entry builder that records voice name/fingerprint on normal and repaired
+successes as well as failures, including recursive OOM splits. Pooled chapter
+manifest distribution preserves those fields. Existing chunk hashes and legacy
+unstamped-entry grandfathering stay unchanged; this does not identify the voice
+used by old unstamped audio retroactively.
+Coordinator validation: the old implementation failed three new render/replace
+regressions; the final fingerprint script passes five tests, including real
+runaway repair and pooled chapter persistence with stubbed synthesis. Six focused
+narration fixture scripts passed; guarded gate passed 28/28 checks including
+209 desktop tests. No GPU/model/worker service, real container, live audiobook
+state, package build or release acceptance was exercised. Independent review
+and merge remain required; consult the live PR list for current status.
+
 ## Volume cluster membership safety (#69) — 2026-10-16
 
 Implementation branch `codex/fix-volume-cluster-membership`, based on
@@ -17,7 +34,9 @@ Coordinator validation: 11 new membership regressions; 12 focused fixture script
 passed (project-layout uses the release suite's isolated environment); the guarded
 gate passed 27/27 checks including 209 desktop tests. No GPU/model/worker service,
 real container, live data, service restart, package build or release publication.
-Independent review/merge remains required; see the live PR list for current state.
+PR #126 was independently merged as
+`af3f78f486124d452925c3ddff8339e760846205`; its integrated tree matched the tested
+head `84b9200baf2ad8fd450c8b0a0bac4ffd9458f745`.
 
 ## Revamp review follow-ups — 2026-10-16
 

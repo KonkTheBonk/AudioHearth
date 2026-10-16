@@ -906,6 +906,16 @@ def _repair_runaway_unit(
     return True
 
 
+def _qwen_entry(unit: dict, status: str, error: str = None) -> dict:
+    """Record the reference identity alongside the unchanged legacy chunk hash."""
+    return {
+        "index": unit["index"],
+        "hash": _hash_chunk(unit["text"], unit["voice_name"], unit["seed"], unit["temperature"]),
+        "voice_name": unit["voice_name"], "voice_fp": voice_fingerprint(unit["voice_name"]),
+        "status": status, "error": error,
+    }
+
+
 def _synthesize_batch_with_backoff(
     batch: list, voice_name: str, seed, temperature: float, local_dir: Path, output_path_base: str,
     max_retries: int = 3, progress_callback=None, base_url: str = None,
@@ -928,8 +938,8 @@ def _synthesize_batch_with_backoff(
     returns None cannot support that. tts.py used to carry such wrappers;
     they were removed once this became the only synthesis path.
 
-    Returns [{"index", "hash", "status", "error"}, ...] for every unit in
-    `batch`, via whatever split it actually took to get each one resolved.
+    Returns entries with index, hash, voice_name, voice_fp, status and error
+    for every unit in `batch`, via whatever split resolved it.
     """
     if not batch:
         return []
@@ -965,9 +975,8 @@ def _synthesize_batch_with_backoff(
             base_name = Path(output_path_base).name
             entries = []
             for i, u in enumerate(batch):
-                chunk_hash = _hash_chunk(u["text"], u["voice_name"], u["seed"], u["temperature"])
                 if i >= len(clips):
-                    entries.append({"index": u["index"], "hash": chunk_hash, "status": "failed", "error": "response returned fewer clips than requested"})
+                    entries.append(_qwen_entry(u, "failed", "response returned fewer clips than requested"))
                     continue
                 src_name = f"{base_name}.wav" if len(batch) == 1 else f"{base_name}_{i:04d}.wav"
                 src = local_dir / src_name
@@ -975,7 +984,7 @@ def _synthesize_batch_with_backoff(
                 try:
                     src.rename(dst)
                 except OSError as e:
-                    entries.append({"index": u["index"], "hash": chunk_hash, "status": "failed", "error": f"clip generated but rename failed: {e}"})
+                    entries.append(_qwen_entry(u, "failed", f"clip generated but rename failed: {e}"))
                     continue
                 # A runaway comes back as a perfectly valid wav of the wrong
                 # content (looping speech until the token cap), so nothing
@@ -985,7 +994,7 @@ def _synthesize_batch_with_backoff(
                     dst.unlink(missing_ok=True)
                     if _repair_runaway_unit(u, voice_name, seed, temperature, local_dir, output_path_base,
                                             progress_callback, base_url=base_url):
-                        entries.append({"index": u["index"], "hash": chunk_hash, "status": "done", "error": None})
+                        entries.append(_qwen_entry(u, "done"))
                     else:
                         # Batch position is recorded because it is the only
                         # discriminating signal we have on WHY short lines run
@@ -995,14 +1004,14 @@ def _synthesize_batch_with_backoff(
                         # against a 21% base rate. Suggestive, not established;
                         # logging it here grows the sample for free instead of
                         # requiring the analysis to be redone from mtimes.
-                        entries.append({
-                            "index": u["index"], "hash": chunk_hash, "status": "failed",
-                            "error": (f"runaway generation ({clips[i].get('duration')}s for {len(u['text'])} chars) "
-                                      f"and could not be recovered [batch item {i + 1}/{len(batch)}, "
-                                      f"voice {voice_name.split('/')[-2]}/{voice_name.split('/')[-1]}]"),
-                        })
+                        entries.append(_qwen_entry(
+                            u, "failed",
+                            f"runaway generation ({clips[i].get('duration')}s for {len(u['text'])} chars) "
+                            f"and could not be recovered [batch item {i + 1}/{len(batch)}, "
+                            f"voice {voice_name.split('/')[-2]}/{voice_name.split('/')[-1]}]",
+                        ))
                     continue
-                entries.append({"index": u["index"], "hash": chunk_hash, "status": "done", "error": None})
+                entries.append(_qwen_entry(u, "done"))
             return entries
         except tts.TTSError as e:
             message = str(e)
@@ -1034,9 +1043,8 @@ def _synthesize_batch_with_backoff(
                         if not restarted:   # a new process holds nothing to unload
                             tts.unload(base_url=base_url)
                         continue
-                    chunk_hash = _hash_chunk(batch[0]["text"], batch[0]["voice_name"], batch[0]["seed"], batch[0]["temperature"])
                     reason = "out of GPU memory" if _is_oom_error(message) else "timed out"
-                    return [{"index": batch[0]["index"], "hash": chunk_hash, "status": "failed", "error": f"{reason} even alone, after {max_retries} attempts: {message}"}]
+                    return [_qwen_entry(batch[0], "failed", f"{reason} even alone, after {max_retries} attempts: {message}")]
                 if progress_callback:
                     progress_callback({"message": f"batch of {len(batch)} hit the VRAM limit -- splitting into smaller batches and retrying..."})
                 _warn("batch hit the VRAM limit (or timed out) and was split", batch=batch, server=base_url,
@@ -1056,14 +1064,7 @@ def _synthesize_batch_with_backoff(
 
     errlog.record("narration_chunk", f"{len(batch)} chunk(s) failed: every retry attempt failed",
                   labels=sorted({u.get("label") for u in batch if u.get("label")}), server=base_url)
-    return [
-        {
-            "index": u["index"], "hash": _hash_chunk(u["text"], u["voice_name"], u["seed"], u["temperature"]),
-            "voice_name": u["voice_name"], "voice_fp": voice_fingerprint(u["voice_name"]),
-            "status": "failed", "error": "every retry attempt failed (transient error)",
-        }
-        for u in batch
-    ]
+    return [_qwen_entry(u, "failed", "every retry attempt failed (transient error)") for u in batch]
 
 
 def _plan_batches(group_units: list, max_items: int, char_budget: int) -> list:
