@@ -151,14 +151,17 @@ the release acceptance report. A green CPU gate does not replace any required re
 
 ## Release helper isolation (2026-10-16)
 
-`servers/tools/ship.py` runs this gate as its only automated tests step. It no
-longer follows it with an unguarded loop over every historical Python script.
-That loop could run ordinary job-completion cleanup against model ports even
-when the fixture's own job was synthetic. A one-time idle check was not test
-isolation. `--skip-tests` skips the fixture gate; it does not establish any
-acceptance result. The static entry-point audit is now explicitly included so
-fresh-checkout import-path coverage remains part of the release checks.
+`servers/tools/ship.py` runs this gate, then **every** `tests/test_*.py`.
+The full-suite step gives each script its own temporary install state and empty
+endpoint file, and sets all four `AUDIOBOOK_{LLM,TTS,SEED_VC,BREEZE}_URL`
+variables to `http://fixture.invalid:9` before imports. This prevents ordinary
+job-completion cleanup from selecting live localhost model services. Merely
+unsetting deployment overrides would select those defaults again. The helper
+also retains the running-job refusal and fails before any build if either test
+step fails. `--skip-tests` skips both steps and establishes no acceptance result.
 
-Expand coverage only after auditing a script's state, configuration, workers,
-network, and subprocess behavior. Use the isolation marker after its fixture
-works with the runner's guards. Hardware/package acceptance remains separate.
+The full suite includes historical fixtures that install their own fake clients
+or listeners; it is separate from this gate's audited socket/engine guards.
+The static entry-point audit is now explicitly selected by the gate as well.
+Audit a script's state, configuration, workers, network and subprocess behavior
+before adding its isolation marker. Hardware/package acceptance remains separate.
