@@ -92,6 +92,8 @@ Select `breeze` instead of the Qwen kinds for a Breeze-only install; use all ins
 
 Read the update prompt and finish jobs first.
 
+If the server cannot start, the error screen has its own **Check for updates** button. On desktops whose global menu takes the File menu out of the window, it is the way to update. When the install was set up by an older app than the one running, a failed start also offers that update directly.
+
 Each update first checks free space. A shortage stops it before anything changes: "Not enough disk space for the update… Nothing was changed."
 
 Then, before any pull, model download or file write, the update saves a recovery record (`setup.json` `updatePending`). It holds the exact target release, what it renders and which services it affects. `install.json` keeps naming the last release that passed. It is updated only after the new servers have started and their health and smoke checks pass.

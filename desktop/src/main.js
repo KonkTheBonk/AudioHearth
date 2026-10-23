@@ -708,8 +708,17 @@ function showShell(next) {
   if (next.state === "stalled") startMonitor();     // keeps looking for it to come back
 }
 
+// Every error screen of an installed machine can check for updates: the File
+// menu is not enough -- KDE's global menu takes it out of the window -- and
+// the right-click menu exists only on the Studio and worker pages. A machine
+// whose server cannot start (an install still on images a newer release
+// replaced) had no way to its update (2026-10-23, the laptop).
+function canCheckUpdates() {
+  return !!readInstall() && !process.env.AUDIOBOOK_STUDIO_STACK && !process.env.AUDIOBOOK_STUDIO_REPO;
+}
+
 function failed(title, detail, extra = {}) {
-  showShell({ state: "error", title, detail, canRetry: true, canQuit: true, ...extra });
+  showShell({ state: "error", title, detail, canRetry: true, canQuit: true, canUpdate: canCheckUpdates(), ...extra });
 }
 
 function stalled(detail) {
@@ -773,6 +782,9 @@ async function startServer(spec) {
     if (server === s) server = null;
     try { await s.stop(2000); } catch (e) { console.error(e); }
     failed("The server could not start", err.message, { canOpenLog: true });
+    // An install set up by an older app may be why: offer its update here too,
+    // not only once the Studio opens (afterOpen), which it never will.
+    offerUpdate().catch(report);
   }
 }
 
@@ -1410,6 +1422,7 @@ function registerIpc() {
     if (action === "restart") return restartServer();
     if (action === "quit") return win && win.close();
     if (action === "openLog") return openLog();
+    if (action === "update") return checkForUpdates().catch(report);
     if (action === "continue") return lastIdentity ? openStudio(lastIdentity) : connect();
     if (action === "locate") {
       const chosen = await pickServerFolder();

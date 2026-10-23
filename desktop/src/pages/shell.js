@@ -20,10 +20,11 @@ function render(s) {
   $("act-restart").hidden = !s.canRestart;
   $("act-locate").hidden = !s.canLocate;
   $("act-openLog").hidden = !s.canOpenLog;
+  $("act-update").hidden = !s.canUpdate;
   $("act-quit").hidden = !s.canQuit;
 }
 
-for (const action of ["retry", "continue", "start", "wait", "restart", "locate", "openLog", "quit"]) {
+for (const action of ["retry", "continue", "start", "wait", "restart", "locate", "openLog", "update", "quit"]) {
   $(`act-${action}`).addEventListener("click", () => window.studioShell.act(action));
 }
 window.studioShell.onStatus(render);
