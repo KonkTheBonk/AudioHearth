@@ -1,9 +1,9 @@
 {
  "appimage": {
-  "version": "0.3.12",
-  "ref": "docker.io/konkthebonk/audiohearth@sha256:1f1a346232afe7649a0134ac2f11380415594d319f54e86f9c742e125e891e91",
-  "file": "AudioHearth-0.3.12-x86_64.AppImage",
-  "sha256": "10df8907cca9dcc601d8001b0b25fa73a1c8584a786d5b19871b07415df26a1d",
-  "size": 125132494
+  "version": "0.3.13",
+  "ref": "docker.io/konkthebonk/audiohearth@sha256:1437d68f2d675fd1c2fbc56a86b839f70bc3f3a23273d613a232e0a63249eaf0",
+  "file": "AudioHearth-0.3.13-x86_64.AppImage",
+  "sha256": "8b052296cb297894698526292f508021579d3648d1fed7a361919cff18073404",
+  "size": 125136645
  }
 }
