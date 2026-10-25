@@ -20,6 +20,15 @@ exactly as before:
       to be added deliberately, one endpoint at a time, which is the
       property worth keeping.
 
+      It also hides where things live (#35): every absolute path of this
+      machine in a JSON response is cut to its last component
+      (redact_paths), and the folder pickers' listing is closed
+      (READ_ONLY_BLOCKED_GETS).
+
+  Failed logins (password or link) are throttled per client (#36): each
+  denial waits DENY_DELAY_S, and MAX_FAILURES inside FAILURE_WINDOW_S get a
+  429 before the credentials are checked again.
+
   AUDIOBOOK_LINK_TOKEN=<random string>
       Secret-link access: the token is the credential and it travels in the
       link you send (https://host/?k=TOKEN). The first request exchanges it
@@ -82,6 +91,8 @@ import binascii
 import hmac
 import ipaddress
 import os
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -123,10 +134,9 @@ MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 READ_ONLY_ALLOWED_POSTS = frozenset({
     "/api/voices/neutral/similarity",
     "/api/emotion-pack/check-consistency",
-    # Decodes already-rendered clips and returns a report. Writes nothing,
-    # generates nothing, and calls no model server except one read of the
-    # TTS voice registry.
-    "/api/narration/qc-pass",
+    # Not /api/narration/qc-pass (#37): although it only reads, it is a job
+    # that takes the book's lock and decodes every clip, so a link-holder could
+    # keep the book busy by clicking again. Visitors read the saved report.
 })
 
 READ_ONLY_MESSAGE = (
@@ -135,11 +145,54 @@ READ_ONLY_MESSAGE = (
 )
 
 
+# GETs a read-only visitor has no use for and that only reveal the machine:
+# the folder pickers' directory listing (#35).
+READ_ONLY_BLOCKED_GETS = frozenset({"/api/browse"})
+
+
 def blocks(method: str, path: str) -> bool:
     """True if read-only mode should reject this request."""
-    if not READ_ONLY or method not in MUTATING_METHODS:
+    if not READ_ONLY:
         return False
+    if method not in MUTATING_METHODS:
+        return path.rstrip("/") in READ_ONLY_BLOCKED_GETS
     return path.rstrip("/") not in READ_ONLY_ALLOWED_POSTS
+
+
+# Read-only mode never shows where things live on this machine (#35). Six
+# endpoints returned absolute paths -- the home folder, the projects root --
+# and describe() keeping them out was undone by its own caller. Redacting the
+# JSON of every response, rather than each endpoint, also covers the next one
+# that returns a path. A path is a string under one of this machine's own
+# top-level folders ("/home/...", "/mnt/..."); "/api/..." and "/ui/..." are
+# not, so the interface's URLs are left alone. It becomes its last component,
+# which is what the interface shows and compares (a project's folder name).
+def _top_level_folders() -> frozenset:
+    try:
+        return frozenset(entry.name for entry in os.scandir("/") if entry.is_dir(follow_symlinks=False))
+    except OSError:
+        return frozenset()
+
+
+_HOST_TOP = _top_level_folders()
+
+
+def is_host_path(value: str) -> bool:
+    if not value.startswith("/") or value.startswith("//"):
+        return False
+    first = value[1:].split("/", 1)[0]
+    return first in _HOST_TOP
+
+
+def redact_paths(data):
+    """`data` (parsed JSON) with every host path cut to its last component."""
+    if isinstance(data, dict):
+        return {key: redact_paths(value) for key, value in data.items()}
+    if isinstance(data, list):
+        return [redact_paths(value) for value in data]
+    if isinstance(data, str) and is_host_path(data):
+        return data.rstrip("/").rsplit("/", 1)[-1] or "/"
+    return data
 
 
 BASIC_REALM = 'Basic realm="AudioHearth", charset="UTF-8"'
@@ -222,6 +275,68 @@ def client_description(headers, fallback_host: str | None) -> str:
     ip = headers.get("cf-connecting-ip") or fallback_host or "?"
     country = headers.get("cf-ipcountry")
     return f"{ip} [{country}]" if country else ip
+
+
+# Failed logins (#36). The password or link token is the whole boundary, and
+# nothing slowed a guesser down. Each denial waits DENY_DELAY_S, and a client
+# with MAX_FAILURES denials inside FAILURE_WINDOW_S gets a 429 BEFORE its
+# credentials are checked -- a lockout that still compared them would tell a
+# guesser which guess was right. A success clears the client's count.
+#
+# The client is client_key(): CF-Connecting-IP behind cloudflared, else the
+# socket peer. Unlike client_description this feeds a decision, so the same
+# caveat matters more: bound to a routable address, a client can vary that
+# header to dodge its lockout -- the per-attempt delay still applies.
+DENY_DELAY_S = 1.0
+MAX_FAILURES = 10
+FAILURE_WINDOW_S = 15 * 60
+_failures: dict = {}          # client key -> [monotonic times of recent denials]
+_failures_lock = threading.Lock()
+
+
+def client_key(headers, fallback_host: str | None) -> str:
+    return headers.get("cf-connecting-ip") or fallback_host or "?"
+
+
+def _recent(key: str, now: float) -> list:
+    times = [t for t in _failures.get(key, []) if now - t < FAILURE_WINDOW_S]
+    if times:
+        _failures[key] = times
+    else:
+        _failures.pop(key, None)
+    return times
+
+
+def locked_out(key: str, now: float = None) -> bool:
+    """Whether this client has failed too often to be checked at all."""
+    now = time.monotonic() if now is None else now
+    with _failures_lock:
+        return len(_recent(key, now)) >= MAX_FAILURES
+
+
+def retry_after(key: str, now: float = None) -> int:
+    """Seconds until the client's oldest counted failure leaves the window."""
+    now = time.monotonic() if now is None else now
+    with _failures_lock:
+        times = _recent(key, now)
+        return max(1, int(FAILURE_WINDOW_S - (now - times[0])) + 1) if times else 1
+
+
+def record_failure(key: str, now: float = None) -> None:
+    now = time.monotonic() if now is None else now
+    with _failures_lock:
+        _recent(key, now)
+        _failures.setdefault(key, []).append(now)
+        # A flood of clients must not grow this without bound: drop whole
+        # clients whose failures have all aged out.
+        if len(_failures) > 10_000:
+            for other in list(_failures):
+                _recent(other, now)
+
+
+def clear_failures(key: str) -> None:
+    with _failures_lock:
+        _failures.pop(key, None)
 
 
 def deny_with_prompt() -> bool:

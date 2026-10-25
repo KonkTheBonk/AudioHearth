@@ -9,7 +9,7 @@ import { loadSummary, summary } from "../shell.js";
 
 let root = null;
 let chapters = [];          // /api/narration/status
-let qc = null;              // the last QC pass this session (not saved on disk yet: issue #43)
+let qc = null;              // the last QC pass: this session's, else the one saved with the book (#43)
 let tts = null;             // the active backend's TTS setup, for the card tags
 let filter = "all";
 const open = new Set();     // expanded chapter labels
@@ -58,13 +58,20 @@ export async function render(container) {
 
 async function refresh() {
   try {
-    const [status, setup] = await Promise.all([
+    const [status, setup, saved] = await Promise.all([
       api("/api/narration/status"),
       api(`/api/audio/setup/${app.backend === "breeze" ? "breeze" : "tts"}`).catch(() => null),
+      qc ? null : api("/api/narration/qc-report").catch(() => null),
     ]);
     chapters = status.chapters || [];
     genericLabels = new Set(status.generic_labels || []);
     tts = setup;
+    // A pass run before a restart or reload, or by the owner for a read-only visitor.
+    const r = saved?.report;
+    if (r && !qc) {
+      const at = new Date(r.repaired_at || r.finished_at);
+      qc = { ...r, when: at.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), expanded: false };
+    }
   } catch (e) {
     root.innerHTML = html`<div class="callout warn">${I.warn}<div class="body">${e.message}</div></div>`;
     return;
@@ -93,7 +100,7 @@ function draw() {
       <div class="row" style="margin-top:10px;gap:6px" id="booth-cards">${cardTags()}</div></div>
     <div class="row">
       <button class="btn lg primary" id="gen-all" ${ready ? "" : "disabled"} title="${ready ? "" : "Every chapter that can be rendered is done"}">🎙 Generate all chapters</button>
-      <button class="btn" id="qc-run" data-ro-ok>🔍 QC pass</button>
+      <button class="btn" id="qc-run">🔍 QC pass</button>
     </div>
   </div>
   ${skippedCallout()}
@@ -365,6 +372,10 @@ on("job-event", ({ event }) => {
   });
   draw();
 });
+// Another project or backend has its own last pass (each saves one): the one
+// on screen belonged to the previous.
+on("project", () => { qc = null; });
+on("backend", () => { qc = null; });
 on("job-done", ({ kind, payload }) => {
   // Kept even while another step is showing, and taken from ANY QC job --
   // one re-attached after a reload included, not just the button's own.
