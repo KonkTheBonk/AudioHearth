@@ -570,7 +570,8 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   -> `paragraph_break = "scene"` on the next line (opens its own chunk, never stub-merged, pacing `gap_scene_break_ms`);
   other silence -> paragraph break. Chunk tuples' 4th field is therefore True/False/"scene".
 - **One way to build a chapter wav:** `narration._build_chapter_wav` -> `pacing.assemble`, for the single-chapter
-  Generate, the pooled render and Re-assemble alike (#58). `pacing.assemble`/`pacing.timeline` honour `enabled`
+  Generate, the pooled render and Re-assemble alike (#58). The result is MOVED into narration/ (`_place_chapter_wav`, #52): it was
+  copied and the copy beside the clips kept, every chapter twice; a project load removes such leftovers. `pacing.assemble`/`pacing.timeline` honour `enabled`
   (off = true butt-splice). `pacing.timeline` must stay in lockstep with `assemble` -- export marks depend on it (#74).
 - **Manifest `assembled_from`** = ordered clip hashes the chapter wav was built from; rebuild whenever the done list
   differs (#55). The manifest is written right after the reuse/relocation pre-pass, never only after synthesis.

@@ -907,6 +907,15 @@ def _switch_project(path: Path) -> dict:
                                 f"Could not switch to {path.name}: {why}. {back}")
     config.set_project(path, book_name=projects.book_of(path))
     narration.reset_voice_fingerprints()
+    # Chapter copies left by assemblies before #52 (each chapter stored twice).
+    if projects.book_of(path):
+        try:
+            freed = narration.remove_chapter_copies(series_migration._audio_trees(config.vault_path(), projects.book_of(path)))
+            if freed:
+                logging.getLogger("uvicorn.error").info(
+                    f"{path.name}: removed duplicate chapter copies, {freed / 1e9:.2f} GB freed.")
+        except OSError:
+            pass
     with _worker_push_lock:
         problems = _push_workers(path)
     if problems:

@@ -119,6 +119,33 @@ def test_with_pacing_off_every_path_keeps_the_clips_whole():
         assert chapter.read_bytes() == rendered, "re-assembly with pacing off cut the clips"
 
 
+
+def test_a_chapter_is_stored_once():
+    # #52: the assembled chapter was copied into narration/ and the copy beside
+    # the clips was never removed -- every chapter on disk twice.
+    with tb._project(_lines()) as (project, _requests):
+        chapter = _render(project)
+        leftover = narration._local_output_dir(tb.BOOK, "1") / "_full_chapter.wav"
+        assert chapter.is_file() and not leftover.exists(), "the render left its copy behind"
+        narration.reassemble_chapters(project, tb.BOOK, tb.CAST, ["1"], skip_finished=False)
+        assert chapter.is_file() and not leftover.exists(), "the re-assembly left its copy behind"
+        assert not list(chapter.parent.glob(".*.tmp")), "a temp chapter was left"
+
+
+def test_copies_left_by_older_assemblies_are_removed():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        narration_dir, clips = Path(d) / "narration", Path(d) / "out" / "narration" / "Book"
+        (narration_dir).mkdir(parents=True)
+        for label, finished in (("1", True), ("2", False)):
+            (clips / label).mkdir(parents=True)
+            (clips / label / "_full_chapter.wav").write_bytes(b"x" * 100)
+            if finished:
+                (narration_dir / f"Chapter {label}.wav").write_bytes(b"x" * 100)
+        assert narration.remove_chapter_copies([(narration_dir, clips)]) == 100
+        assert not (clips / "1" / "_full_chapter.wav").exists()
+        assert (clips / "2" / "_full_chapter.wav").exists(), "no chapter wav yet: the only copy stays"
+
 def test_a_chapter_of_silent_clips_still_assembles():
     """Pacing trims silence, so it has nothing to work with here; the render
     must still finish (spliced as-is, with a warning) rather than fail."""
