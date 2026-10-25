@@ -138,6 +138,13 @@ async def _lifespan(_app):
 
 app = FastAPI(title="AudioHearth backend", lifespan=_lifespan)
 
+
+@app.exception_handler(config.NoBookError)
+async def _no_book(request: Request, exc: config.NoBookError):
+    """A book endpoint asked with nothing loaded -- a fresh install, before its
+    first project. It answered with a 500 and a traceback (#33)."""
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # The classic UI: a developer option, never served unless asked for (see index_classic).
 CLASSIC_DIR = Path(__file__).resolve().parent / "classic"

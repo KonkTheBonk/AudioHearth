@@ -129,8 +129,13 @@ def set_project(project_dir, book_name=_KEEP) -> dict:
     return load()
 
 
+class NoBookError(RuntimeError):
+    """No project (and so no book) is loaded. A RuntimeError, as it always
+    was; the server answers it with a 400 instead of a 500 (#33)."""
+
+
 def book_name() -> str:
     name = load()["book_name"]
     if not name:
-        raise RuntimeError("No book has been ingested yet -- run /api/ingest first.")
+        raise NoBookError("No book is loaded -- open or create a project first.")
     return name
