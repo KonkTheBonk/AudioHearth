@@ -278,10 +278,13 @@ def client_description(headers, fallback_host: str | None) -> str:
 
 
 # Failed logins (#36). The password or link token is the whole boundary, and
-# nothing slowed a guesser down. Each denial waits DENY_DELAY_S, and a client
-# with MAX_FAILURES denials inside FAILURE_WINDOW_S gets a 429 BEFORE its
-# credentials are checked -- a lockout that still compared them would tell a
-# guesser which guess was right. A success clears the client's count.
+# nothing slowed a guesser down. Each denied credential waits DENY_DELAY_S,
+# and a client with MAX_FAILURES of them inside FAILURE_WINDOW_S gets a 429
+# for any credential BEFORE it is checked -- a lockout that still compared
+# them would tell a guesser which guess was right. A success clears the count.
+# A request carrying no credential is no guess: never counted, never delayed,
+# never a 429 (the desktop app's probe must keep seeing "locked", not a
+# stranger on its port).
 #
 # The client is client_key(): CF-Connecting-IP behind cloudflared, else the
 # socket peer. Unlike client_description this feeds a decision, so the same

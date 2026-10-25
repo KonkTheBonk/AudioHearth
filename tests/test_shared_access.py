@@ -10,6 +10,7 @@ holds the book. Issue #43: the QC report lived only in the job's memory.
 Temp projects root, project and state dir.
 """
 # hardening-gate: isolated
+import base64
 import json
 import os
 import sys
@@ -75,8 +76,6 @@ def test_only_host_paths_are_cut():
 
 
 def test_failed_logins_are_throttled_and_a_success_resets_the_count():
-    import base64
-
     def basic(password):
         return {"Authorization": "Basic " + base64.b64encode(f"reader:{password}".encode()).decode()}
 
@@ -93,6 +92,16 @@ def test_failed_logins_are_throttled_and_a_success_resets_the_count():
         assert locked.status_code == 429, "locked out before the credentials are looked at"
         assert int(locked.headers["Retry-After"]) > 0
         assert client.get("/api/config", headers={**other, **basic("right")}).status_code == 200, "per client"
+        bare = client.get("/api/identity", headers=guesser)
+        assert bare.status_code == 401, "no credential, no guess: the desktop's probe still sees a locked server"
+
+
+def test_requests_without_credentials_are_never_throttled():
+    with patch.object(access, "PASSWORD", "right"), patch.object(access, "DENY_DELAY_S", 5), \
+         patch.object(access, "_failures", {}):
+        for _ in range(access.MAX_FAILURES * 2):
+            assert client.get("/api/identity", headers={"cf-connecting-ip": "192.0.2.9"}).status_code == 401
+        assert access._failures == {}, "nothing counted, and the 5 s delay never ran"
 
 
 def test_a_failed_login_waits():
@@ -100,7 +109,8 @@ def test_a_failed_login_waits():
     with patch.object(access, "PASSWORD", "right"), patch.object(access, "DENY_DELAY_S", 0.3), \
          patch.object(access, "_failures", {}):
         started = time.monotonic()
-        assert client.get("/api/config", headers={"cf-connecting-ip": "192.0.2.1"}).status_code == 401
+        wrong = {"Authorization": "Basic " + base64.b64encode(b"reader:wrong").decode()}
+        assert client.get("/api/config", headers={"cf-connecting-ip": "192.0.2.1", **wrong}).status_code == 401
         assert time.monotonic() - started >= 0.3
 
 

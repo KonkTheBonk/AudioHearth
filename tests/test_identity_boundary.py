@@ -51,8 +51,10 @@ def basic(password=PASSWORD):
 @contextmanager
 def protected(password=None, token=None, read_only=True):
     # Startup cannot bind models; operational data is only a fixture response.
+    # Each case starts with no failed logins counted, and denials do not wait:
+    # these cases deny on purpose, more often than the throttle allows (#36).
     with patch.multiple(access, PASSWORD=password, USERNAME="reader", LINK_TOKEN=token,
-                        READ_ONLY=read_only, PUBLIC_HOST="shared.example"), \
+                        READ_ONLY=read_only, PUBLIC_HOST="shared.example", _failures={}, DENY_DELAY_S=0), \
             patch.multiple(server, START_MODEL_SERVERS=False, _stack_error=ERROR,
                            _stack_warning="Synthetic private warning"), \
             patch.object(server.jobs, "running", return_value=[JOB]), \

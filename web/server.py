@@ -189,15 +189,17 @@ async def _gate_request(request: Request, call_next):
     """
     started = time.monotonic()
     # Failed logins are throttled per client (#36, access.py): a locked-out
-    # client is refused before its credentials are even looked at.
+    # client is refused before its credentials are even looked at. Only a
+    # request that PRESENTS a credential is a guess: the desktop app's probe
+    # and a browser's first request carry none, and a 429 there would read as
+    # "another program holds the port".
+    credentials = (request.headers.get("authorization"), request.cookies.get(access.LINK_COOKIE),
+                   request.query_params.get(access.LINK_PARAM))
     client = access.client_key(request.headers, request.client.host if request.client else None)
-    locked = access.locked_out(client)
-    verdict = access.AUTH_DENY if locked else access.authenticate(
-        request.headers.get("authorization"),
-        request.cookies.get(access.LINK_COOKIE),
-        request.query_params.get(access.LINK_PARAM),
-    )
-    if not locked and verdict == access.AUTH_DENY:
+    presented = any(credentials)
+    locked = presented and access.locked_out(client)
+    verdict = access.AUTH_DENY if locked else access.authenticate(*credentials)
+    if presented and not locked and verdict == access.AUTH_DENY:
         access.record_failure(client)
         await asyncio.sleep(access.DENY_DELAY_S)       # async: other requests are not held up
     elif verdict in (access.AUTH_OK, access.AUTH_NEW_LINK):
