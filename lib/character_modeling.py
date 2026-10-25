@@ -2111,9 +2111,10 @@ def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool
     The name never changes: another name the profile or a note uses becomes an
     alias. Aliases and chapters grow; the description, arc and accent are
     refreshed from a fresh consolidation (it read every note) unless it has
-    nothing to say. Sex and age are kept: a fresh reading that differs is a
-    proposal -- except filling a value the character never had, while it has
-    no voice yet. Voice, design, seed, mode, archetype and enrichment fields
+    nothing to say. Sex and age are kept: a fresh reading that would cast
+    differently (cast_proposals.identity_class) is a proposal -- except
+    filling a value the character never had, while it has no voice yet. A
+    resolved age/sex disagreement stays resolved. Voice, design, seed, mode, archetype and enrichment fields
     are not in a profile at all, so they are never touched.
     A REDERIVE_KEY character takes the profile's identity as is, this once.
 
@@ -2150,6 +2151,12 @@ def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool
             if profile.get(key) not in _NO_INFO or key.endswith("_disagreement"):
                 if key in profile:
                     entry[key] = profile[key]
+            # A disagreement the user resolved (the age/sex review clears the
+            # flag) stays resolved: the frozen value is their answer, and a
+            # fresh reading that differs is a proposal below. Re-raising it from
+            # the notes made the same review return after every append.
+            if key.endswith("_disagreement") and frozen.get(key) is False and not rederive:
+                entry[key] = False
         voiced = has_voice(frozen, book_name)
         for key in IDENTITY_FIELDS:
             proposed, current = profile.get(key), frozen.get(key)
@@ -2157,9 +2164,13 @@ def freeze_merge(frozen: dict, profile: dict, member_notes: list, *, fresh: bool
                 continue
             if rederive or (current in _NO_INFO and not voiced):
                 entry[key] = proposed
-            else:
-                proposals.append({"kind": "identity", "name": name, "field": key,
-                                  "current": current, "proposed": proposed})
+                continue
+            # Only a reading that casts differently: the same bucket (or sex)
+            # reworded, or one that states no single bucket, is not a change.
+            if not cast_proposals.casts_differently(key, current, proposed):
+                continue
+            proposals.append({"kind": "identity", "name": name, "field": key,
+                              "current": current, "proposed": proposed})
     return entry, proposals
 
 

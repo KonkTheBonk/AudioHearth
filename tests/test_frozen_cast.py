@@ -349,6 +349,68 @@ def test_the_latest_reading_replaces_an_older_open_one_even_when_dismissed():
     assert [p["field"] for p in cast_proposals.open_ones(v, "book")] == ["age"], cast_proposals.open_ones(v, "book")
 
 
+# Reluctantly Isekai'd (2026-10-23): a 55-year-old reborn in a young body. Every
+# chapter append re-consolidated him, worded his age afresh, and brought back
+# both the age proposal and the age/sex review the user had already settled.
+RONALD = {"name": "Ronald", "aliases": [], "sex": "male", "age": "twenty-something-year-old", "voice_seed": 7}
+
+
+def _append(v, label, name, extra):
+    """A new chapter's note for `name`, as a crawl append and extraction add."""
+    d = v / "book" / f"Chapter {label}"
+    d.mkdir(parents=True)
+    fields = {"character": name, "aliases": [], "age": "unknown", "sex": "male", "voice_description": "v", **extra}
+    body = "\n".join(f"{k}: {json.dumps(val)}" for k, val in fields.items())
+    (d / f"{cm._safe_filename(name)}.md").write_text(f"---\n{body}\n---\nThey spoke.\n", encoding="utf-8")
+
+
+def test_a_reworded_or_mixed_age_is_not_proposed_on_every_append():
+    v = _book({"1": [("Ronald", [], {"sex": "male", "age": "young"})]}, [RONALD])
+    for label, age in [("2", "in his twenties"), ("3", "55 (previously) / 20s (current body)"),
+                       ("4", "a young adult"), ("5", "an older man trapped in a younger body")]:
+        _append(v, label, "Ronald", {"age": age})
+        cast, _ = Stubs(profile={"age": age}).run(v)
+        assert cast["Ronald"]["age"] == RONALD["age"], cast["Ronald"]["age"]
+        assert cast_proposals.read(v, "book") == [], (age, cast_proposals.read(v, "book"))
+
+
+def test_a_dismissed_age_stays_dismissed_however_it_is_worded():
+    v = _book({"1": [("Mira", [], {"age": "child"})]},
+              [{"name": "Mira", "aliases": [], "sex": "female", "age": "child", "voice_seed": 5}])
+    Stubs(profile={"age": "elderly"}).run(v)
+    proposal = cast_proposals.open_ones(v, "book")[0]
+    assert proposal["proposed"] == "elderly", proposal
+    cast_proposals.set_status(v, "book", proposal["id"], "dismissed")
+    _append(v, "2", "Mira", {"age": "an old woman", "sex": "female"})
+    Stubs(profile={"age": "an old woman"}).run(v)
+    assert cast_proposals.open_ones(v, "book") == [], cast_proposals.open_ones(v, "book")
+    _append(v, "3", "Mira", {"age": "a teenager", "sex": "female"})
+    Stubs(profile={"age": "a teenager"}).run(v)
+    assert [p["proposed"] for p in cast_proposals.open_ones(v, "book")] == ["a teenager"], "another bucket is new"
+
+
+def test_a_resolved_age_disagreement_stays_resolved_after_an_append():
+    resolved = {**RONALD, "age_disagreement": False, "age_values": ["young", "middle-aged"]}
+    unresolved = {"name": "Kell", "aliases": [], "sex": "male", "age": "adult", "voice_seed": 8}
+    v = _book({"1": [("Ronald", [], {"sex": "male", "age": "young"}), ("Kell", [], {"sex": "male", "age": "young"})],
+               "2": [("Ronald", [], {"sex": "male", "age": "middle-aged"}), ("Kell", [], {"sex": "male", "age": "old"})]},
+              [resolved, unresolved])
+    cast, _ = Stubs().run(v)
+    assert cast["Ronald"]["age_disagreement"] is False, "the user's answer stands"
+    assert cast["Kell"]["age_disagreement"] is True, "one never reviewed still follows the notes"
+
+
+def test_identity_classes():
+    age = lambda v: cast_proposals.identity_class("age", v)
+    assert [age(v) for v in ("twenty-something-year-old", "in his twenties", "55 (previously) / 20s (current body)",
+                             "adult", "young", "elderly", "a grown child")] == \
+        ["young_adult", "young_adult", None, "adult", None, "senior", "child"]
+    differs = lambda current, proposed: cast_proposals.casts_differently("age", current, proposed)
+    assert not differs("twenty-something", "in his twenties") and not differs("middle-aged", "adult")
+    assert differs("child", "adult") and differs("adult", "elderly") and differs("unknown", "adult")
+    assert cast_proposals.identity_class("sex", "female (in a male body)") is None
+    assert not cast_proposals.casts_differently("sex", "male", "Male") and cast_proposals.casts_differently("sex", "male", "female")
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

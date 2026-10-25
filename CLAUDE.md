@@ -384,8 +384,9 @@ alias with one owner; normalized_name, GENERIC_ALIASES ignored) and only the lef
 `leftovers` = B1's answer keyed by the leftovers' hash; `clusters` keeps GLOBAL note indices, frozen ones marked
 `frozen`). A frozen character is never renamed, dropped or merged; aliases/chapters grow, description/arc/accent refresh
 from a fresh consolidation, sex/age only become a proposal (`lib/cast_proposals.py`, `<LLM data>/cast_proposals.json`:
-identity / duplicate / link, open|applied|dismissed, keyed so a dismissed one is not re-proposed) -- applying them is
-what re-casts a voice. A new cluster or profile never takes a frozen name (link proposal instead).
+identity / duplicate / link, open|applied|dismissed, keyed so a dismissed one is not re-proposed; sex/age are compared and keyed by CASTING CLASS --
+`identity_class`: age bucket, coarse "adult", male/female -- never by wording: every append re-worded Ronald's age and
+re-proposed it, 2026-10-23) -- applying them is what re-casts a voice. A disagreement flag the user cleared stays False. A new cluster or profile never takes a frozen name (link proposal instead).
 `rederive_from_text` on a character = identity from the profile for one run, then cleared. characters.json order: frozen
 entries in place, then new ones. Merge keeps the voiced character by default; `adopt_voice` gives an unvoiced kept
 character the absorbed one's voice fields, `_adopt_voice_folder` its clips (import_pack job) -- a new voice name

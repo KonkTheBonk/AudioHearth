@@ -17,16 +17,22 @@ recorded here, one entry per proposal, for the Cast tab to Apply or Dismiss:
                the voiced Narrator's identity read from the book (narrator_analysis)
 
 A proposal is keyed by what it proposes, so a later run that finds the same
-thing again neither duplicates it nor reopens one the user dismissed.
+thing again neither duplicates it nor reopens one the user dismissed. For sex
+and age that is what the value means for casting (identity_class), not its
+wording: every consolidation words an age afresh, and "twenty-something" ->
+"in his twenties" -> "a 55-year-old in a 20s body" came back after each
+dismissal, on every chapter append (Reluctantly Isekai'd, 2026-10-23).
 Lives beside characters.json (LLM data); text-only, shared by both backends.
 """
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import fileio
 import vault
+import voice_instruct
 
 KINDS = ("identity", "duplicate", "link", "narrator")
 FILE = "cast_proposals.json"
@@ -48,10 +54,48 @@ def open_ones(vault_path: Path, book_name: str) -> list:
     return [p for p in read(vault_path, book_name) if p.get("status") == "open"]
 
 
+_FEMALE = re.compile(r"\b(?:female|woman|women|girl|lady|feminine)\b", re.I)
+_MALE = re.compile(r"\b(?:male|man|men|boy|masculine)\b", re.I)
+_ADULT = re.compile(r"\badult\b|\bgrown\b", re.I)
+_NOT_ADULT = re.compile(r"\bchild|\bteen|\bkid\b|\byouth\b", re.I)
+ADULT_BUCKETS = {"young_adult", "middle_aged", "senior"}
+
+
+def identity_class(field: str, value) -> "str | None":
+    """What a sex or age value means for casting: "male" / "female", or the
+    age bucket voices are cast from -- or "adult", any of the adult buckets.
+    None when the text states none, or several ("55 (previously) / 20s
+    (current body)")."""
+    text = str(value or "")
+    if field == "age":
+        bucket = voice_instruct.age_bucket_of(text)
+        if bucket or not _ADULT.search(text) or _NOT_ADULT.search(text):
+            return bucket
+        return "adult"
+    if field == "sex":
+        female, male = bool(_FEMALE.search(text)), bool(_MALE.search(text))
+        return "female" if female and not male else "male" if male and not female else None
+    return None
+
+
+def casts_differently(field: str, current, proposed) -> bool:
+    """A fresh reading worth proposing over the current value: it states one
+    class, and that class says more than the current one, or contradicts it.
+    The same bucket reworded, a reading of several, or a vaguer "adult" for a
+    middle-aged character is not; "elderly" for an "adult" is."""
+    new, old = identity_class(field, proposed), identity_class(field, current)
+    if new is None or new == old:
+        return False
+    if new == "adult":
+        return old is None or old not in ADULT_BUCKETS
+    return True
+
+
 def key(proposal: dict) -> tuple:
     kind = proposal.get("kind")
     if kind == "identity":
-        return kind, proposal.get("name"), proposal.get("field"), str(proposal.get("proposed"))
+        field, proposed = proposal.get("field"), proposal.get("proposed")
+        return kind, proposal.get("name"), field, identity_class(field, proposed) or str(proposed)
     if kind == "duplicate":
         return (kind, *sorted(proposal.get("names") or []))
     if kind == "narrator":
