@@ -370,7 +370,10 @@ Consequences worth internalising before changing anything about chapters, volume
   last unit has a `.done.json` or a script (`crawler.last_unit_has_work`); `merge_short_chapters` closes the group
   before it and never merges a trailing group back across it. No mark = the old grouping byte-for-byte. Re-detection
   carries marks like skips (`carry_skips`). A relabel (`series_migration.apply_label_map`) moves every rewrite layer
-  (patches of both scopes, events, `_covered.json`, prompt spans) -- it used to leave them under the old label.
+  (patches of both scopes, events, `_covered.json`, prompt spans) and each backend's finished flags
+  (`narration/.accepted.json`, #70) -- it used to leave them under the old label. Deleting a volume
+  (`delete_volume_artifacts`) removes the same label-keyed state (`_forget_labels`): its leftover patches refused
+  renumbering the next volume onto those labels.
 - Readers split into two kinds. Some address artifacts by label (`Chapter {label}.json`); some
   **glob** (`Chapter *.json`). A glob reader cannot tell a stranded file from a live one, and has
   historically double-counted tallies and dropped a main character. Any glob-based reader must take
