@@ -7,7 +7,7 @@ injected markup run script, and the classic UI (which rendered LLM output
 unescaped) is not served unless asked for. Issue #57: a GET's `?name=` is
 one plain book name -- `../..` made folders and read .txt excerpts outside the
 project, for a visitor holding only a read-only link. Temp projects root,
-project and state dir.
+project and state dir. Issue #33: with nothing loaded, a book endpoint is a 400.
 """
 # hardening-gate: isolated
 import json
@@ -71,6 +71,21 @@ def test_another_book_must_exist_and_the_loaded_one_still_answers():
     assert client.get("/api/book/status?name=Loaded").json()["has_text"] is True
     assert _tree() == before, sorted(set(_tree()) - set(before))
 
+
+
+def test_nothing_loaded_is_a_400_not_a_traceback():
+    # #33: a fresh install, before its first project. Six of the book GETs the
+    # interface loads answered 500 with a traceback (config.book_name()).
+    saved = config.load()
+    config.save({**saved, "book_name": None})
+    try:
+        for path in ("/api/pacing", "/api/characters", "/api/chapters", "/api/narration/status",
+                     "/api/export/status", "/api/hygiene"):
+            r = client.get(path)
+            assert r.status_code == 400, (path, r.status_code, r.text[:200])
+            assert "No book is loaded" in r.json()["detail"], (path, r.text[:200])
+    finally:
+        config.save(saved)
 
 def test_every_response_says_no_script_but_our_own():
     for path in ("/", "/api/config", "/ui/js/main.js", "/api/no-such-route", "/v2"):

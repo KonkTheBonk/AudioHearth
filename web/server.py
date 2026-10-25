@@ -9,6 +9,7 @@ replacement.
 
 Run with: uvicorn server:app --reload --app-dir web --port 8000
 """
+import asyncio
 import difflib
 import hashlib
 import json
@@ -29,7 +30,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -138,6 +139,13 @@ async def _lifespan(_app):
 
 app = FastAPI(title="AudioHearth backend", lifespan=_lifespan)
 
+
+@app.exception_handler(config.NoBookError)
+async def _no_book(request: Request, exc: config.NoBookError):
+    """A book endpoint asked with nothing loaded -- a fresh install, before its
+    first project. It answered with a 500 and a traceback (#33)."""
+    return JSONResponse({"detail": str(exc)}, status_code=400)
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # The classic UI: a developer option, never served unless asked for (see index_classic).
 CLASSIC_DIR = Path(__file__).resolve().parent / "classic"
@@ -180,13 +188,27 @@ async def _gate_request(request: Request, call_next):
     only read -- again, access.py.
     """
     started = time.monotonic()
-    verdict = access.authenticate(
-        request.headers.get("authorization"),
-        request.cookies.get(access.LINK_COOKIE),
-        request.query_params.get(access.LINK_PARAM),
-    )
+    # Failed logins are throttled per client (#36, access.py): a locked-out
+    # client is refused before its credentials are even looked at. Only a
+    # request that PRESENTS a credential is a guess: the desktop app's probe
+    # and a browser's first request carry none, and a 429 there would read as
+    # "another program holds the port".
+    credentials = (request.headers.get("authorization"), request.cookies.get(access.LINK_COOKIE),
+                   request.query_params.get(access.LINK_PARAM))
+    client = access.client_key(request.headers, request.client.host if request.client else None)
+    presented = any(credentials)
+    locked = presented and access.locked_out(client)
+    verdict = access.AUTH_DENY if locked else access.authenticate(*credentials)
+    if presented and not locked and verdict == access.AUTH_DENY:
+        access.record_failure(client)
+        await asyncio.sleep(access.DENY_DELAY_S)       # async: other requests are not held up
+    elif verdict in (access.AUTH_OK, access.AUTH_NEW_LINK):
+        access.clear_failures(client)
 
-    if verdict == access.AUTH_DENY:
+    if locked:
+        response = JSONResponse({"detail": "Too many failed attempts -- try again later."}, status_code=429,
+                                headers={"Retry-After": str(access.retry_after(client))})
+    elif verdict == access.AUTH_DENY:
         response = _unauthenticated_response()
     elif access.blocks(request.method, request.url.path):
         response = JSONResponse({"detail": access.READ_ONLY_MESSAGE}, status_code=403)
@@ -200,6 +222,8 @@ async def _gate_request(request: Request, call_next):
         response = _accept_link_token(request)
     else:
         response = await call_next(request)
+        if access.READ_ONLY:
+            response = await _without_host_paths(response)
         if verdict == access.AUTH_NEW_LINK:
             _set_link_cookie(response, request)
 
@@ -235,6 +259,23 @@ def _log_visitor(request: Request, response, verdict: str, elapsed: float) -> No
         return
     _visitor_log.info("%s %s %s -> %s (%.0fms)", who, request.method, request.url.path,
                       response.status_code, elapsed * 1000)
+
+
+async def _without_host_paths(response):
+    """A JSON response with every absolute host path cut to its last component
+    (read-only mode, #35; access.redact_paths). Anything else -- audio, pages,
+    an event stream -- passes untouched."""
+    if not response.headers.get("content-type", "").startswith("application/json"):
+        return response
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    try:
+        content = json.dumps(access.redact_paths(json.loads(body)), ensure_ascii=False).encode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        content = body
+    redacted = Response(content=content, status_code=response.status_code)
+    redacted.raw_headers = [(k, v) for k, v in response.raw_headers if k.lower() != b"content-length"] \
+        + [(b"content-length", str(len(content)).encode())]
+    return redacted
 
 
 def _unauthenticated_response():
@@ -868,6 +909,15 @@ def _switch_project(path: Path) -> dict:
                                 f"Could not switch to {path.name}: {why}. {back}")
     config.set_project(path, book_name=projects.book_of(path))
     narration.reset_voice_fingerprints()
+    # Chapter copies left by assemblies before #52 (each chapter stored twice).
+    if projects.book_of(path):
+        try:
+            freed = narration.remove_chapter_copies(series_migration._audio_trees(config.vault_path(), projects.book_of(path)))
+            if freed:
+                logging.getLogger("uvicorn.error").info(
+                    f"{path.name}: removed duplicate chapter copies, {freed / 1e9:.2f} GB freed.")
+        except OSError:
+            pass
     with _worker_push_lock:
         problems = _push_workers(path)
     if problems:
@@ -4741,8 +4791,10 @@ def repair_clip_endings(req: RepairEndingsRequest = RepairEndingsRequest()):
     import breeze_narration
 
     def run(progress_callback, cancel_event):
-        return breeze_narration.repair_clip_endings(vault, name, characters, labels, skip_finished=req.skip_finished,
-                                                    progress_callback=progress_callback, cancel_event=cancel_event)
+        result = breeze_narration.repair_clip_endings(vault, name, characters, labels, skip_finished=req.skip_finished,
+                                                      progress_callback=progress_callback, cancel_event=cancel_event)
+        qc.apply_repair(vault, name, result)       # the saved QC report says what is left
+        return result
 
     return {"job_id": _start_job(run, name, kind="repair_endings"), "chapters": len(labels)}
 
@@ -4756,8 +4808,10 @@ def narration_qc_pass():
     pass also skips audio inspection on chapters that still need rendering,
     which the per-chapter button cannot know to do.
 
-    Report only, so it is exempt from the read-only gate: it decodes
-    rendered clips and writes nothing. Still a POST because it is a job.
+    A finished pass is saved with the book (qc.save_report, #43) and read
+    back by GET /api/narration/qc-report. Not open to read-only visitors any
+    more (#37): it took the book's job lock and decoded every clip, so a link
+    could keep the book busy by clicking again; they read the saved report.
     """
     name = config.book_name()
     text = _book_text_path(name).read_text(encoding="utf-8")
@@ -4769,11 +4823,21 @@ def narration_qc_pass():
     vault = config.vault_path()
 
     def run(progress_callback, cancel_event):
-        return qc.run_pass(vault, name, text, detected, characters,
-                           progress_callback=progress_callback, cancel_event=cancel_event)
+        result = qc.run_pass(vault, name, text, detected, characters,
+                             progress_callback=progress_callback, cancel_event=cancel_event)
+        if not cancel_event.is_set():
+            qc.save_report(vault, name, result)
+        return result
 
     job_id = _start_job(run, name, kind="qc_pass")
     return {"job_id": job_id}
+
+
+@app.get("/api/narration/qc-report")
+def narration_qc_report(name: str = None):
+    """The last finished QC pass of this book's active backend, or null."""
+    name = _asked_book(name)
+    return {"report": qc.load_report(config.vault_path(), name)}
 
 
 @app.get("/api/narration/qc-checks")

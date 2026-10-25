@@ -190,5 +190,62 @@ def main() -> int:
     return 1 if failures else 0
 
 
+
+def _json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _read(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_finished_flags_follow_a_relabel():
+    # #70: the finished-chapter flags stayed under the old labels, so a
+    # renumbered chapter lost its mark. A flag already under a target label
+    # belongs to a chapter that is gone: the moved one wins.
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        _book(tmp, ["B2 1", "B3 1"])
+        sm.NARRATION_OUTPUT_ROOT = tmp / "out"
+        flags = sm._audio_trees(tmp, "Book")[0][0] / ".accepted.json"
+        _json(flags, {"B2 1": "h2", "B3 1": None, "B1 1": "gone"})
+        sm.apply_label_map(tmp, "Book", {"B2 1": "B1 1", "B3 1": "B2 1"})
+        check("finished flags renamed", _read(flags), {"B1 1": "h2", "B2 1": None})
+        _json(flags, ["B2 1", "B9 9"])                     # the original list shape
+        sm.apply_label_map(tmp, "Book", {"B2 1": "B4 1"})
+        check("list-shaped flags renamed", _read(flags), ["B4 1", "B9 9"])
+
+
+def test_removing_a_volume_then_renumbering_keeps_the_next_ones_state():
+    # #70: deleting a volume left its rewrites and label-keyed entries behind,
+    # so renumbering the next volume onto those labels either refused (a patch
+    # file "already exists") or inherited the removed chapter's state.
+    import script_enhancement as se
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d)
+        _book(tmp, ["B1 1", "B2 1"])
+        sm.NARRATION_OUTPUT_ROOT = tmp / "out"
+        accepted = se.patch_dir(tmp, "Book", "accepted", "both")
+        for label, marker in (("B1 1", "one"), ("B2 1", "two")):
+            _json(accepted / f"Chapter {label}.json", {"label": label, "marker": marker})
+        ledger = se._applied_path(tmp, "Book", "accepted", "both")
+        _json(ledger, {"B1 1": {"sha": 1}, "B2 1": {"sha": 2}})
+        covered = se._covered_path(tmp, "Book", "both")
+        _json(covered, ["B1 1", "B2 1"])
+        flags = sm._audio_trees(tmp, "Book")[0][0] / ".accepted.json"
+        _json(flags, {"B1 1": "h1", "B2 1": "h2"})
+
+        sm.delete_volume_artifacts(tmp, "Book", ["B1 1"])
+        check("removed chapter's rewrite gone", (accepted / "Chapter B1 1.json").exists(), False)
+        check("removed chapter's flag gone", _read(flags), {"B2 1": "h2"})
+        check("removed chapter's ledger entry gone", _read(ledger), {"B2 1": {"sha": 2}})
+        check("removed chapter's coverage gone", _read(covered), ["B2 1"])
+
+        sm.apply_label_map(tmp, "Book", {"B2 1": "B1 1"})     # used to refuse: the old patch was in the way
+        check("renumbered rewrite", _read(accepted / "Chapter B1 1.json"), {"label": "B1 1", "marker": "two"})
+        check("renumbered flag", _read(flags), {"B1 1": "h2"})
+        check("renumbered ledger", _read(ledger), {"B1 1": {"sha": 2}})
+
 if __name__ == "__main__":
     raise SystemExit(main())

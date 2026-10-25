@@ -19,6 +19,7 @@ import errlog
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -191,6 +192,38 @@ def _manifest_path(vault_path: Path, book_name: str, label: str) -> Path:
 
 def _chapter_wav_path(vault_path: Path, book_name: str, label: str) -> Path:
     return _narration_dir(vault_path, book_name) / f"Chapter {label}.wav"
+
+
+def _place_chapter_wav(built: Path, chapter_wav: Path) -> None:
+    """Put a freshly assembled chapter in narration/ by MOVING it (#52). It was
+    copied -- every finished chapter existed twice on disk (2.94 GB of 28 on
+    one book), and read_bytes() held the whole file in memory to do it. On one
+    filesystem the move is a rename; across two, a streamed copy. Through a
+    temp name, so a reader never meets a half-written chapter."""
+    chapter_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp = chapter_wav.with_name(f".{chapter_wav.name}.tmp")
+    shutil.move(str(built), str(tmp))
+    os.replace(tmp, chapter_wav)
+
+
+def remove_chapter_copies(trees: list) -> int:
+    """Delete the assembly copies (`_full_chapter.wav`) left beside the
+    rendered clips of chapters whose narration/ wav exists -- what books
+    assembled before #52 still hold. `trees`: [(narration dir, rendered-chunk
+    dir)] of every backend (series_migration._audio_trees). Returns bytes freed."""
+    freed = 0
+    for narration, clips in trees:
+        if not clips.is_dir():
+            continue
+        for leftover in clips.glob("*/_full_chapter.wav"):
+            if (narration / f"Chapter {leftover.parent.name}.wav").is_file():
+                try:
+                    size = leftover.stat().st_size
+                    leftover.unlink()
+                    freed += size
+                except OSError:
+                    pass
+    return freed
 
 
 def _local_output_dir(book_name: str, label: str) -> Path:
@@ -2407,8 +2440,7 @@ def _build_chapter_wav(vault_path: Path, book_name: str, label: str, units: list
         reasons = ", ".join(f"{n} {why}" for why, n in sorted(summary["gap_reasons"].items(), key=lambda kv: -kv[1]))
         progress_callback({"message": f"Chapter {label}: paced -- trimmed {summary['trimmed_seconds']:.0f}s, "
                                       f"inserted {summary['inserted_seconds']:.0f}s ({reasons})."})
-    chapter_wav.parent.mkdir(parents=True, exist_ok=True)
-    chapter_wav.write_bytes(local_chapter_wav.read_bytes())
+    _place_chapter_wav(local_chapter_wav, chapter_wav)
     return summary
 
 
@@ -2516,8 +2548,7 @@ def reassemble_chapters(vault_path: Path, book_name: str, characters: list, labe
             continue
 
         chapter_wav = _chapter_wav_path(vault_path, book_name, label)
-        chapter_wav.parent.mkdir(parents=True, exist_ok=True)
-        chapter_wav.write_bytes(target.read_bytes())
+        _place_chapter_wav(target, chapter_wav)
         _record_assembled(vault_path, book_name, label,
                           [_with_gain(_unit_hash(u), g) for u, g in zip(ordered, clip_gains)])
         reassembled.append({"label": label, "seconds": summary["seconds"],

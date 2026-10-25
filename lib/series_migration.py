@@ -217,6 +217,77 @@ def _relabel_rewrite_layers(vault_path: Path, book_name: str, label_map: dict) -
                        (narrator_analysis.directed_path(vault_path, book_name), ledger_keys)):
         if path.is_file():
             rewrite(path, edit)
+
+    def finished_flags(data):
+        # A moved flag wins over one already under its new label: that one
+        # belonged to a chapter that is gone (a removed volume, before #70's fix).
+        if isinstance(data, list):
+            return label_list(data)
+        if not isinstance(data, dict) or not any(label in label_map for label in data):
+            return False
+        moved = {label_map[label]: entry for label, entry in data.items() if label in label_map}
+        kept = {label: entry for label, entry in data.items() if label not in label_map and label not in moved}
+        data.clear()
+        data.update({**kept, **moved})
+        return True
+
+    # Each backend's finished-chapter flags (narration/.accepted.json, #70):
+    # left behind, a renumbered chapter lost its mark and Generate all went
+    # back to retrying lines that were accepted as unnarratable.
+    for narration, _ in _audio_trees(vault_path, book_name):
+        path = narration / ".accepted.json"
+        if path.is_file():
+            rewrite(path, finished_flags)
+    return changed
+
+
+def _forget_labels(vault_path: Path, book_name: str, labels: set) -> int:
+    """Drop removed units from every file that lists or keys them by label:
+    the rewrite ledgers and coverage lists, the narrator's readings and
+    directed chapters, and each backend's finished flags. Returns how many
+    files changed. Left in place, they belonged to the next volume renumbered
+    onto those labels."""
+    changed = 0
+
+    def edit(path: Path, drop) -> None:
+        nonlocal changed
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if drop(data):
+            fileio.atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
+            changed += 1
+
+    def keys(data):
+        if not isinstance(data, dict) or not labels & set(data):
+            return False
+        for label in labels & set(data):
+            del data[label]
+        return True
+
+    def entries(data):
+        if isinstance(data, list):
+            if not labels & set(x for x in data if isinstance(x, str)):
+                return False
+            data[:] = [x for x in data if x not in labels]
+            return True
+        return keys(data)
+
+    def readings(data):
+        return isinstance(data, dict) and keys(data.get("readings"))
+
+    files = []
+    for scope in script_enhancement.SCOPES:
+        files.append((script_enhancement._covered_path(vault_path, book_name, scope), entries))
+        for state in ("accepted", "pending"):
+            files.append((script_enhancement._applied_path(vault_path, book_name, state, scope), keys))
+    files += [(narrator_analysis.path(vault_path, book_name), readings),
+              (narrator_analysis.directed_path(vault_path, book_name), keys)]
+    files += [(narration / ".accepted.json", entries) for narration, _ in _audio_trees(vault_path, book_name)]
+    for path, drop in files:
+        if path.is_file():
+            edit(path, drop)
     return changed
 
 
@@ -300,6 +371,10 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
             targets += [narration / f"Chapter {label}.manifest.json",
                         narration / f"Chapter {label}.wav",
                         clips / label]
+        # Its rewrites too (#70): left behind, they were a "target already
+        # exists" conflict that refused renumbering the next volume onto
+        # these labels.
+        targets += [layer / f"Chapter {label}.json" for layer in _rewrite_layer_dirs(vault_path, book_name)]
         for t in targets:
             if t.is_dir():
                 shutil.rmtree(t, ignore_errors=True)
@@ -307,6 +382,7 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
             elif t.exists():
                 t.unlink(missing_ok=True)
                 removed += 1
+    removed += _forget_labels(vault_path, book_name, set(labels))
     if progress_callback:
         progress_callback({"message": f"Deleted {removed} artifact(s) for {len(labels)} chapter(s)."})
     return {"removed": removed}

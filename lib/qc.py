@@ -26,12 +26,15 @@ confirmed positives, so acting on it automatically would pay for false
 positives invisibly.
 """
 import difflib
+import json
+from datetime import datetime, timezone
 
 import audio_backend
 import audio_qc
 import clip_ending
 import validation
 import character_modeling
+import fileio
 import narration
 
 
@@ -412,3 +415,65 @@ def run_pass(vault_path, book_name: str, text: str, chapters: list, characters: 
     report(f"QC pass done: {summary['clean']} clean, {summary['flagged']} with problems, "
            f"{summary['informational']} with notes only.")
     return {"summary": summary, "chapters": results, "checks": describe()}
+
+
+# The last finished pass, per book and per backend (#43): it decodes the whole
+# book, and lived only in the job's memory -- a restart, routine here, threw
+# it away. Also what a read-only visitor reads: they cannot start a pass.
+REPORT_FILE = "qc-report.json"
+
+
+def report_path(vault_path, book_name: str):
+    return narration._narration_dir(vault_path, book_name) / REPORT_FILE
+
+
+def save_report(vault_path, book_name: str, result: dict) -> None:
+    path = report_path(vault_path, book_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fileio.atomic_write_text(path, json.dumps({**result, "finished_at": datetime.now(timezone.utc).isoformat()},
+                                              indent=2, ensure_ascii=False))
+
+
+def load_report(vault_path, book_name: str) -> "dict | None":
+    try:
+        data = json.loads(report_path(vault_path, book_name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("chapters"), list) else None
+
+
+def _recount(report: dict) -> None:
+    """The summary's counts after chapters' problems changed (the interface's
+    recountQc, kept in step with it)."""
+    chapters, summary = report["chapters"], report.setdefault("summary", {})
+    flagged = [c for c in chapters if any(p.get("severity") == "warn" for p in c.get("problems", []))]
+    notes = [c for c in chapters if c.get("problems") and c not in flagged]
+    summary["flagged"], summary["informational"] = len(flagged), len(notes)
+    summary["clean"] = summary.get("chapters", len(chapters)) - len(flagged) - len(notes) - (summary.get("excluded_finished") or 0)
+    summary["by_check"] = {check: sum(1 for c in chapters for p in c.get("problems", []) if p.get("check") == check)
+                           for check in summary.get("by_check") or {}}
+
+
+def apply_repair(vault_path, book_name: str, repair: dict) -> bool:
+    """A finished clip-endings repair, applied to the saved report the way the
+    interface applies it to the one on screen: each chapter's clip_endings
+    finding becomes the clips that are still noisy, if any. Returns whether a
+    report was updated."""
+    report = load_report(vault_path, book_name)
+    if report is None or repair.get("cancelled"):
+        return False
+    kept = repair.get("kept") or []
+    for chapter in report["chapters"]:
+        problems = chapter.get("problems") or []
+        old = next((p for p in problems if p.get("check") == "clip_endings"), None)
+        problems = [p for p in problems if p.get("check") != "clip_endings"]
+        still = [k for k in kept if k.get("label") == chapter.get("label")]
+        if old and still:
+            problems.append({**old, "kept": True, "count": len(still), "items": still,
+                             "detail": f"{len(still)} clip(s) still end in noise on every seed tried"})
+        chapter["problems"] = problems
+    _recount(report)
+    path = report_path(vault_path, book_name)
+    fileio.atomic_write_text(path, json.dumps({**report, "repaired_at": datetime.now(timezone.utc).isoformat()},
+                                              indent=2, ensure_ascii=False))
+    return True

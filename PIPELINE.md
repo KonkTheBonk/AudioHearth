@@ -117,7 +117,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 **The established cast is frozen.** Every character already in the cast keeps its name, voice, sex and age through any re-extraction.
 - Its notes are assigned to it first, without the model: notes its page already lists, and notes whose name or alias is unambiguously its own.
 - A run only grows a frozen character: new names become aliases, and chapters and description are added. It is never renamed, merged or dropped.
-- What a run would have changed beyond that is a **proposal** on the Cast tab: a different sex or age (applying it re-casts the voice), two characters that look like one person, or a new character that looks like an existing one. Apply, Merge or Dismiss; a dismissed proposal stays dismissed.
+- What a run would have changed beyond that is a **proposal** on the Cast tab: a sex or age that would cast differently -- another age group, not the same age reworded (applying it re-casts the voice), two characters that look like one person, or a new character that looks like an existing one. Apply, Merge or Dismiss; a dismissed proposal stays dismissed, however a later run words it. An age/sex disagreement you settled in the review stays settled when chapters are added.
 - "Re-derive from text" unfreezes one character's age, sex and description for the next extraction only.
 
 **Phase B1: one person, many names.**

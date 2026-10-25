@@ -370,7 +370,10 @@ Consequences worth internalising before changing anything about chapters, volume
   last unit has a `.done.json` or a script (`crawler.last_unit_has_work`); `merge_short_chapters` closes the group
   before it and never merges a trailing group back across it. No mark = the old grouping byte-for-byte. Re-detection
   carries marks like skips (`carry_skips`). A relabel (`series_migration.apply_label_map`) moves every rewrite layer
-  (patches of both scopes, events, `_covered.json`, prompt spans) -- it used to leave them under the old label.
+  (patches of both scopes, events, `_covered.json`, prompt spans) and each backend's finished flags
+  (`narration/.accepted.json`, #70) -- it used to leave them under the old label. Deleting a volume
+  (`delete_volume_artifacts`) removes the same label-keyed state (`_forget_labels`): its leftover patches refused
+  renumbering the next volume onto those labels.
 - Readers split into two kinds. Some address artifacts by label (`Chapter {label}.json`); some
   **glob** (`Chapter *.json`). A glob reader cannot tell a stranded file from a live one, and has
   historically double-counted tallies and dropped a main character. Any glob-based reader must take
@@ -384,8 +387,9 @@ alias with one owner; normalized_name, GENERIC_ALIASES ignored) and only the lef
 `leftovers` = B1's answer keyed by the leftovers' hash; `clusters` keeps GLOBAL note indices, frozen ones marked
 `frozen`). A frozen character is never renamed, dropped or merged; aliases/chapters grow, description/arc/accent refresh
 from a fresh consolidation, sex/age only become a proposal (`lib/cast_proposals.py`, `<LLM data>/cast_proposals.json`:
-identity / duplicate / link, open|applied|dismissed, keyed so a dismissed one is not re-proposed) -- applying them is
-what re-casts a voice. A new cluster or profile never takes a frozen name (link proposal instead).
+identity / duplicate / link, open|applied|dismissed, keyed so a dismissed one is not re-proposed; sex/age are compared and keyed by CASTING CLASS --
+`identity_class`: age bucket, coarse "adult", male/female -- never by wording: every append re-worded Ronald's age and
+re-proposed it, 2026-10-23) -- applying them is what re-casts a voice. A disagreement flag the user cleared stays False. A new cluster or profile never takes a frozen name (link proposal instead).
 `rederive_from_text` on a character = identity from the profile for one run, then cleared. characters.json order: frozen
 entries in place, then new ones. Merge keeps the voiced character by default; `adopt_voice` gives an unvoiced kept
 character the absorbed one's voice fields, `_adopt_voice_folder` its clips (import_pack job) -- a new voice name
@@ -566,7 +570,8 @@ invisibly in a running server, and long jobs are exactly where that hurts.
   -> `paragraph_break = "scene"` on the next line (opens its own chunk, never stub-merged, pacing `gap_scene_break_ms`);
   other silence -> paragraph break. Chunk tuples' 4th field is therefore True/False/"scene".
 - **One way to build a chapter wav:** `narration._build_chapter_wav` -> `pacing.assemble`, for the single-chapter
-  Generate, the pooled render and Re-assemble alike (#58). `pacing.assemble`/`pacing.timeline` honour `enabled`
+  Generate, the pooled render and Re-assemble alike (#58). The result is MOVED into narration/ (`_place_chapter_wav`, #52): it was
+  copied and the copy beside the clips kept, every chapter twice; a project load removes such leftovers. `pacing.assemble`/`pacing.timeline` honour `enabled`
   (off = true butt-splice). `pacing.timeline` must stay in lockstep with `assemble` -- export marks depend on it (#74).
 - **Manifest `assembled_from`** = ordered clip hashes the chapter wav was built from; rebuild whenever the done list
   differs (#55). The manifest is written right after the reuse/relocation pre-pass, never only after synthesis.
