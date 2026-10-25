@@ -354,6 +354,29 @@ def test_an_answer_of_narrator_is_rejected():
     assert out["resolved"] == {}, out["resolved"]
 
 
+
+def test_a_label_answered_two_ways_in_one_unit_is_reported():
+    # #27, the JAILOR case: two lines resolved, four declined, in one chapter.
+    todo = [{"unit": "Book 1 28-29", "index": i, "speaker": "JAILOR"} for i in (182, 186, 188, 190)] + \
+           [{"unit": "Book 1 28-29", "index": 200, "speaker": "GUARD"},
+            {"unit": "Book 1 30", "index": 5, "speaker": "JAILOR"},
+            {"unit": "Book 1 31", "index": 7, "speaker": "CREW MEMBER"},
+            {"unit": "Book 1 31", "index": 9, "speaker": "CREW MEMBER"}]
+    resolved = {("Book 1 28-29", 182): ("The Elite Soldier", "JAILOR"),
+                ("Book 1 28-29", 186): ("The Elite Soldier", "JAILOR"),
+                ("Book 1 30", 5): ("The Elite Soldier", "JAILOR"),
+                ("Book 1 31", 7): ("Barrett", "CREW MEMBER")}
+    choices = [{"unit": "Book 1 31", "index": 9, "label": "CREW MEMBER", "options": []}]
+    found = sr.splits(todo, resolved, choices)
+    assert found == [
+        {"unit": "Book 1 28-29", "label": "JAILOR", "lines": [
+            {"index": 182, "name": "The Elite Soldier"}, {"index": 186, "name": "The Elite Soldier"},
+            {"index": 188, "name": None}, {"index": 190, "name": None}]},
+        {"unit": "Book 1 31", "label": "CREW MEMBER", "lines": [{"index": 7, "name": "Barrett"}, {"index": 9, "name": "?"}]},
+    ], found
+    agreed = sr.splits(todo[:2], resolved, [])
+    assert agreed == [], "every line the same way is not a split"
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

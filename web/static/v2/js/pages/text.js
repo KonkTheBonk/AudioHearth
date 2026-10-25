@@ -864,15 +864,23 @@ function proposalCard() {
   const r = speakers.proposal;
   if (!r) return "";
   const rows = r.resolved_keys || [], choices = r.choices || [], open = r.unresolved || [];
+  // A label that came back two ways in one chapter (#27): applied as is, one
+  // speaker gets two voices in one conversation -- or the label covers two people.
+  const splits = r.splits || [];
+  const split = new Set(splits.map(x => `${x.unit}\u0000${x.label}`));
+  const outcome = n => n === null ? "generic voice" : n === "?" ? "undecided" : n;
   if (!rows.length && !choices.length) {
     return html`<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">Nothing could be identified with confidence. ${open.length} labels stay on the generic-voice path -- the intended outcome when a passage doesn't say who is speaking.</div></div>`;
   }
   return html`<div class="card" style="margin-bottom:16px">
     <div class="card-head"><h2>Proposal</h2><span class="sub">dry run · ${rows.length} identified${choices.length ? `, ${choices.length} narrowed to a shortlist` : ""}, ${open.length} left as they are -- nothing is written yet</span><span class="spacer"></span>
       <button class="btn sm ghost" data-ro-ok id="resolve-none">Untick all</button><button class="btn sm primary" id="resolve-apply">Apply selected</button></div>
+    ${splits.length ? html`<div class="callout warn" style="margin:12px 16px 0">${I.warn}<div class="body"><b>${splits.length} label${splits.length === 1 ? "" : "s"} came back two ways in one chapter.</b>
+      Applied as is, one speaker gets more than one voice in the same scene -- unless the label really covers two people. Check these, then untick or pick for the rest.
+      ${splits.map(x => html`<div class="small" style="margin-top:4px"><b>${x.label}</b> <span class="muted">in ${x.unit}:</span> ${joinHtml(x.lines.map(l => html`#${l.index} ${outcome(l.name)}`), ", ")}</div>`)}</div></div>` : ""}
     <table class="t"><thead><tr><th style="width:40px"></th><th style="width:120px">Unit</th><th style="width:70px">Line</th><th>Label</th><th>Proposed</th></tr></thead>
       <tbody>${rows.map(([unit, line, name, label]) => html`<tr><td><input type="checkbox" class="cb" data-pick-unit="${unit}" data-pick-line="${line}" data-pick-name="${name}" checked></td>
-        <td class="mono small muted">${unit}</td><td class="mono small muted">#${line}</td><td class="muted">${label}</td><td><b>${name}</b></td></tr>`)}</tbody></table>
+        <td class="mono small muted">${unit}</td><td class="mono small muted">#${line}</td><td class="muted">${label}${split.has(`${unit}\u0000${label}`) ? html` <span class="tag warn">split</span>` : ""}</td><td><b>${name}</b></td></tr>`)}</tbody></table>
     ${choices.length ? html`<div class="card-pad" style="border-top:1px solid var(--border)"><b>Undecided</b> <span class="small muted">-- pick one, or leave all unpicked to keep the generic voice</span>
       ${choices.map((c, n) => html`<div class="qc-row" style="margin-top:6px"><b>${c.label}</b><span class="small muted">line #${c.index} of ${c.unit}</span>
         ${c.options.map(o => html`<button class="chip-val" data-choice="${n}" data-pick-unit="${c.unit}" data-pick-line="${c.index}" data-pick-name="${o.name}">${o.name}${o.confidence != null ? ` ${o.confidence}%` : ""}</button>`)}

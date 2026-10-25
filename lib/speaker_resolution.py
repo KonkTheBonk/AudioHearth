@@ -587,4 +587,27 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
     return {"resolved": {f"{u}#{i}": n for (u, i), (n, _lbl) in resolved.items()},
             "resolved_keys": [[u, i, n, lbl] for (u, i), (n, lbl) in resolved.items()],
             "choices": sorted(choices, key=lambda c: (c["label"], c["index"])),
-            "unresolved": still, "changed": changed}
+            "unresolved": still, "changed": changed,
+            "splits": splits(todo, resolved, choices)}
+
+
+def splits(todo: list, resolved: dict, choices: list) -> list:
+    """Labels that came back two ways inside one unit: [{"unit", "label",
+    "lines": [{"index", "name"}]}], name None for a line left to the generic
+    voice and "?" for one waiting on a shortlist pick (#27).
+
+    Every line is asked on its own, deliberately -- it is how CREW MEMBER
+    became Barrett on two lines and Smit on a third. The price: JAILOR came
+    back as The Elite Soldier on two lines and undecided on four, and applying
+    that gives one person two voices in one conversation. The review listed
+    lines one by one, so nothing showed it. A label that really covers two
+    speakers is a split too; either way it is worth a look."""
+    pending = {(c["unit"], c["index"]) for c in choices}
+    groups = {}
+    for o in todo:
+        key = (o["unit"], o["index"])
+        name = resolved[key][0] if key in resolved else "?" if key in pending else None
+        groups.setdefault((o["unit"], o["speaker"]), []).append({"index": o["index"], "name": name})
+    return [{"unit": unit, "label": label, "lines": sorted(lines, key=lambda l: l["index"])}
+            for (unit, label), lines in sorted(groups.items())
+            if len({l["name"] for l in lines}) > 1]
