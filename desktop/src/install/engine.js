@@ -48,20 +48,24 @@ function osFamily(osRelease) {
 const NVIDIA_REPO = {
   fedora: ["curl -s -L https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo | sudo tee /etc/yum.repos.d/nvidia-container-toolkit.repo",
     "sudo dnf install -y nvidia-container-toolkit"],
-  arch: ["sudo pacman -S --needed nvidia-container-toolkit"],
+  arch: ["sudo pacman -Syu --needed nvidia-container-toolkit"],
   debian: ["curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg",
     "curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list",
     "sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit"],
 };
+// Every install refreshes the package lists first: `pacman -S` on stale lists
+// asks the mirrors for versions they no longer have (404s on a friend's
+// CachyOS, 2026-10-16), and `apt-get install` on a fresh system finds nothing.
+// `-Syu` on Arch, since a partial upgrade is unsupported there.
 const INSTALL = {
-  podman: { fedora: ["sudo dnf install -y podman podman-compose"], arch: ["sudo pacman -S --needed podman podman-compose"],
-    debian: ["sudo apt-get install -y podman podman-compose"] },
-  "podman-compose": { fedora: ["sudo dnf install -y podman-compose"], arch: ["sudo pacman -S --needed podman-compose"],
-    debian: ["sudo apt-get install -y podman-compose"] },
+  podman: { fedora: ["sudo dnf install -y podman podman-compose"], arch: ["sudo pacman -Syu --needed podman podman-compose"],
+    debian: ["sudo apt-get update && sudo apt-get install -y podman podman-compose"] },
+  "podman-compose": { fedora: ["sudo dnf install -y podman-compose"], arch: ["sudo pacman -Syu --needed podman-compose"],
+    debian: ["sudo apt-get update && sudo apt-get install -y podman-compose"] },
   docker: { fedora: ["sudo dnf install -y dnf-plugins-core",
     "sudo dnf config-manager addrepo --from-repofile=https://download.docker.com/linux/fedora/docker-ce.repo",
     "sudo dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin"],
-  arch: ["sudo pacman -S --needed docker docker-compose"], debian: ["sudo apt-get install -y docker.io docker-compose-v2"] },
+  arch: ["sudo pacman -Syu --needed docker docker-compose"], debian: ["sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2"] },
 };
 const GENERIC = "See your distribution's documentation for this package.";
 
@@ -186,8 +190,8 @@ async function check(engine, cards, env = defaultEnv, options = {}) {
     const compose = await env.run("docker", ["compose", "version"], { timeoutMs: 15000 });
     if (compose.code !== 0) {
       problems.push(problem("docker-compose", "Docker Compose is not installed", "",
-        commands({ fedora: ["sudo dnf install -y docker-compose-plugin"], arch: ["sudo pacman -S --needed docker-compose"],
-          debian: ["sudo apt-get install -y docker-compose-v2"] }, family)));
+        commands({ fedora: ["sudo dnf install -y docker-compose-plugin"], arch: ["sudo pacman -Syu --needed docker-compose"],
+          debian: ["sudo apt-get update && sudo apt-get install -y docker-compose-v2"] }, family)));
     }
   } else {
     throw new Error(`Unknown engine ${engine}`);
