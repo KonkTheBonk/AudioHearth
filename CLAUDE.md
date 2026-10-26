@@ -376,6 +376,10 @@ Consequences worth internalising before changing anything about chapters, volume
   (`narration/.accepted.json`, #70) -- it used to leave them under the old label. Deleting a volume
   (`delete_volume_artifacts`) removes the same label-keyed state (`_forget_labels`): its leftover patches refused
   renumbering the next volume onto those labels.
+- **Audio under old labels is REPORTED, never swept** (`lib/stranded_audio.py`, #53; Import step callout -> Review,
+  GET /api/audio/leftovers, POST .../remove {items: [{backend, label}]}): rendered folders and narration/ chapter files
+  whose label is not a live unit (skipped chapters' units count as live; `_`/`.` folders such as `_pooled` are never
+  listed), removed per engine and label only on request, judged again at removal, under the book hold.
 - Readers split into two kinds. Some address artifacts by label (`Chapter {label}.json`); some
   **glob** (`Chapter *.json`). A glob reader cannot tell a stranded file from a live one, and has
   historically double-counted tallies and dropped a main character. Any glob-based reader must take

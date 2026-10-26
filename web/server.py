@@ -73,6 +73,7 @@ import scene_chunking
 import script_enhancement
 import seed_registry
 import series_migration
+import stranded_audio
 import seed_vc
 import speaker_matching
 import speaker_resolution
@@ -4797,6 +4798,47 @@ def repair_clip_endings(req: RepairEndingsRequest = RepairEndingsRequest()):
         return result
 
     return {"job_id": _start_job(run, name, kind="repair_endings"), "chapters": len(labels)}
+
+
+def _live_unit_labels(name: str) -> set:
+    """Every unit label the book has now, those hidden by skipped chapters
+    included (their audio is still theirs). Empty without a text or chapters."""
+    path = _book_text_path(name)
+    chapters = _read_chapters(name)
+    if not path.is_file() or not chapters:
+        return set()
+    return {u["label"] for u in series_migration._every_unit(path.read_text(encoding="utf-8"), chapters)}
+
+
+@app.get("/api/audio/leftovers")
+def audio_leftovers(name: str = None):
+    """Rendered audio under chapter labels the book no longer has (#53), per
+    backend, largest first -- a report; removing is the POST below."""
+    name = _asked_book(name)
+    items = stranded_audio.find(config.vault_path(), name, _live_unit_labels(name))
+    return {"items": items, "bytes": sum(i["bytes"] for i in items)}
+
+
+class LeftoverKey(BaseModel):
+    backend: str
+    label: str
+
+
+class LeftoversRemove(BaseModel):
+    items: list[LeftoverKey]
+
+
+@app.post("/api/audio/leftovers/remove")
+def remove_audio_leftovers(req: LeftoversRemove):
+    """Delete the listed leftovers, judged again now (stranded_audio.remove).
+    Holds the book: a render writes into these trees."""
+    name = config.book_name()
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        result = stranded_audio.remove(config.vault_path(), name, _live_unit_labels(name),
+                                       {(i.backend, i.label) for i in req.items})
+    logging.getLogger("uvicorn.error").info(
+        f"{name}: removed leftover audio under {result['removed']} old label(s), {result['bytes'] / 1e9:.2f} GB.")
+    return result
 
 
 @app.post("/api/narration/qc-pass")
