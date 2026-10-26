@@ -758,6 +758,17 @@ def _exclusive(what: str):
         raise HTTPException(409, str(e))
 
 
+@contextmanager
+def _hold_book(name: str, message: str):
+    """jobs.hold_book() as an HTTP answer: 409 with `message` (the endpoint's
+    own wording) when a job runs for the book, or what else holds it."""
+    try:
+        with jobs.hold_book(name, "a change to the book"):
+            yield
+    except jobs.BookBusyError as e:
+        raise HTTPException(409, message if "A job is running" in str(e) else str(e))
+
+
 def _apply_project_files(path) -> tuple:
     """Write `path`'s LLM and TTS/seed-vc setups -- presets, links,
     endpoints.json -- without touching a container. Returns (extra services
@@ -2016,46 +2027,45 @@ def apply_hygiene(req: HygieneApply):
     for a series and are derivable from the per-volume pieces.
     """
     name = config.book_name()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
-    if _book_has_downstream_work(name):
-        raise HTTPException(409, get_hygiene(name)["blocked_reason"])
-    if not req.rules:
-        raise HTTPException(400, "No cleanup rules selected.")
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        if _book_has_downstream_work(name):
+            raise HTTPException(409, get_hygiene(name)["blocked_reason"])
+        if not req.rules:
+            raise HTTPException(400, "No cleanup rules selected.")
 
-    unknown = [r for r in req.rules if r not in text_hygiene.RULES_BY_ID and r != text_hygiene.WATERMARK_RULE_ID]
-    if unknown:
-        raise HTTPException(400, f"Unknown cleanup rule(s): {', '.join(unknown)}")
+        unknown = [r for r in req.rules if r not in text_hygiene.RULES_BY_ID and r != text_hygiene.WATERMARK_RULE_ID]
+        if unknown:
+            raise HTTPException(400, f"Unknown cleanup rule(s): {', '.join(unknown)}")
 
-    volumes = _read_volumes(name)
-    pieces = _volume_source_texts(name, volumes)
-    watermark_lines = _read_watermark_lines(name)
+        volumes = _read_volumes(name)
+        pieces = _volume_source_texts(name, volumes)
+        watermark_lines = _read_watermark_lines(name)
 
-    totals, cleaned = {}, []
-    for piece in pieces:
-        piece, applied = text_hygiene.apply(piece, [r for r in req.rules if r != text_hygiene.WATERMARK_RULE_ID])
-        if text_hygiene.WATERMARK_RULE_ID in req.rules:
-            piece, removed = text_hygiene.apply_watermark(piece, watermark_lines)
-            applied[text_hygiene.WATERMARK_RULE_ID] = removed
-        for rule, n in applied.items():
-            totals[rule] = totals.get(rule, 0) + n
-        cleaned.append(piece)
+        totals, cleaned = {}, []
+        for piece in pieces:
+            piece, applied = text_hygiene.apply(piece, [r for r in req.rules if r != text_hygiene.WATERMARK_RULE_ID])
+            if text_hygiene.WATERMARK_RULE_ID in req.rules:
+                piece, removed = text_hygiene.apply_watermark(piece, watermark_lines)
+                applied[text_hygiene.WATERMARK_RULE_ID] = removed
+            for rule, n in applied.items():
+                totals[rule] = totals.get(rule, 0) + n
+            cleaned.append(piece)
 
-    # Empty chapters map => _rebuild_book emits no chapters, which is the
-    # intent: they're being invalidated, not carried over.
-    combined, _, rebuilt, _ = _rebuild_book(name, volumes, cleaned, {})
-    fileio.atomic_write_text(_book_text_path(name), combined)
-    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(rebuilt, indent=2))
-    _book_chapters_path(name).unlink(missing_ok=True)
+        # Empty chapters map => _rebuild_book emits no chapters, which is the
+        # intent: they're being invalidated, not carried over.
+        combined, _, rebuilt, _ = _rebuild_book(name, volumes, cleaned, {})
+        fileio.atomic_write_text(_book_text_path(name), combined)
+        fileio.atomic_write_text(_book_volumes_path(name), json.dumps(rebuilt, indent=2))
+        _book_chapters_path(name).unlink(missing_ok=True)
 
-    return {
-        "book_name": name,
-        "applied": totals,
-        "chapters_cleared": True,
-        "word_count": len(combined.split()),
-        "volumes": rebuilt,
-        **_hygiene_report(name, combined),
-    }
+        return {
+            "book_name": name,
+            "applied": totals,
+            "chapters_cleared": True,
+            "word_count": len(combined.split()),
+            "volumes": rebuilt,
+            **_hygiene_report(name, combined),
+        }
 
 
 # -- model server addresses (Import -> Advanced) ------------------------------
@@ -2634,32 +2644,30 @@ def detect_volume_chapters(volume: int, verify: bool = False, reasoning_effort: 
     entry = next((v for v in volumes if (v.get("volume") or 1) == volume), None)
     if entry is None:
         raise HTTPException(404, f"This project has no book {volume}.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        text = _book_text_path(name).read_text(encoding="utf-8")
+        all_chapters = _read_chapters(name)
 
-    text = _book_text_path(name).read_text(encoding="utf-8")
-    all_chapters = _read_chapters(name)
+        series_migration.backup_shared_files(config.vault_path(), name)
+        old_labels = series_migration.volume_labels(text, all_chapters, volume)
+        series_migration.delete_volume_artifacts(config.vault_path(), name, old_labels)
 
-    series_migration.backup_shared_files(config.vault_path(), name)
-    old_labels = series_migration.volume_labels(text, all_chapters, volume)
-    series_migration.delete_volume_artifacts(config.vault_path(), name, old_labels)
+        piece = text[entry["char_start"]:entry["char_end"]]
+        detected = chapters.build_chapters(piece) or chapters.detect_fixed_size_chapters(piece)
+        issues = chapters.verify_with_llm(detected, reasoning_effort=reasoning_effort) if (verify and detected) else []
 
-    piece = text[entry["char_start"]:entry["char_end"]]
-    detected = chapters.build_chapters(piece) or chapters.detect_fixed_size_chapters(piece)
-    issues = chapters.verify_with_llm(detected, reasoning_effort=reasoning_effort) if (verify and detected) else []
+        kept = [c for c in all_chapters if (c.get("volume") or 1) != volume]
+        rebased = _rebase_chapters(detected, entry["char_start"], volume, len(text))
+        merged = character_modeling.carry_skips(all_chapters, sorted(kept + rebased, key=lambda c: c["start"]))
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged, indent=2))
 
-    kept = [c for c in all_chapters if (c.get("volume") or 1) != volume]
-    rebased = _rebase_chapters(detected, entry["char_start"], volume, len(text))
-    merged = character_modeling.carry_skips(all_chapters, sorted(kept + rebased, key=lambda c: c["start"]))
-    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged, indent=2))
+        updated = [{**v, "chapter_start": rebased[0]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_start"),
+                    "chapter_end": rebased[-1]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_end")}
+                   for v in volumes]
+        fileio.atomic_write_text(_book_volumes_path(name), json.dumps(updated, indent=2))
 
-    updated = [{**v, "chapter_start": rebased[0]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_start"),
-                "chapter_end": rebased[-1]["index"] if rebased and (v.get("volume") or 1) == volume else v.get("chapter_end")}
-               for v in volumes]
-    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(updated, indent=2))
-
-    return {"book_name": name, "volume": volume, "chapters": merged, "volumes": updated,
-            "detected": len(detected), "dropped_chapters": len(old_labels), "issues": issues}
+        return {"book_name": name, "volume": volume, "chapters": merged, "volumes": updated,
+                "detected": len(detected), "dropped_chapters": len(old_labels), "issues": issues}
 
 
 @app.delete("/api/volumes/{volume}")
@@ -2679,18 +2687,16 @@ def remove_volume(volume: int):
         raise HTTPException(400, "A project needs at least one book -- can't remove the only one.")
     if not any((v.get("volume") or 1) == volume for v in volumes):
         raise HTTPException(404, f"This project has no book {volume}.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        series_migration.backup_shared_files(config.vault_path(), name)
+        text = _book_text_path(name).read_text(encoding="utf-8")
+        labels = series_migration.volume_labels(text, _read_chapters(name), volume)
+        series_migration.delete_volume_artifacts(config.vault_path(), name, labels)
 
-    series_migration.backup_shared_files(config.vault_path(), name)
-    text = _book_text_path(name).read_text(encoding="utf-8")
-    labels = series_migration.volume_labels(text, _read_chapters(name), volume)
-    series_migration.delete_volume_artifacts(config.vault_path(), name, labels)
-
-    keep = [v for v in volumes if (v.get("volume") or 1) != volume]
-    texts = _volume_source_texts(name, keep)
-    result = _apply_volume_change(name, keep, texts, drop_volume=volume)
-    return {"book_name": name, "removed_volume": volume, "removed_chapters": len(labels), **result}
+        keep = [v for v in volumes if (v.get("volume") or 1) != volume]
+        texts = _volume_source_texts(name, keep)
+        result = _apply_volume_change(name, keep, texts, drop_volume=volume)
+        return {"book_name": name, "removed_volume": volume, "removed_chapters": len(labels), **result}
 
 
 @app.post("/api/volumes/{volume}/replace")
@@ -2705,57 +2711,55 @@ def replace_volume(volume: int, file: UploadFile, title: str = Form(None)):
     volumes = _read_volumes(name)
     if not any((v.get("volume") or 1) == volume for v in volumes):
         raise HTTPException(404, f"This project has no book {volume}.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        upload_dir = _book_dir(name) / "_uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        dest = upload_dir / Path(file.filename).name
+        with dest.open("wb") as f:
+            shutil.copyfileobj(file.file, f)
+        new_text, native_chapters, watermark_lines = _convert_upload(dest)
+        if not new_text.strip():
+            raise HTTPException(400, f"{dest.name} converted to empty text.")
+        _write_watermark_lines(name, watermark_lines, merge=True)
 
-    upload_dir = _book_dir(name) / "_uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = upload_dir / Path(file.filename).name
-    with dest.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
-    new_text, native_chapters, watermark_lines = _convert_upload(dest)
-    if not new_text.strip():
-        raise HTTPException(400, f"{dest.name} converted to empty text.")
-    _write_watermark_lines(name, watermark_lines, merge=True)
+        series_migration.backup_shared_files(config.vault_path(), name)
+        text = _book_text_path(name).read_text(encoding="utf-8")
+        old_labels = series_migration.volume_labels(text, _read_chapters(name), volume)
+        series_migration.delete_volume_artifacts(config.vault_path(), name, old_labels)
 
-    series_migration.backup_shared_files(config.vault_path(), name)
-    text = _book_text_path(name).read_text(encoding="utf-8")
-    old_labels = series_migration.volume_labels(text, _read_chapters(name), volume)
-    series_migration.delete_volume_artifacts(config.vault_path(), name, old_labels)
+        # Detected over the new file alone, then rebased by _rebuild_book.
+        detected = native_chapters if native_chapters is not None else (
+            chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text))
 
-    # Detected over the new file alone, then rebased by _rebuild_book.
-    detected = native_chapters if native_chapters is not None else (
-        chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text))
+        all_chapters = [c for c in _read_chapters(name) if (c.get("volume") or 1) != volume]
+        all_chapters.extend({**c, "volume": volume} for c in detected)
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(all_chapters, indent=2))
 
-    all_chapters = [c for c in _read_chapters(name) if (c.get("volume") or 1) != volume]
-    all_chapters.extend({**c, "volume": volume} for c in detected)
-    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(all_chapters, indent=2))
+        texts = []
+        for v in volumes:
+            if (v.get("volume") or 1) == volume:
+                texts.append(new_text)
+            else:
+                texts.append(text[v["char_start"]:v["char_end"]])
+        digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+        updated = []
+        for v in volumes:
+            if (v.get("volume") or 1) != volume:
+                updated.append(v)
+                continue
+            # char_start MUST become 0 for the replaced book: _rebuild_book
+            # rebases each chapter as (start - char_start + offset), and this
+            # book's chapters were just detected over the new file alone, so they
+            # are already 0-based. Leaving the old char_start here would shift
+            # every one of them by the length of everything that preceded it.
+            updated.append({**v, "title": title or dest.stem, "source_file": dest.name,
+                            "source_sha256": digest,
+                            "char_start": 0, "char_end": len(new_text),
+                            "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
 
-    texts = []
-    for v in volumes:
-        if (v.get("volume") or 1) == volume:
-            texts.append(new_text)
-        else:
-            texts.append(text[v["char_start"]:v["char_end"]])
-    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
-    updated = []
-    for v in volumes:
-        if (v.get("volume") or 1) != volume:
-            updated.append(v)
-            continue
-        # char_start MUST become 0 for the replaced book: _rebuild_book
-        # rebases each chapter as (start - char_start + offset), and this
-        # book's chapters were just detected over the new file alone, so they
-        # are already 0-based. Leaving the old char_start here would shift
-        # every one of them by the length of everything that preceded it.
-        updated.append({**v, "title": title or dest.stem, "source_file": dest.name,
-                        "source_sha256": digest,
-                        "char_start": 0, "char_end": len(new_text),
-                        "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
-
-    result = _apply_volume_change(name, updated, texts)
-    return {"book_name": name, "replaced_volume": volume,
-            "removed_chapters": len(old_labels), "new_chapters": len(detected), **result}
+        result = _apply_volume_change(name, updated, texts)
+        return {"book_name": name, "replaced_volume": volume,
+                "removed_chapters": len(old_labels), "new_chapters": len(detected), **result}
 
 
 @app.get("/api/book/status")
@@ -3392,97 +3396,95 @@ def append_volume(file: UploadFile, title: str = Form(None)):
         raise HTTPException(400, "The current project has no text yet -- ingest a book before adding another.")
     if not _book_chapters_path(name).is_file():
         raise HTTPException(400, "Detect chapters for the current book before adding another one.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish before adding another book.")
+    with _hold_book(name, "A job is running for this book -- wait for it to finish before adding another book."):
+        existing_text = existing_text_path.read_text(encoding="utf-8")
+        existing_chapters = _read_chapters(name)
+        volumes = _read_volumes(name)
 
-    existing_text = existing_text_path.read_text(encoding="utf-8")
-    existing_chapters = _read_chapters(name)
-    volumes = _read_volumes(name)
+        # A previous append that wrote the text but died before the chapters/
+        # volumes writes would otherwise be compounded by this one.
+        if _book_volumes_path(name).is_file() and volumes and volumes[-1].get("char_end") != len(existing_text):
+            raise HTTPException(
+                409,
+                "A previous append looks interrupted (the recorded volume range doesn't match the book text). "
+                "Restore from the .pre-series-backup files or re-detect chapters before trying again.",
+            )
 
-    # A previous append that wrote the text but died before the chapters/
-    # volumes writes would otherwise be compounded by this one.
-    if _book_volumes_path(name).is_file() and volumes and volumes[-1].get("char_end") != len(existing_text):
-        raise HTTPException(
-            409,
-            "A previous append looks interrupted (the recorded volume range doesn't match the book text). "
-            "Restore from the .pre-series-backup files or re-detect chapters before trying again.",
-        )
+        upload_dir = _book_dir(name) / "_uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        dest = upload_dir / Path(file.filename).name  # same traversal guard as /api/ingest
+        with dest.open("wb") as f:
+            shutil.copyfileobj(file.file, f)
 
-    upload_dir = _book_dir(name) / "_uploads"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = upload_dir / Path(file.filename).name  # same traversal guard as /api/ingest
-    with dest.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+        digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+        if any(v.get("source_sha256") == digest for v in volumes):
+            raise HTTPException(409, f"{dest.name} has already been added to this project.")
 
-    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
-    if any(v.get("source_sha256") == digest for v in volumes):
-        raise HTTPException(409, f"{dest.name} has already been added to this project.")
+        new_text, native_chapters, watermark_lines = _convert_upload(dest)
+        if not new_text.strip():
+            raise HTTPException(400, f"{dest.name} converted to empty text.")
+        _write_watermark_lines(name, watermark_lines, merge=True)
 
-    new_text, native_chapters, watermark_lines = _convert_upload(dest)
-    if not new_text.strip():
-        raise HTTPException(400, f"{dest.name} converted to empty text.")
-    _write_watermark_lines(name, watermark_lines, merge=True)
+        # First append only: volume 1's artifacts are still on bare labels, so
+        # rename them to "B1 …" before anything starts producing "B2 …".
+        migration = {"renamed": 0}
+        if len(volumes) == 1 and not _book_volumes_path(name).is_file():
+            migration = series_migration.apply_migration(
+                config.vault_path(), name, existing_text, existing_chapters,
+            )
 
-    # First append only: volume 1's artifacts are still on bare labels, so
-    # rename them to "B1 …" before anything starts producing "B2 …".
-    migration = {"renamed": 0}
-    if len(volumes) == 1 and not _book_volumes_path(name).is_file():
-        migration = series_migration.apply_migration(
-            config.vault_path(), name, existing_text, existing_chapters,
-        )
+        # Never rstrip/normalize existing_text: shortening it would move the
+        # last chapter's span and needlessly invalidate that unit's hash marker.
+        new_body = new_text.lstrip("\n")
+        combined = existing_text + "\n\n" + new_body
+        offset = len(combined) - len(new_body)
+        # Chapters are detected on new_text, before the strip, so they move back by
+        # what it removed -- or every heading starts that many characters in (#73).
+        shift = offset - (len(new_text) - len(new_body))
 
-    # Never rstrip/normalize existing_text: shortening it would move the
-    # last chapter's span and needlessly invalidate that unit's hash marker.
-    new_body = new_text.lstrip("\n")
-    combined = existing_text + "\n\n" + new_body
-    offset = len(combined) - len(new_body)
-    # Chapters are detected on new_text, before the strip, so they move back by
-    # what it removed -- or every heading starts that many characters in (#73).
-    shift = offset - (len(new_text) - len(new_body))
+        # Detected over the NEW text alone -- running detection across the
+        # combined text would re-derive volume 1's boundaries from scratch and
+        # destroy every existing label.
+        if native_chapters is not None:
+            detected = native_chapters
+        else:
+            detected = chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text)
 
-    # Detected over the NEW text alone -- running detection across the
-    # combined text would re-derive volume 1's boundaries from scratch and
-    # destroy every existing label.
-    if native_chapters is not None:
-        detected = native_chapters
-    else:
-        detected = chapters.build_chapters(new_text) or chapters.detect_fixed_size_chapters(new_text)
+        volume_no = max((v.get("volume") or 0) for v in volumes) + 1
+        new_chapters = _rebase_chapters(detected, shift, volume_no, len(combined), floor=offset)
+        # Backfill volume 1 explicitly now that the project is a series.
+        merged_chapters = [{**c, "volume": c.get("volume") or 1} for c in existing_chapters] + new_chapters
 
-    volume_no = max((v.get("volume") or 0) for v in volumes) + 1
-    new_chapters = _rebase_chapters(detected, shift, volume_no, len(combined), floor=offset)
-    # Backfill volume 1 explicitly now that the project is a series.
-    merged_chapters = [{**c, "volume": c.get("volume") or 1} for c in existing_chapters] + new_chapters
+        volumes[-1]["char_end"] = len(existing_text)
+        volumes.append({
+            "volume": volume_no,
+            "title": title or dest.stem,
+            "source_file": dest.name,
+            "source_sha256": digest,
+            "char_start": offset,
+            "char_end": len(combined),
+            "chapter_start": new_chapters[0]["index"] if new_chapters else None,
+            "chapter_end": new_chapters[-1]["index"] if new_chapters else None,
+            "word_count": len(new_body.split()),
+            "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        })
 
-    volumes[-1]["char_end"] = len(existing_text)
-    volumes.append({
-        "volume": volume_no,
-        "title": title or dest.stem,
-        "source_file": dest.name,
-        "source_sha256": digest,
-        "char_start": offset,
-        "char_end": len(combined),
-        "chapter_start": new_chapters[0]["index"] if new_chapters else None,
-        "chapter_end": new_chapters[-1]["index"] if new_chapters else None,
-        "word_count": len(new_body.split()),
-        "ingested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    })
+        # Text first: chapters referencing offsets past EOF would make Phase A
+        # read short spans and compute the wrong hashes.
+        fileio.atomic_write_text(existing_text_path, combined)
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged_chapters, indent=2))
+        fileio.atomic_write_text(_book_volumes_path(name), json.dumps(volumes, indent=2))
 
-    # Text first: chapters referencing offsets past EOF would make Phase A
-    # read short spans and compute the wrong hashes.
-    fileio.atomic_write_text(existing_text_path, combined)
-    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(merged_chapters, indent=2))
-    fileio.atomic_write_text(_book_volumes_path(name), json.dumps(volumes, indent=2))
-
-    return {
-        "book_name": name,
-        "volume": volume_no,
-        "title": volumes[-1]["title"],
-        "word_count_added": volumes[-1]["word_count"],
-        "word_count_total": len(combined.split()),
-        "chapters": merged_chapters,
-        "volumes": volumes,
-        "migration": migration,
-    }
+        return {
+            "book_name": name,
+            "volume": volume_no,
+            "title": volumes[-1]["title"],
+            "word_count_added": volumes[-1]["word_count"],
+            "word_count_total": len(combined.split()),
+            "chapters": merged_chapters,
+            "volumes": volumes,
+            "migration": migration,
+        }
 
 
 # -- stage 2: chapters -----------------------------------------------------
@@ -3526,28 +3528,27 @@ def skip_chapters(req: SkipChaptersRequest):
     its steps run again.
     """
     name = config.book_name()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
-    current = _read_chapters(name)
-    known = {(c.get("volume") or 1, c["index"]) for c in current}
-    unknown = [list(k) for k in req.skipped if tuple(k) not in known]
-    if unknown:
-        raise HTTPException(400, f"This book has no chapter {unknown[0][1]} in book {unknown[0][0]}.")
-    if len(set(map(tuple, req.skipped))) >= len(current):
-        raise HTTPException(400, "Keep at least one chapter.")
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        current = _read_chapters(name)
+        known = {(c.get("volume") or 1, c["index"]) for c in current}
+        unknown = [list(k) for k in req.skipped if tuple(k) not in known]
+        if unknown:
+            raise HTTPException(400, f"This book has no chapter {unknown[0][1]} in book {unknown[0][0]}.")
+        if len(set(map(tuple, req.skipped))) >= len(current):
+            raise HTTPException(400, "Keep at least one chapter.")
 
-    text = _book_text_path(name).read_text(encoding="utf-8")
-    updated = character_modeling.with_skipped(current, req.skipped)
-    before = {u["label"] for u in character_modeling.merge_short_chapters(current, text=text)}
-    after = [u["label"] for u in character_modeling.merge_short_chapters(updated, text=text)]
-    fileio.atomic_write_text(_book_chapters_path(name), json.dumps(updated, indent=2))
-    return {
-        "chapters": updated,
-        "skipped": sum(1 for c in updated if character_modeling.is_skipped(c)),
-        "units": len(after),
-        "new_units": [lbl for lbl in after if lbl not in before],
-        "hidden_units": sorted(before - set(after)),
-    }
+        text = _book_text_path(name).read_text(encoding="utf-8")
+        updated = character_modeling.with_skipped(current, req.skipped)
+        before = {u["label"] for u in character_modeling.merge_short_chapters(current, text=text)}
+        after = [u["label"] for u in character_modeling.merge_short_chapters(updated, text=text)]
+        fileio.atomic_write_text(_book_chapters_path(name), json.dumps(updated, indent=2))
+        return {
+            "chapters": updated,
+            "skipped": sum(1 for c in updated if character_modeling.is_skipped(c)),
+            "units": len(after),
+            "new_units": [lbl for lbl in after if lbl not in before],
+            "hidden_units": sorted(before - set(after)),
+        }
 
 
 @app.post("/api/chapters/detect")
@@ -4609,12 +4610,11 @@ def reset_chapter_chunking_endpoint(req: ChapterResetRequest):
     when a single chapter came out badly and wants a retry (e.g. with
     thinking enabled) rather than a whole-book redo."""
     name = config.book_name()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
-    result = scene_chunking.reset_chapter_chunking(config.vault_path(), name, req.label)
-    if not result["removed"]:
-        raise HTTPException(404, f"Nothing on disk for chapter {req.label!r}.")
-    return result
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        result = scene_chunking.reset_chapter_chunking(config.vault_path(), name, req.label)
+        if not result["removed"]:
+            raise HTTPException(404, f"Nothing on disk for chapter {req.label!r}.")
+        return result
 
 
 class ChapterAcceptRequest(BaseModel):
@@ -4971,34 +4971,33 @@ def assign_speaker(req: AssignSpeakerRequest):
     path = _characters_path(name)
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
-    characters = json.loads(path.read_text(encoding="utf-8"))
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        characters = json.loads(path.read_text(encoding="utf-8"))
 
-    if req.mode in ("alias", "narrator"):
-        target = character_modeling.NARRATOR_NAME if req.mode == "narrator" else req.target
-        index = next((i for i, c in enumerate(characters) if c.get("name") == target), None)
-        if index is None:
-            raise HTTPException(404, f"No character named {target!r}.")
-        aliases = list(characters[index].get("aliases") or [])
-        if req.speaker not in aliases:
-            aliases.append(req.speaker)
-        characters_store.patch_character(path, index, target, {"aliases": aliases})
-        return {"speaker": req.speaker, "assigned_to": target, "mode": req.mode}
+        if req.mode in ("alias", "narrator"):
+            target = character_modeling.NARRATOR_NAME if req.mode == "narrator" else req.target
+            index = next((i for i, c in enumerate(characters) if c.get("name") == target), None)
+            if index is None:
+                raise HTTPException(404, f"No character named {target!r}.")
+            aliases = list(characters[index].get("aliases") or [])
+            if req.speaker not in aliases:
+                aliases.append(req.speaker)
+            characters_store.patch_character(path, index, target, {"aliases": aliases})
+            return {"speaker": req.speaker, "assigned_to": target, "mode": req.mode}
 
-    if req.mode == "archetype":
-        if req.target not in generic_cast.ARCHETYPES:
-            raise HTTPException(400, f"Unknown archetype {req.target!r}.")
-        added = characters_store.add_characters(path, [{
-            "name": req.speaker.title(),
-            "aliases": [req.speaker],
-            "voice_mode": "archetype",
-            "archetype": req.target,
-            "chapters_present": [],
-        }])
-        return {"speaker": req.speaker, "assigned_to": req.target, "mode": "archetype", "added": added}
+        if req.mode == "archetype":
+            if req.target not in generic_cast.ARCHETYPES:
+                raise HTTPException(400, f"Unknown archetype {req.target!r}.")
+            added = characters_store.add_characters(path, [{
+                "name": req.speaker.title(),
+                "aliases": [req.speaker],
+                "voice_mode": "archetype",
+                "archetype": req.target,
+                "chapters_present": [],
+            }])
+            return {"speaker": req.speaker, "assigned_to": req.target, "mode": "archetype", "added": added}
 
-    raise HTTPException(400, f"Unknown mode {req.mode!r}.")
+        raise HTTPException(400, f"Unknown mode {req.mode!r}.")
 
 
 @app.post("/api/narration/resolve-orphan-speakers")
@@ -5343,24 +5342,23 @@ def apply_cast_proposal(proposal_id: str):
         raise HTTPException(404, "No such open proposal.")
     if proposal.get("kind") not in ("identity", "narrator"):
         raise HTTPException(400, "Merge the two characters to apply this one.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
-    path = _characters_path(name)
-    with fileio.path_lock(path):
-        cast = json.loads(path.read_text(encoding="utf-8"))
-        target = next((c for c in cast if c.get("name") == proposal["name"]), None)
-        if target is None:
-            raise HTTPException(404, f"No character named {proposal['name']!r} any more.")
-        if proposal["kind"] == "narrator":
-            # The narration voice read from the book: its old design goes, so
-            # Enrich casts it again; the voice is regenerated on Step 3.
-            target.update(proposal["proposed"])
-            narrator_analysis.reset_voice_fields(target)
-        else:
-            target[proposal["field"]] = proposal["proposed"]
-        _backup_characters(path)
-        fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
-    return {"proposal": cast_proposals.set_status(vault_path, name, proposal_id, "applied"), "character": target}
+    with _hold_book(name, f"A job is running for {name!r} -- wait for it to finish first."):
+        path = _characters_path(name)
+        with fileio.path_lock(path):
+            cast = json.loads(path.read_text(encoding="utf-8"))
+            target = next((c for c in cast if c.get("name") == proposal["name"]), None)
+            if target is None:
+                raise HTTPException(404, f"No character named {proposal['name']!r} any more.")
+            if proposal["kind"] == "narrator":
+                # The narration voice read from the book: its old design goes, so
+                # Enrich casts it again; the voice is regenerated on Step 3.
+                target.update(proposal["proposed"])
+                narrator_analysis.reset_voice_fields(target)
+            else:
+                target[proposal["field"]] = proposal["proposed"]
+            _backup_characters(path)
+            fileio.atomic_write_text(path, json.dumps(cast, indent=2, ensure_ascii=False))
+        return {"proposal": cast_proposals.set_status(vault_path, name, proposal_id, "applied"), "character": target}
 
 
 @app.patch("/api/characters/{index}")
@@ -5404,12 +5402,11 @@ def reset_characters(scripts: bool = False):
     """
     name = config.book_name()
     vault = config.vault_path()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait for it, then reset.")
-    character_modeling.reset_book(vault, name)
-    if scripts:
-        scene_chunking.reset_chunking(vault, name)
-    return {"reset": True, "scripts": scripts}
+    with _hold_book(name, f"A job is already running for {name!r} -- cancel or wait for it, then reset."):
+        character_modeling.reset_book(vault, name)
+        if scripts:
+            scene_chunking.reset_chunking(vault, name)
+        return {"reset": True, "scripts": scripts}
 
 
 @app.post("/api/characters/enrich")
@@ -5804,11 +5801,10 @@ def check_enhancements(req: RunEnhancementsRequest = RunEnhancementsRequest()):
     vault = config.vault_path()
     if not script_enhancement.read_prompts(vault, name):
         raise HTTPException(400, "No prompts saved -- add one first.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
-    labels = _chunked_labels(name)
-    return {"prompts": script_enhancement.check_prompts(
-        vault, name, labels, reasoning_effort=req.reasoning_effort, model=req.model)}
+    with _hold_book(name, f"A job is running for {name!r} -- wait for it to finish first."):
+        labels = _chunked_labels(name)
+        return {"prompts": script_enhancement.check_prompts(
+            vault, name, labels, reasoning_effort=req.reasoning_effort, model=req.model)}
 
 
 @app.delete("/api/enhancements/{prompt_id}")
@@ -5827,9 +5823,8 @@ def discard_enhancements():
     leave half a chapter rendered from enhanced text and half from original.
     """
     name = config.book_name()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
-    return script_enhancement.discard_all(config.vault_path(), name)
+    with _hold_book(name, f"A job is running for {name!r} -- wait for it to finish first."):
+        return script_enhancement.discard_all(config.vault_path(), name)
 
 
 @app.get("/api/enhancements/diff")
@@ -5848,9 +5843,8 @@ def accept_enhancements(scope: str = "both"):
     some from the new, in one manifest, with one script hash covering both.
     """
     name = config.book_name()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is running for {name!r} -- wait for it to finish first.")
-    return script_enhancement.accept(config.vault_path(), name, _rewrite_scope(scope))
+    with _hold_book(name, f"A job is running for {name!r} -- wait for it to finish first."):
+        return script_enhancement.accept(config.vault_path(), name, _rewrite_scope(scope))
 
 
 @app.post("/api/enhancements/reject")
@@ -5954,92 +5948,90 @@ def classify_cast(req: ClassifyCastRequest):
     path = _characters_path(name)
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait, then reclassify.")
+    with _hold_book(name, f"A job is already running for {name!r} -- cancel or wait, then reclassify."):
+        # Refuse rather than silently mis-tier: an unchunked chapter contributes
+        # no lines, which is indistinguishable from a character who never speaks.
+        chunking = _chunking_completeness(name)
+        if not chunking["complete"]:
+            pending = chunking.get("pending") or []
+            raise HTTPException(
+                409,
+                f"Scene chunking isn't finished ({chunking['done']}/{chunking['total']} chapter(s) done). "
+                f"Characters in the remaining chapter(s) would count as having zero lines and be demoted to "
+                f"supporting cast by mistake. Finish chunking first"
+                + (f" -- still pending: {', '.join(pending[:5])}" + (" ..." if len(pending) > 5 else "") if pending else "")
+                + ".",
+            )
 
-    # Refuse rather than silently mis-tier: an unchunked chapter contributes
-    # no lines, which is indistinguishable from a character who never speaks.
-    chunking = _chunking_completeness(name)
-    if not chunking["complete"]:
-        pending = chunking.get("pending") or []
-        raise HTTPException(
-            409,
-            f"Scene chunking isn't finished ({chunking['done']}/{chunking['total']} chapter(s) done). "
-            f"Characters in the remaining chapter(s) would count as having zero lines and be demoted to "
-            f"supporting cast by mistake. Finish chunking first"
-            + (f" -- still pending: {', '.join(pending[:5])}" + (" ..." if len(pending) > 5 else "") if pending else "")
-            + ".",
-        )
+        characters = json.loads(path.read_text(encoding="utf-8"))
+        # Resolve the thresholds against the project, then store what was used --
+        # these are tuned by ear, and every value the UI does not send back would
+        # otherwise revert to the shipped defaults and re-tier the book.
+        project = projects.active_project()
+        stored = projects.load(project)["cast_tiering"] if project else {"min_chars": 3000, "min_chapters": 2}
+        min_chars = req.min_chars if req.min_chars is not None else stored["min_chars"]
+        min_chapters = req.min_chapters if req.min_chapters is not None else stored["min_chapters"]
+        if project is not None:
+            projects.save(project, {"cast_tiering": {"min_chars": min_chars, "min_chapters": min_chapters}})
 
-    characters = json.loads(path.read_text(encoding="utf-8"))
-    # Resolve the thresholds against the project, then store what was used --
-    # these are tuned by ear, and every value the UI does not send back would
-    # otherwise revert to the shipped defaults and re-tier the book.
-    project = projects.active_project()
-    stored = projects.load(project)["cast_tiering"] if project else {"min_chars": 3000, "min_chapters": 2}
-    min_chars = req.min_chars if req.min_chars is not None else stored["min_chars"]
-    min_chapters = req.min_chapters if req.min_chapters is not None else stored["min_chapters"]
-    if project is not None:
-        projects.save(project, {"cast_tiering": {"min_chars": min_chars, "min_chapters": min_chapters}})
+        tally = speaker_matching.tally_speaking_lines(vault, name, characters,
+                                                     labels=set(_chunked_labels(name)))
+        counts = tally["counts"]
+        char_counts = tally["chars"]
+        chapter_counts = tally["chapters"]
 
-    tally = speaker_matching.tally_speaking_lines(vault, name, characters,
-                                                 labels=set(_chunked_labels(name)))
-    counts = tally["counts"]
-    char_counts = tally["chars"]
-    chapter_counts = tally["chapters"]
-
-    cursor = {}
-    applied = []
-    with fileio.path_lock(path):
-        _backup_characters(path)
-    for index, character in enumerate(characters):
-        if character["name"] == character_modeling.NARRATOR_NAME:
-            continue
-        name = character["name"]
-        line_count = counts.get(name, 0)
-        # Walk-on filter -- the primary tiering signal, replacing the old
-        # speaking-LINE threshold. A line count provably cannot distinguish a
-        # recurring character from the NPC who haggles for two pages and is
-        # never heard again: measured on this book, Hephaestus and The Paladin
-        # have exactly the same 38 lines, but Hephaestus speaks 7,639
-        # characters across 9 chapters where The Paladin speaks 3,792 in a
-        # single one. Lydia ranks 6th by lines and 14th by volume (138 lines
-        # averaging 61 chars). Spoken characters answer "how much will I hear
-        # this person" and chapter spread answers "will I need to recognise
-        # them later"; a bespoke voice is only worth minting when at least one
-        # clears its bar. Both are REQUIRED, not alternatives: too little
-        # spoken text demotes on its own, and so does appearing in too few
-        # chapters however much is said there. An OR would let a character
-        # ride on spread alone -- live example, Cam speaks 290 characters
-        # total but across 4 chapters, which is not a voice worth minting.
-        walk_on = (char_counts.get(name, 0) < min_chars
-                   or chapter_counts.get(name, 0) < min_chapters)
-        if line_count >= req.threshold and not walk_on:
-            fields = {"voice_mode": "individual", "archetype": None}
-        else:
-            # Keep an archetype a character already has. resolve_archetype
-            # round-robins across a bucket's variants using a cursor that
-            # advances in ITERATION ORDER, so simply adding characters
-            # reshuffles everyone downstream of them -- measured on a real
-            # two-book project: 22 already-rendered characters would have
-            # been moved to a different archetype voice, changing who they
-            # sound like relative to a finished audiobook. The assignment is
-            # identity to everything downstream, so it only gets decided
-            # once; `reassign_archetypes` forces a fresh spread when that's
-            # actually what the user wants.
-            keep = character.get("archetype") if character.get("voice_mode") == "archetype" else None
-            if req.reassign_archetypes:
-                keep = None
-            fields = {"voice_mode": "archetype",
-                      "archetype": keep or generic_cast.resolve_archetype(character, cursor)}
-        characters_store.patch_character(path, index, character["name"], fields)
-        applied.append({"name": name, "line_count": line_count,
-                        "char_count": char_counts.get(name, 0),
-                        "chapter_count": chapter_counts.get(name, 0),
-                        "walk_on": walk_on, **fields})
-    return {"applied": applied, "threshold": req.threshold,
-            "min_chars": min_chars, "min_chapters": min_chapters,
-            "walk_ons": sorted(a["name"] for a in applied if a["walk_on"])}
+        cursor = {}
+        applied = []
+        with fileio.path_lock(path):
+            _backup_characters(path)
+        for index, character in enumerate(characters):
+            if character["name"] == character_modeling.NARRATOR_NAME:
+                continue
+            name = character["name"]
+            line_count = counts.get(name, 0)
+            # Walk-on filter -- the primary tiering signal, replacing the old
+            # speaking-LINE threshold. A line count provably cannot distinguish a
+            # recurring character from the NPC who haggles for two pages and is
+            # never heard again: measured on this book, Hephaestus and The Paladin
+            # have exactly the same 38 lines, but Hephaestus speaks 7,639
+            # characters across 9 chapters where The Paladin speaks 3,792 in a
+            # single one. Lydia ranks 6th by lines and 14th by volume (138 lines
+            # averaging 61 chars). Spoken characters answer "how much will I hear
+            # this person" and chapter spread answers "will I need to recognise
+            # them later"; a bespoke voice is only worth minting when at least one
+            # clears its bar. Both are REQUIRED, not alternatives: too little
+            # spoken text demotes on its own, and so does appearing in too few
+            # chapters however much is said there. An OR would let a character
+            # ride on spread alone -- live example, Cam speaks 290 characters
+            # total but across 4 chapters, which is not a voice worth minting.
+            walk_on = (char_counts.get(name, 0) < min_chars
+                       or chapter_counts.get(name, 0) < min_chapters)
+            if line_count >= req.threshold and not walk_on:
+                fields = {"voice_mode": "individual", "archetype": None}
+            else:
+                # Keep an archetype a character already has. resolve_archetype
+                # round-robins across a bucket's variants using a cursor that
+                # advances in ITERATION ORDER, so simply adding characters
+                # reshuffles everyone downstream of them -- measured on a real
+                # two-book project: 22 already-rendered characters would have
+                # been moved to a different archetype voice, changing who they
+                # sound like relative to a finished audiobook. The assignment is
+                # identity to everything downstream, so it only gets decided
+                # once; `reassign_archetypes` forces a fresh spread when that's
+                # actually what the user wants.
+                keep = character.get("archetype") if character.get("voice_mode") == "archetype" else None
+                if req.reassign_archetypes:
+                    keep = None
+                fields = {"voice_mode": "archetype",
+                          "archetype": keep or generic_cast.resolve_archetype(character, cursor)}
+            characters_store.patch_character(path, index, character["name"], fields)
+            applied.append({"name": name, "line_count": line_count,
+                            "char_count": char_counts.get(name, 0),
+                            "chapter_count": chapter_counts.get(name, 0),
+                            "walk_on": walk_on, **fields})
+        return {"applied": applied, "threshold": req.threshold,
+                "min_chars": min_chars, "min_chapters": min_chapters,
+                "walk_ons": sorted(a["name"] for a in applied if a["walk_on"])}
 
 
 @app.post("/api/characters/discard-unused-voices")
@@ -6334,23 +6326,22 @@ def apply_speaker_resolutions(req: ApplyResolutionsRequest):
     path = _characters_path(name)
     if not path.is_file():
         raise HTTPException(400, "No characters.json yet.")
-    if jobs.active_for_book(name):
-        raise HTTPException(409, "A job is running for this book -- wait for it to finish first.")
-    characters = json.loads(path.read_text(encoding="utf-8"))
-    known = {c.get("name") for c in characters if c.get("name")}
-    mapping = {}
-    for row in req.resolutions:
-        if not (isinstance(row, (list, tuple)) and len(row) == 3):
-            raise HTTPException(400, f"Malformed resolution {row!r}; expected [unit, line, name].")
-        unit, idx, target = row
-        if not isinstance(idx, int):
-            raise HTTPException(400, f"Line index must be an integer, got {idx!r}.")
-        if target not in known:
-            raise HTTPException(400, f"Not in the cast: {target!r}")
-        mapping[(str(unit), idx)] = target
-    live = set(_chunked_labels(name))
-    changed = speaker_resolution.apply_resolutions(vault, name, mapping, labels=live)
-    return {"changed": changed, "applied": len(mapping)}
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        characters = json.loads(path.read_text(encoding="utf-8"))
+        known = {c.get("name") for c in characters if c.get("name")}
+        mapping = {}
+        for row in req.resolutions:
+            if not (isinstance(row, (list, tuple)) and len(row) == 3):
+                raise HTTPException(400, f"Malformed resolution {row!r}; expected [unit, line, name].")
+            unit, idx, target = row
+            if not isinstance(idx, int):
+                raise HTTPException(400, f"Line index must be an integer, got {idx!r}.")
+            if target not in known:
+                raise HTTPException(400, f"Not in the cast: {target!r}")
+            mapping[(str(unit), idx)] = target
+        live = set(_chunked_labels(name))
+        changed = speaker_resolution.apply_resolutions(vault, name, mapping, labels=live)
+        return {"changed": changed, "applied": len(mapping)}
 
 
 @app.post("/api/chunking/reset")
@@ -6361,10 +6352,9 @@ def reset_chunking():
     """
     name = config.book_name()
     vault = config.vault_path()
-    if jobs.active_for_book(name):
-        raise HTTPException(409, f"A job is already running for {name!r} -- cancel or wait for it, then reset.")
-    scene_chunking.reset_chunking(vault, name)
-    return {"reset": True}
+    with _hold_book(name, f"A job is already running for {name!r} -- cancel or wait for it, then reset."):
+        scene_chunking.reset_chunking(vault, name)
+        return {"reset": True}
 
 
 # -- job progress (SSE) -----------------------------------------------------

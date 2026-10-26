@@ -553,7 +553,9 @@ SSE, so a page reload re-attaches instead of losing the run. Every job's events 
 `<project>/Data/Logs/jobs/<date time> <kind> <id>.jsonl` (`jobs.start(log_dir=)`, from `server._start_job`; last
 `JOB_LOGS_KEPT` kept; a failed write never touches the job) -- before 2026-10-13 nothing but errors.jsonl survived a
 restart. The rewrite pass passes its progress_callback into `_run_batch`, so per-call token/TRUNCATED lines are in it. One job per book at a time
-(`BookBusyError` → 409). Cancellation is cooperative and checked at chunk/unit boundaries.
+(`BookBusyError` → 409). An endpoint that changes a book OUTSIDE a job holds it (`server._hold_book` ->
+`jobs.hold_book`, #34): the check and the change are one reservation with job admission -- never `if
+jobs.active_for_book(name): raise` followed by writes (a job could start in between). Cancellation is cooperative and checked at chunk/unit boundaries.
 
 Progress events (2026-10-10): `current`/`total` count every unit, already-done ones included (the classic chunk-status
 line reads them that way); a resuming stage's start event adds `skipped` (the baseline the bar measures from -- Phase A,

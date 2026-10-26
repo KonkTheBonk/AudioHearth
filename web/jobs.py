@@ -203,6 +203,9 @@ class JobsRunningError(BookBusyError):
 # Set while exclusive() holds the machine: a project switch, a setup being
 # applied. start() refuses then, under the same lock exclusive() checked in.
 _exclusive = {"what": None}
+# Books held by hold_book(): {book: (what, holding thread)}. start() refuses a
+# job for a held book, under the same lock hold_book checked in.
+_held = {}
 
 
 @contextmanager
@@ -221,12 +224,46 @@ def exclusive(what: str):
             raise JobsRunningError(running)
         if _exclusive["what"]:
             raise BookBusyError(f"{_exclusive['what']} is in progress -- try again when it finishes.")
+        if _held:
+            book, (doing, _) = next(iter(_held.items()))
+            raise BookBusyError(f"{doing} for {book!r} is in progress -- try again when it finishes.")
         _exclusive["what"] = what
     try:
         yield
     finally:
         with _lock:
             _exclusive["what"] = None
+
+
+@contextmanager
+def hold_book(book_name: str, what: str):
+    """Run the body with no job running for `book_name` and none able to start
+    for it -- the per-book exclusive() (#34). The old "is a job running?" check
+    and the change after it were two steps, and a job could start in between
+    and write the same files. Raises BookBusyError when a job runs for the
+    book, it is held already, or the machine is (a project switch). The same
+    thread may hold it again inside: one endpoint calling another's helper.
+    """
+    me = threading.get_ident()
+    with _lock:
+        holder = _held.get(book_name)
+        if holder and holder[1] == me:
+            nested = True
+        else:
+            nested = False
+            if any(j.status == "running" and j.book_name == book_name for j in _jobs.values()):
+                raise BookBusyError(f"A job is running for {book_name!r}.")
+            if holder:
+                raise BookBusyError(f"{holder[0]} for {book_name!r} is in progress -- try again when it finishes.")
+            if _exclusive["what"]:
+                raise BookBusyError(f"{_exclusive['what']} is in progress -- try again when it finishes.")
+            _held[book_name] = (what, me)
+    try:
+        yield
+    finally:
+        if not nested:
+            with _lock:
+                _held.pop(book_name, None)
 
 
 def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callable = None, log_dir=None) -> str:
@@ -253,6 +290,8 @@ def start(fn: Callable, book_name: str = None, kind: str = None, prepare: Callab
     with _lock:
         if _exclusive["what"]:
             raise BookBusyError(f"{_exclusive['what']} is in progress -- start this when it finishes.")
+        if book_name in _held:
+            raise BookBusyError(f"{_held[book_name][0]} for {book_name!r} is in progress -- start this when it finishes.")
         if book_name is not None and any(
             j.status == "running" and j.book_name == book_name for j in _jobs.values()
         ):
