@@ -5798,6 +5798,48 @@ def add_enhancement(req: EnhancementPromptRequest):
     return script_enhancement.add_prompt(config.vault_path(), name, req.text, _rewrite_scope(req.scope))
 
 
+@app.get("/api/enhancements/import-sources")
+def enhancement_import_sources():
+    """Every other project's rewrite prompts, for Import (#50): per project
+    (its folder name), each prompt's text and scope -- shown before copying,
+    since a prompt changes what gets narrated."""
+    active = projects.active_project()
+    sources = []
+    for found in projects.discover(projects.projects_root()):
+        path = Path(found["path"])
+        if active is not None and path.resolve() == Path(active).resolve():
+            continue
+        book = projects.book_of(path)
+        if not book:
+            continue
+        prompts = [{"id": p.get("id"), "text": (p.get("text") or "").strip(), "scope": script_enhancement.prompt_scope(p),
+                    "enabled": p.get("enabled", True)}
+                   for p in script_enhancement.read_prompts(path, book) if (p.get("text") or "").strip() and p.get("id")]
+        if prompts:
+            sources.append({"project": path.name, "book": book, "prompts": prompts})
+    return {"sources": sources}
+
+
+class ImportPromptsRequest(BaseModel):
+    project: str
+    ids: list[str]
+
+
+@app.post("/api/enhancements/import")
+def import_enhancements(req: ImportPromptsRequest):
+    """Copy the chosen prompts of another project in (script_enhancement.import_prompts)."""
+    name = config.book_name()
+    source = next((s for s in enhancement_import_sources()["sources"] if s["project"] == req.project), None)
+    if source is None:
+        raise HTTPException(404, f"No other project named {req.project!r} has rewrite prompts.")
+    chosen = [p for p in source["prompts"] if p["id"] in set(req.ids)]
+    if not chosen:
+        raise HTTPException(400, "None of the chosen prompts is in that project.")
+    added = script_enhancement.import_prompts(config.vault_path(), name, chosen, req.project)
+    return {"added": len(added), "skipped": len(chosen) - len(added),
+            "prompts": script_enhancement.read_prompts(config.vault_path(), name)}
+
+
 class PatchEnhancementRequest(BaseModel):
     enabled: bool | None = None
     text: str | None = None

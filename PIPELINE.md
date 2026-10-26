@@ -149,7 +149,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - A label that is a pronoun or a bare title ("SHE", "SIR") never gets a fallback voice of its own -- it stands for a different person line by line -- so only this per-line pass can place its lines. A first-person "I" is read by the Narrator.
 
 **Changing the script without changing the book.**
-- **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review.
+- **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review. Prompts written for another project can be imported one by one (the instruction only, for the whole book; their edits stay with that book).
 - Accepted edits are stored as patches beside the untouched script, and only the lines they change are re-narrated.
 - A pass can be scoped to Breeze only.
 - Apply prompts redoes only the chapters that changed since the pass was accepted: a new script, a different prompt text or range, or, for Breeze, a new accepted shared layer. The confirm dialog says how many. "Re-run every chapter" redoes them all.

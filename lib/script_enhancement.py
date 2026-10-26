@@ -201,6 +201,28 @@ def add_prompt(vault_path: Path, book_name: str, text: str, scope: str = "both")
     return prompt
 
 
+def import_prompts(vault_path: Path, book_name: str, chosen: list, source: str) -> list:
+    """Copy prompts from another project in (#50): their text and scope, on,
+    marked `imported_from`. Never their chapter span (another book's labels),
+    pre-flight verdict (asked about another book) or edits -- accepted patches
+    are keyed by line index against that book's script and would land on the
+    wrong lines. One already here with the same text and scope is skipped.
+    Returns the prompts added."""
+    prompts = read_prompts(vault_path, book_name)
+    have = {((p.get("text") or "").strip(), prompt_scope(p)) for p in prompts}
+    added = []
+    for prompt in chosen:
+        text, scope = (prompt.get("text") or "").strip(), prompt_scope(prompt)
+        if not text or (text, scope) in have:
+            continue
+        added.append({"id": uuid.uuid4().hex[:12], "text": text, "enabled": True, "scope": scope,
+                      "created_at": datetime.now(timezone.utc).isoformat(), "imported_from": source})
+        have.add((text, scope))
+    if added:
+        write_prompts(vault_path, book_name, prompts + added)
+    return added
+
+
 def set_enabled(vault_path: Path, book_name: str, prompt_id: str, enabled: bool) -> bool:
     """Temporarily take a prompt out of the set without deleting it.
 
