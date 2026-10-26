@@ -620,7 +620,29 @@ def _rolling_entry(character: dict) -> str:
     return f"- [[{name}]]{alias_part} -- {voice}"
 
 
-def update_character_index(vault_path: Path, book_name: str, characters: list) -> None:
+def _seen_path(vault_path: Path, book_name: str) -> Path:
+    """{index name: [volumes it was extracted in]} beside Characters.md (#14)."""
+    return vault.book_dir(vault_path, book_name) / "Characters.seen.json"
+
+
+def _record_seen(vault_path: Path, book_name: str, characters: list, volume) -> None:
+    path = _seen_path(vault_path, book_name)
+    try:
+        seen = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except (OSError, ValueError):
+        seen = {}
+    changed = False
+    for c in characters:
+        if isinstance(c, dict) and c.get("name"):
+            volumes = seen.setdefault(c["name"], [])
+            if volume not in volumes:
+                volumes.append(volume)
+                changed = True
+    if changed:
+        fileio.atomic_write_text(path, json.dumps(seen, indent=1, ensure_ascii=False))
+
+
+def update_character_index(vault_path: Path, book_name: str, characters: list, volume: int = None) -> None:
     """Append newly-discovered characters to <book>/Characters.md.
 
     A single root-level file, wiki-linking each character's most recent
@@ -650,13 +672,51 @@ def update_character_index(vault_path: Path, book_name: str, characters: list) -
 
     if new_lines:
         fileio.atomic_write_text(path, "\n".join(existing_lines + new_lines) + "\n")
+    if volume is not None:
+        _record_seen(vault_path, book_name, characters, volume)
 
 
-def read_character_index(vault_path: Path, book_name: str) -> str:
+def main_cast_names(vault_path: Path, book_name: str) -> set:
+    """Normalized names and aliases of the established main cast (characters.json,
+    voice_mode "main" or not tiered yet): carried into every book's index."""
+    path = vault.book_dir(vault_path, book_name) / "characters.json"
+    try:
+        cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    except (OSError, ValueError):
+        return set()
+    names = set()
+    for c in cast if isinstance(cast, list) else []:
+        if isinstance(c, dict) and c.get("voice_mode") in (None, "main"):
+            names.update(validation.normalized_name(n) for n in [c.get("name"), *(c.get("aliases") or [])] if n)
+    return names
+
+
+def read_character_index(vault_path: Path, book_name: str, volume: int = None, main_cast: set = None) -> str:
+    """The known-characters list a Phase A call gets. With `volume` (a series,
+    #14): only characters seen in that book or the ones beside it, the main
+    cast from any book, and entries with no record (made before it was kept).
+    It was every character of every book: ~7k tokens by book 5, ~14k by book
+    10, and hundreds of long-gone candidates the model is invited to fold a
+    new character into -- a wrong merge costs a voice, a missed link is caught
+    by Phase B. In a one-book project every entry is book 1: nothing changes."""
     path = _index_path(vault_path, book_name)
     if not path.exists():
         return "(none yet)"
     body = [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("- ")]
+    if volume is not None:
+        try:
+            seen = json.loads(_seen_path(vault_path, book_name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            seen = {}
+        main_cast = main_cast or set()
+
+        def near(line):
+            name = line.split("[[", 1)[1].split("]]", 1)[0] if "[[" in line else ""
+            volumes = seen.get(name)
+            if not volumes or validation.normalized_name(name) in main_cast:
+                return True
+            return any(isinstance(v, int) and abs(v - volume) <= 1 for v in volumes)
+        body = [line for line in body if near(line)]
     return "\n".join(body) if body else "(none yet)"
 
 
@@ -1063,6 +1123,7 @@ def reset_book(vault_path: Path, book_name: str) -> None:
         shutil.rmtree(characters_dir)
     _clusters_checkpoint_path(vault_path, book_name).unlink(missing_ok=True)
     _index_path(vault_path, book_name).unlink(missing_ok=True)
+    _seen_path(vault_path, book_name).unlink(missing_ok=True)
     (book_dir / "characters.json").unlink(missing_ok=True)
     # Proposals are about the cast just deleted.
     cast_proposals.path(vault_path, book_name).unlink(missing_ok=True)
@@ -1243,9 +1304,17 @@ def run_phase_a(
     queue = list(pending)
     in_flight = {}
 
+    # A series: each unit sees its own book's neighbourhood and the main cast,
+    # not every character of every book (#14). Single books: unit "volume" is
+    # absent, the whole index as before.
+    main_cast = main_cast_names(vault_path, book_name)
+
+    def index_for(unit):
+        return read_character_index(vault_path, book_name, unit.get("volume"), main_cast)
+
     def submit_next(executor):
         unit = queue.pop(0)
-        in_flight[executor.submit(process, unit, read_character_index(vault_path, book_name))] = unit
+        in_flight[executor.submit(process, unit, index_for(unit))] = unit
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         while queue or in_flight:
@@ -1259,7 +1328,8 @@ def run_phase_a(
                 break
             done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
             for future in done:
-                fallback_label = in_flight.pop(future)["label"]
+                finished_unit = in_flight.pop(future)
+                fallback_label = finished_unit["label"]
                 try:
                     label, characters, paths = future.result()
                 except Exception as e:
@@ -1286,7 +1356,7 @@ def run_phase_a(
                 results[label] = paths
                 # Before the next unit is submitted (the loop above), so it
                 # sees these characters as known.
-                update_character_index(vault_path, book_name, characters)
+                update_character_index(vault_path, book_name, characters, finished_unit.get("volume"))
                 progress_callback({
                     "message": f"[{completed}/{len(units)}] Chapter {label}: {len(paths)} character(s) ({elapsed:.0f}s elapsed total)",
                     "current": completed, "total": len(units),
@@ -1304,13 +1374,12 @@ def run_phase_a(
             if cancel_event is not None and cancel_event.is_set():
                 progress_callback({"message": "Phase A cancelled -- stopping the retry pass."})
                 break
-            known_characters = read_character_index(vault_path, book_name)
-            label, characters, paths = process(unit, known_characters)
+            label, characters, paths = process(unit, index_for(unit))
             results[label] = None if characters is None else paths
             if characters is None:
                 progress_callback({"message": f"Chapter {label}: still failed after retry -- left unmarked so the next run retries it"})
             elif paths:
-                update_character_index(vault_path, book_name, characters)
+                update_character_index(vault_path, book_name, characters, unit.get("volume"))
                 progress_callback({"message": f"Chapter {label}: recovered on retry, {len(paths)} character(s)"})
             else:
                 # Succeeded and genuinely found nobody -- a marker WAS written,

@@ -360,6 +360,10 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
     # against the smaller note set by a subsequent label migration.
     if labels:
         character_modeling._clusters_checkpoint_path(vault_path, book_name).unlink(missing_ok=True)
+        # Which book each index entry was seen in (#14): removing a volume
+        # renumbers the later ones, so the record would name the wrong book.
+        # Without it every entry is sent again, as before #14.
+        character_modeling._seen_path(vault_path, book_name).unlink(missing_ok=True)
     removed = 0
     for label in labels:
         targets = [

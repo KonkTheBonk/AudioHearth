@@ -111,7 +111,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 
 **Phase A: who is in each unit.**
 - Each unit is read on its own and yields one note per character: name and aliases, sex, age, accent and how they speak.
-- A running index of everyone found so far goes into each call, so later units recognise earlier characters.
+- A running index of everyone found so far goes into each call, so later units recognise earlier characters. In a series it holds the characters of the unit's own book and the books beside it, plus the main cast from any book, so it stops growing with every book added.
 - Units run in parallel across every LLM worker; a unit whose answer fails is retried rather than stalling the rest.
 
 **The established cast is frozen.** Every character already in the cast keeps its name, voice, sex and age through any re-extraction.

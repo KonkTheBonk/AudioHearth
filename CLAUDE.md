@@ -415,6 +415,14 @@ sha}; "Redo narrator directions" rewrites `direction` on NARRATOR lines only (br
 decisions: one narrator voice per book (several POVs reach the lines through directions), a first-person narrator gets
 its own anchor at the TELLER's age, the directions pass is never automatic (it re-renders every narrator line).
 
+### Phase A's character index (2026-10-26, #14)
+
+`Characters.md` is the running known-characters list every Phase A call gets. In a series, a unit gets only entries seen in
+its own volume or one beside it (`Characters.seen.json`: {name: [volumes]}, written by `update_character_index(volume=)`),
+the main cast from characters.json (`main_cast_names`) and entries with no record (made before it was kept). Single books
+(units without `volume`) get the whole index exactly as before. Reset and volume removal drop the record (removal
+renumbers volumes) -- every entry is then sent again.
+
 ### Speaker resolution
 
 Script speaker labels are not canonical. `speaker_matching.match_speaker()` resolves them in tiers:
