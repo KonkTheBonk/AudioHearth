@@ -192,6 +192,24 @@ def enabled_base_urls(service: str) -> list:
     return urls or [SERVICES[service]["default"]]
 
 
+def none_enabled(service: str) -> bool:
+    """True when this install's endpoints.json LISTS the service and enables
+    none of it, with no environment override: a computer whose cards cannot
+    hold the LLM (setup writes an empty list, #25), or every LLM card turned
+    off. enabled_base_urls() would answer the built-in default for it -- an
+    address nothing listens on there. No file, or a file without the service,
+    keeps meaning that default (a checkout)."""
+    if env_override(service) or not CONFIG_PATH.is_file():
+        return False
+    try:
+        entry = json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get(service)
+    except (ValueError, OSError, AttributeError):
+        return False
+    if not isinstance(entry, dict) or not isinstance(entry.get("backends"), list):
+        return False
+    return not any(b.get("enabled", True) for b in entry["backends"] if isinstance(b, dict) and b.get("base_url"))
+
+
 def set_backends(service: str, entries: list) -> dict:
     """Replace one service's backend list. Validates every address before
     writing anything, so a typo in the second row can't leave the first row

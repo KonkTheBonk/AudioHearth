@@ -101,6 +101,14 @@ function renderCards(v) {
       return el("label", { class: cap.ok ? "" : "off", title: cap.reason || "" }, box,
         el("span", {}, KIND_LABELS[kind], ...(cap.ok ? [] : [el("br"), el("span", { class: "why" }, cap.reason)])));
     })))));
+  // No card can hold the LLM (#25): say what that means before Continue.
+  const noLlm = !cards.some(c => c.capabilities.llm && c.capabilities.llm.ok);
+  if (noLlm) {
+    $("cards").append(el("p", { class: "note" }, v.role === "worker"
+      ? "None of these cards can run the LLM (it needs about 10 GB of video memory). This computer can still lend its cards for voices; the LLM runs on another computer."
+      : "None of these cards can run the LLM (it needs about 10 GB of video memory). You can still set up: the text steps (extracting characters, scripts, rewrites) "
+        + "will use the LLM of another computer that lends its cards. After setup, add it under Model servers → Workers."));
+  }
   $("hw-size").textContent = `With these choices: ${gb(v.sizes.images)} of server images and ${gb(v.sizes.models)} of models to download.`;
 }
 
