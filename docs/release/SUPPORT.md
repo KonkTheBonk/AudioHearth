@@ -51,11 +51,14 @@ reads, not full uncached runtime-layer downloads or a clean installation.
 
 Apps through 0.3.11 check the old `konkthebonk/audiobook-studio:channel`.
 The maintainer reports that release 0.4.19 temporarily published the new channel
-there: both existing 0.3.11 installations updated across it to app 0.3.12, and
-the old Docker Hub repository was then deliberately deleted. The friend testing
-the app received the new AppImage directly. This migration history is
-maintainer-reported; the missing old tag observed during this review reflects
-the retired bridge, not an unfinished migration.
+there. One of the two existing installations updated across it to app 0.3.12;
+the other did not, and once the old Docker Hub repository was deleted it could
+not start (2026-10-23): its Studio image existed only in the deleted repository
+and was no longer in its local image store. It was recovered by installing the
+AppImage by hand; since app 0.3.13 the error screen offers Check for updates for
+exactly this case. The friend testing the app received the new AppImage
+directly. This migration history is maintainer-reported; the missing old tag
+reflects the retired bridge.
 
 Any machine still running an app through 0.3.11 can no longer self-update and
 needs the current AudioHearth AppImage installed manually. Obtain it and its
