@@ -23,7 +23,11 @@ TMP = Path(tempfile.mkdtemp())
 os.environ["AUDIOBOOK_PROJECTS_ROOT"] = str(TMP / "books")
 os.environ["AUDIOBOOK_PROJECT"] = str(TMP / "books" / "Loaded")
 os.environ["AUDIOBOOK_STATE_DIR"] = tempfile.mkdtemp()
-for key in ("AUDIOBOOK_READ_ONLY", "AUDIOBOOK_PASSWORD", "AUDIOBOOK_LINK_TOKEN"):
+# The project's own audio layout, per engine: overrides (the release gate sets
+# them) would point every engine at one folder, or make the vault a non-project.
+for key in ("AUDIOBOOK_READ_ONLY", "AUDIOBOOK_PASSWORD", "AUDIOBOOK_LINK_TOKEN", "AUDIOBOOK_VAULT",
+            "AUDIOBOOK_TTS_ROOT", "AUDIOBOOK_TTS_OUTPUT", "AUDIOBOOK_BREEZE_OUTPUT",
+            "AUDIOBOOK_TTS_VOICES", "AUDIOBOOK_BREEZE_VOICES"):
     os.environ.pop(key, None)
 
 import config  # noqa: E402
