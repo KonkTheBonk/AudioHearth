@@ -59,7 +59,14 @@ test("a CDI spec without the chosen card asks for it to be regenerated", async (
 test("no Podman at all: install it first, nothing else is checked", async () => {
   const r = await check("podman", nvidia, machine(UBUNTU, {}));
   assert.deepEqual(r.problems.map(p => p.id), ["podman"]);
-  assert.deepEqual(r.problems[0].commands, ["sudo apt-get install -y podman podman-compose"]);
+  assert.deepEqual(r.problems[0].commands, ["sudo apt-get update && sudo apt-get install -y podman podman-compose"]);
+});
+
+test("Arch-family commands refresh the package lists first", async () => {
+  // `pacman -S` on stale package lists asks the mirrors for versions they no
+  // longer have: a CachyOS install failed with 404s (2026-10-16).
+  const r = await check("podman", nvidia, machine('NAME="CachyOS Linux"\nID=cachyos\nID_LIKE=arch\n', {}));
+  assert.deepEqual(r.problems[0].commands, ["sudo pacman -Syu --needed podman podman-compose"]);
 });
 
 test("Docker: a user outside the docker group is told so, not 'not running'", async () => {

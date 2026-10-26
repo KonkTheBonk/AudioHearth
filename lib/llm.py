@@ -245,9 +245,30 @@ def _read_config_ini() -> dict:
     return parsed
 
 
+class NoBackend(RuntimeError):
+    """This computer has no LLM to call (endpoints.none_enabled)."""
+
+
+NO_LLM = ("This computer runs no LLM: its graphics cards are too small for it, or every LLM card is turned off. "
+          "The text steps need one -- add a computer that lends its cards (Model servers -> Workers), "
+          "or turn a card's LLM on in LLM Setup.")
+
+
 def backend_urls() -> list:
-    """Every enabled LLM backend (OpenAI `/v1` base URLs), in configured order."""
+    """Every enabled LLM backend (OpenAI `/v1` base URLs), in configured order.
+    [] on a computer with none (#25) -- what unloading and the status panels
+    then see; a call says so instead (require_backend)."""
+    if endpoints.none_enabled("llm"):
+        return []
     return endpoints.enabled_base_urls("llm")
+
+
+def require_backend() -> None:
+    """Raise NoBackend, with what to do about it, when there is no LLM to
+    call. Before, every call went to the built-in default address and burned
+    its retries on "connection refused"."""
+    if not backend_urls():
+        raise NoBackend(NO_LLM)
 
 
 def _backend_presets(url: str) -> list:
@@ -654,6 +675,7 @@ def _plan(backends: list, label: str, now: float) -> tuple:
 
 
 def _acquire_backend(model: str, label: str = "chat") -> str:
+    require_backend()
     entry = next((p for p in list_presets() if p["id"] == model), None)
     backends = (entry or {}).get("backends") or [{"url": _resolve(), "parallel": 1}]
     generation = _abort_generation
@@ -1093,6 +1115,8 @@ def assert_model_available(model: str, base_url: str = None) -> None:
     cannot be fetched, that is the server being unreachable, which the
     normal error path already reports properly.
     """
+    if not base_url:
+        require_backend()       # a stage starts by asking: no LLM here says so at once (#25)
     key = (base_url, model)
     if not model or _served_cache.get(key):
         return

@@ -203,21 +203,21 @@ def test_setup_reports_each_server_and_what_its_llm_runs():
 def test_the_main_machines_llm_setup_rewrites_the_preset_and_recreates_that_container():
     compose_calls.clear()
     with TestClient(worker_agent.app) as c:
-        r = c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 40000, "measure": False,
+        r = c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 45000, "measure": False,
                                                      "cards": {"llm-nvidia0": {"enabled": True, "workers": 3}}})
         assert r.status_code == 200, r.text
         card = r.json()["cards"][0]
         assert card["service"] == "llm-nvidia0" and card["restarted"] is True and "error" not in card, card
         text = (LLM_DIR / "active-nvidia0.ini").read_text()
-        assert "parallel = 3" in text and "ctx-size = 120000" in text, text
+        assert "parallel = 3" in text and "ctx-size = 135000" in text, text
         assert os.readlink(LLM_DIR / "active-nvidia0.ini") == "custom/presets-nvidia0.ini"
         assert [(x["verb"], x["services"], x["force_recreate"]) for x in compose_calls] == [("up", ["llm-nvidia0"], True)]
         # The same again changes nothing: no restart.
         compose_calls.clear()
-        r = c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 40000, "measure": False,
+        r = c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 45000, "measure": False,
                                                      "cards": {"llm-nvidia0": {"enabled": True, "workers": 3}}})
         assert r.json()["cards"][0]["restarted"] is False and compose_calls == []
-        assert c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 40000, "cards": {"llm-amd0": {}}}).status_code == 400
+        assert c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 45000, "cards": {"llm-amd0": {}}}).status_code == 400
         assert c.post("/setup/llm", headers=AUTH, json={"ctx_per_worker": 1000, "cards": {}}).status_code == 400
 
 

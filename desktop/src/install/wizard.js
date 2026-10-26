@@ -120,6 +120,12 @@ class Wizard {
     return this.save({ cards: withCaps, selection });
   }
 
+  // Whether any card here can run the LLM at all. An 8 GB card cannot hold the
+  // model's weights; such a computer gets its LLM from a worker (#25).
+  llmPossible() {
+    return (this.state.cards || []).some(c => c.capabilities && c.capabilities.llm && c.capabilities.llm.ok);
+  }
+
   // Only what each card can run; anything else in `selection` is dropped.
   clean(selection) {
     const clean = {};
@@ -138,7 +144,9 @@ class Wizard {
   choose(selection) {
     const clean = this.clean(selection);
     const kinds = Object.values(clean).flat();
-    if (!kinds.includes("llm")) throw new Error("Choose a card for the LLM -- every book needs it.");
+    // No card here can hold the LLM (about 10 GB): setup still goes on, and
+    // the text steps use the LLM of a computer that lends its cards (#25).
+    if (!kinds.includes("llm") && this.llmPossible()) throw new Error("Choose a card for the LLM -- every book needs it.");
     if (!kinds.includes("breeze") && !kinds.includes("tts")) throw new Error("Choose a card for a voice engine: Breeze TTS 2 or Qwen3-TTS.");
     if (kinds.includes("seed_vc") && !kinds.includes("tts")) throw new Error("seed-vc works with Qwen3-TTS only; choose Qwen3-TTS too, or untick seed-vc.");
     return this.save({ selection: clean, step: "engine" });

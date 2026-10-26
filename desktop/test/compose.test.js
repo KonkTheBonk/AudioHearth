@@ -134,10 +134,16 @@ test("Docker runs every container as the user, AMD ones in the GPU groups", () =
   assert.throws(() => render(twoCards({ engine: "docker" })), PlanError);
 });
 
+test("a plan with no LLM is a computer that uses a worker's (#25)", () => {
+  const small = laptop();
+  small.cards[0] = { ...small.cards[0], label: "RTX 3060 Ti", vram_mib: 8192, kinds: ["breeze"] };
+  const out = render(small);
+  assert.deepEqual(JSON.parse(out.files["state/endpoints.json"]).llm, { backends: [] }, "no LLM listed: lib/llm.py says none");
+  assert.ok(!Object.keys(parse(out.files["compose.yaml"]).services).some(s => s.startsWith("llm-")));
+  assert.ok(!Object.keys(out.files).some(f => f.startsWith("llm/")), "no preset for a card that runs no LLM");
+});
+
 test("a plan that cannot make a book is refused", () => {
-  const noLlm = laptop();
-  noLlm.cards[0].kinds = ["breeze"];
-  assert.throws(() => render(noLlm), /LLM/);
   const noTts = laptop();
   noTts.cards[0].kinds = ["llm", "seed_vc"];
   assert.throws(() => render(noTts), /TTS/);

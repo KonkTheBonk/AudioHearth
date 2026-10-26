@@ -77,7 +77,9 @@ after reading several modules.
   the app opens it (test hook `AUDIOBOOK_DESKTOP_SETUP=1`; menu "Set up this machine…"). hardware.js (nvidia-smi + sysfs/
   KFD, no ROCm on the host) -> engine.js (Podman/Docker + NVIDIA toolkit/CDI + AMD groups; per-OS commands SHOWN, never
   run) -> compose.js (pure: compose.yaml project `audiobook-models`, one service per kind x card named
-  `<qwen3-tts|seed-vc|breeze-tts|llm>-<nvidia0|amd0>` = container_name; compose.studio.yaml project + container `audiohearth` (installs from 0.4.19 and older: `audiobook-studio`, replaced by the next update -- Wizard.update downs `previousStudio` by its recorded name),
+  `<qwen3-tts|seed-vc|breeze-tts|llm>-<nvidia0|amd0>` = container_name; no LLM when no card can hold it (#25, 2026-10-26: <~10 GB;
+  `Wizard.llmPossible`) -- endpoints.json lists none, `endpoints.none_enabled` -> `llm.backend_urls()` is [] and a call raises
+  `llm.NoBackend` saying to add a worker; LLM Setup's context floor is 45k (below it ~80% of calls failed); compose.studio.yaml project + container `audiohearth` (installs from 0.4.19 and older: `audiobook-studio`, replaced by the next update -- Wizard.update downs `previousStudio` by its recorded name),
   127.0.0.1:8000, no host net/socket/GPU; network `audiobook`; state/{cards,endpoints,config}.json; llm presets sized
   with a 3.5 GiB desktop reserve -- 5 workers failed to load on the display 4070) -> deploy.js (pull skips present
   images; refused pull = login step; `up --force-recreate`) -> models.js (HF at the locked revision, resume, sha256 /
@@ -374,6 +376,10 @@ Consequences worth internalising before changing anything about chapters, volume
   (`narration/.accepted.json`, #70) -- it used to leave them under the old label. Deleting a volume
   (`delete_volume_artifacts`) removes the same label-keyed state (`_forget_labels`): its leftover patches refused
   renumbering the next volume onto those labels.
+- **Audio under old labels is REPORTED, never swept** (`lib/stranded_audio.py`, #53; Import step callout -> Review,
+  GET /api/audio/leftovers, POST .../remove {items: [{backend, label}]}): rendered folders and narration/ chapter files
+  whose label is not a live unit (skipped chapters' units count as live; `_`/`.` folders such as `_pooled` are never
+  listed), removed per engine and label only on request, judged again at removal, under the book hold.
 - Readers split into two kinds. Some address artifacts by label (`Chapter {label}.json`); some
   **glob** (`Chapter *.json`). A glob reader cannot tell a stranded file from a live one, and has
   historically double-counted tallies and dropped a main character. Any glob-based reader must take
@@ -412,6 +418,14 @@ the narration in the per-chunk CONTEXT (never the system prompt) and stamps `nar
 sha}; "Redo narrator directions" rewrites `direction` on NARRATOR lines only (breeze_extend's locked writer). User
 decisions: one narrator voice per book (several POVs reach the lines through directions), a first-person narrator gets
 its own anchor at the TELLER's age, the directions pass is never automatic (it re-renders every narrator line).
+
+### Phase A's character index (2026-10-26, #14)
+
+`Characters.md` is the running known-characters list every Phase A call gets. In a series, a unit gets only entries seen in
+its own volume or one beside it (`Characters.seen.json`: {name: [volumes]}, written by `update_character_index(volume=)`),
+the main cast from characters.json (`main_cast_names`) and entries with no record (made before it was kept). Single books
+(units without `volume`) get the whole index exactly as before. Reset and volume removal drop the record (removal
+renumbers volumes) -- every entry is then sent again.
 
 ### Speaker resolution
 
@@ -551,7 +565,9 @@ SSE, so a page reload re-attaches instead of losing the run. Every job's events 
 `<project>/Data/Logs/jobs/<date time> <kind> <id>.jsonl` (`jobs.start(log_dir=)`, from `server._start_job`; last
 `JOB_LOGS_KEPT` kept; a failed write never touches the job) -- before 2026-10-13 nothing but errors.jsonl survived a
 restart. The rewrite pass passes its progress_callback into `_run_batch`, so per-call token/TRUNCATED lines are in it. One job per book at a time
-(`BookBusyError` → 409). Cancellation is cooperative and checked at chunk/unit boundaries.
+(`BookBusyError` → 409). An endpoint that changes a book OUTSIDE a job holds it (`server._hold_book` ->
+`jobs.hold_book`, #34): the check and the change are one reservation with job admission -- never `if
+jobs.active_for_book(name): raise` followed by writes (a job could start in between). Cancellation is cooperative and checked at chunk/unit boundaries.
 
 Progress events (2026-10-10): `current`/`total` count every unit, already-done ones included (the classic chunk-status
 line reads them that way); a resuming stage's start event adds `skipped` (the baseline the bar measures from -- Phase A,

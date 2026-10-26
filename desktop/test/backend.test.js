@@ -36,7 +36,12 @@ function owned(port, mode = "") {
 }
 
 test("nothing listening is 'none'", async () => {
-  assert.equal((await backend.probe(await freePort())).state, "none");
+  // freePort() frees the port it found, and test files run in parallel: once
+  // (2026-10-25) another file's server took it before the probe and answered
+  // ("foreign"). A port something took is not this case -- try another.
+  let state;
+  for (let i = 0; i < 5 && state !== "none"; i++) state = (await backend.probe(await freePort())).state;
+  assert.equal(state, "none");
 });
 
 test("our server is 'studio' with its identity", async () => {

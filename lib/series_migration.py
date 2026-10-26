@@ -52,12 +52,17 @@ def _audio_trees(vault_path: Path, book_name: str) -> list:
     strands the other backend's audio under a label nothing computes any more.
     NARRATION_OUTPUT_ROOT is Qwen's clip root with no project loaded (tests
     patch it)."""
+    return [(narration, clips) for _, narration, clips in audio_trees_by_backend(vault_path, book_name)]
+
+
+def audio_trees_by_backend(vault_path: Path, book_name: str) -> list:
+    """_audio_trees with each tree's backend: [(backend, narration dir, rendered-chunk dir)]."""
     trees = []
     for backend, narration, _ in audio_backend.book_audio_trees(vault_path, book_name):
         out = audio_backend.mount_root(backend, "output", legacy=NARRATION_OUTPUT_ROOT)
         # mount_root hands `legacy` back as is -- already the narration folder.
         clips = out if out is NARRATION_OUTPUT_ROOT else out / "narration"
-        trees.append((narration, clips / book_name))
+        trees.append((backend, narration, clips / book_name))
     return trees
 
 
@@ -360,6 +365,10 @@ def delete_volume_artifacts(vault_path: Path, book_name: str, labels: list, prog
     # against the smaller note set by a subsequent label migration.
     if labels:
         character_modeling._clusters_checkpoint_path(vault_path, book_name).unlink(missing_ok=True)
+        # Which book each index entry was seen in (#14): removing a volume
+        # renumbers the later ones, so the record would name the wrong book.
+        # Without it every entry is sent again, as before #14.
+        character_modeling._seen_path(vault_path, book_name).unlink(missing_ok=True)
     removed = 0
     for label in labels:
         targets = [

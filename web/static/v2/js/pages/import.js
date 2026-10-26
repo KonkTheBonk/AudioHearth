@@ -22,15 +22,16 @@ export async function render(container) {
 }
 
 async function refresh() {
-  const [chapters, volumes, hygiene, source, book] = await Promise.all([
+  const [chapters, volumes, hygiene, source, book, leftovers] = await Promise.all([
     api("/api/chapters").catch(() => ({ chapters: [] })),
     api("/api/volumes").catch(() => ({ volumes: [] })),
     api("/api/hygiene").catch(() => null),
     api("/api/crawl/source").catch(() => null),
     api("/api/book/status").catch(() => null),
+    api("/api/audio/leftovers").catch(() => null),
   ]);
   st = { chapters: chapters.chapters || [], volumes: volumes.volumes || [], hygiene, source, book,
-         hasText: !!book?.has_text };
+         hasText: !!book?.has_text, leftovers };
   draw();
 }
 
@@ -51,6 +52,7 @@ function draw() {
     ${booksCard(hasBook)}
     ${hasBook ? html`<div class="grid-2">${detectCard()}${hygieneCard()}</div>` : ""}
     ${verifyCallout()}
+    ${leftoversCallout()}
     ${st.chapters.length ? chaptersCard() : ""}
   </div>`;
   const listEl = root.querySelector("#ch-scroll");
@@ -245,6 +247,50 @@ async function saveSkips() {
   }
 }
 
+// -- audio left under old chapter labels (#53) -------------------------------------
+const size = b => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`;
+const BACKEND_NAME = { qwen: "Qwen", breeze: "Breeze" };
+
+function leftoversCallout() {
+  const items = st.leftovers?.items || [];
+  if (!items.length) return "";
+  const labels = new Set(items.map(i => i.label)).size;
+  return html`<div class="callout info">${I.info}<div class="body"><b>${size(st.leftovers.bytes)} of rendered audio</b> belongs to
+    ${labels} chapter label${labels === 1 ? "" : "s"} this book no longer has -- left behind when the chapters were renamed or a book was removed.
+    Nothing uses it. Review it before removing: a label can come back (a book being re-added).</div>
+    <button class="btn sm" id="leftovers-open">Review…</button></div>`;
+}
+
+function leftoversModal() {
+  const items = st.leftovers.items;
+  const key = i => `${i.backend}\u0000${i.label}`;
+  const el = openModal({
+    title: "Audio under old chapter labels", wide: true,
+    lede: "Rendered clips and chapter files named after labels the book's chapters no longer produce. Ticked rows are removed; the rest stay.",
+    body: html`<table class="t"><thead><tr><th style="width:36px"></th><th>Old label</th><th>Engine</th><th>Files</th><th>Size</th><th>Last changed</th></tr></thead>
+      <tbody>${items.map(i => html`<tr><td><input type="checkbox" class="cb" data-left="${key(i)}" checked></td>
+        <td class="mono">${i.label}</td><td>${BACKEND_NAME[i.backend] || i.backend}</td><td class="mono small">${i.files}</td>
+        <td class="mono small">${size(i.bytes)}</td><td class="small muted">${i.modified ? new Date(i.modified * 1000).toLocaleDateString() : ""}</td></tr>`)}</tbody></table>`,
+    footer: html`<span class="small muted" id="left-status"></span><span class="spacer"></span><button class="btn" data-close>Cancel</button>
+      <button class="btn danger" id="left-remove">Remove selected</button>`,
+  });
+  el.querySelector("#left-remove").addEventListener("click", async () => {
+    const picked = new Set([...el.querySelectorAll("[data-left]:checked")].map(x => x.dataset.left));
+    const chosen = items.filter(i => picked.has(key(i)));
+    if (!chosen.length) { el.querySelector("#left-status").textContent = "Nothing ticked."; return; }
+    const total = chosen.reduce((n, i) => n + i.bytes, 0);
+    if (!(await confirmDialog({ title: "Remove this audio?", confirm: "Remove", danger: true,
+      text: `${size(total)} under ${new Set(chosen.map(i => i.label)).size} old label(s) is deleted for good. Labels the book uses again by now are kept.` }))) return;
+    try {
+      const r = await api("/api/audio/leftovers/remove", { json: { items: chosen.map(i => ({ backend: i.backend, label: i.label })) } });
+      log(`Removed leftover audio under ${r.removed} old label(s): ${size(r.bytes)} freed.`, "ok");
+      toast(`${size(r.bytes)} freed.`);
+    } catch (err) { toast(err.message); }
+    closeModal();
+    await refresh();
+  });
+}
+
 // -- text check modal ------------------------------------------------------------
 function hygieneModal() {
   const h = st.hygiene;
@@ -352,6 +398,7 @@ document.addEventListener("click", async e => {
   if (hit("#browse")) { root.querySelector("#file-in").click(); return; }
   if (hit("#crawl-btn")) { crawlButton(); return; }
   if (hit("#hyg-open")) { hygieneModal(); return; }
+  if (hit("#leftovers-open")) { leftoversModal(); return; }
   if (hit("#dismiss-update")) { update = null; draw(); return; }
   if (hit("#verify-dismiss")) { verifyIssues = null; draw(); return; }
   if ((b = hit("#apply-update"))) {

@@ -66,9 +66,10 @@ CARDS = cards.of("llm")
 # The floor is what the pipeline's largest calls need, not a VRAM rule. A
 # Phase A unit of 10,000 words is ~14k tokens, plus the cast index (~3k), plus
 # a 16k answer ceiling; speaker resolution prompts reach ~21k with 6-10k of
-# reasoning on top. Below ~40k those calls fail as context-exceeded instead of
-# merely running slower.
-MIN_CTX = 40_000
+# reasoning on top. Below that those calls fail as context-exceeded instead of
+# merely running slower: historically about 80% of calls failed under 45k (the
+# user, 2026-10-26), so that is the floor, not ~40k.
+MIN_CTX = 45_000
 # gemma4.context_length in the GGUF: no single sequence can be longer.
 MAX_CTX = 262_144
 MAX_WORKERS = 32

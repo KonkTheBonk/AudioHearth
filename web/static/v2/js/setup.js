@@ -53,11 +53,12 @@ export async function llmSetup(onChange) {
   const running = Object.fromEntries(d.cards.map(c => [c.service, { workers: c.running_workers || c.workers, ctx: c.running_ctx || d.ctx_per_worker }]));
   const st = { ctx: d.ctx_per_worker, cards: Object.fromEntries(d.cards.map(c => [c.service, { enabled: c.enabled, workers: c.workers }])) };
   const estimate = (c, workers, ctx) => Math.round(c.vram.fixed + c.vram.per_1k * workers * ctx / 1000 + c.vram.per_worker * workers);
-  const chips = [40000, 60000, 90000, 128000].filter(v => v >= lim.min_ctx && v <= lim.max_ctx);
+  const chips = [45000, 60000, 90000, 128000].filter(v => v >= lim.min_ctx && v <= lim.max_ctx);
   const el = openModal({
     title: "LLM setup", wide: true,
     lede: html`Which cards run <b>${d.model || "the model"}</b>, and how many workers each -- every text stage runs that many calls at once. One context size for every worker: calls are budgeted against the smallest, so a bigger one on a single card would cost VRAM and never be used. Saved with this project.`,
     body: html`${d.model_error ? html`<div class="callout warn" style="margin-bottom:10px"><div class="body">${d.model_error}</div></div>` : ""}
+      ${d.cards.length ? "" : html`<div class="callout info" style="margin-bottom:10px"><div class="body">No card runs the LLM: this computer's cards are too small for it, and no computer lending its cards has one yet. Add one under <b>Model servers → Workers</b>; its cards then appear here.</div></div>`}
       <div class="field"><label>Context per worker (tokens)</label>
         <div class="row"><input class="input mono" id="llm-ctx" type="number" min="${lim.min_ctx}" max="${lim.max_ctx}" step="${lim.ctx_step}" value="${st.ctx}" style="width:130px">
           ${chips.map(v => html`<button class="chip-val" data-ctx="${v}">${v / 1000}k</button>`)}</div>

@@ -111,7 +111,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 
 **Phase A: who is in each unit.**
 - Each unit is read on its own and yields one note per character: name and aliases, sex, age, accent and how they speak.
-- A running index of everyone found so far goes into each call, so later units recognise earlier characters.
+- A running index of everyone found so far goes into each call, so later units recognise earlier characters. In a series it holds the characters of the unit's own book and the books beside it, plus the main cast from any book, so it stops growing with every book added.
 - Units run in parallel across every LLM worker; a unit whose answer fails is retried rather than stalling the rest.
 
 **The established cast is frozen.** Every character already in the cast keeps its name, voice, sex and age through any re-extraction.
@@ -149,7 +149,7 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - A label that is a pronoun or a bare title ("SHE", "SIR") never gets a fallback voice of its own -- it stands for a different person line by line -- so only this per-line pass can place its lines. A first-person "I" is read by the Narrator.
 
 **Changing the script without changing the book.**
-- **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review.
+- **Rewrite passes** are plain-English instructions ("say m'lord as my lord") applied as a diff you review. Prompts written for another project can be imported one by one (the instruction only, for the whole book; their edits stay with that book).
 - Accepted edits are stored as patches beside the untouched script, and only the lines they change are re-narrated.
 - A pass can be scoped to Breeze only.
 - Apply prompts redoes only the chapters that changed since the pass was accepted: a new script, a different prompt text or range, or, for Breeze, a new accepted shared layer. The confirm dialog says how many. "Re-run every chapter" redoes them all.

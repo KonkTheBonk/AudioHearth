@@ -52,9 +52,10 @@ release Python suite and isolate model URLs/endpoint state per test.
 
 Docker's new `konkthebonk/audiohearth` manifests/channel are anonymously readable;
 GitHub still reports private. Maintainer clarification (2026-10-16): release
-0.4.19 temporarily bridged the old `audiobook-studio:channel`; both existing
-0.3.11 installations updated to app 0.3.12 before the old repository was
-intentionally deleted. A friend received the new AppImage directly. This is
+0.4.19 temporarily bridged the old `audiobook-studio:channel`; one of the two
+existing installations updated across it to app 0.3.12, the other did not and
+was recovered by hand after the old repository was intentionally deleted
+(2026-10-23; app 0.3.13 added Check for updates to the error screen for it). A friend received the new AppImage directly. This is
 maintainer-reported deployment history, not independently reconstructed acceptance.
 Any remaining app through 0.3.11 needs the current AppImage installed manually;
 keep the retired registry repository retired. App 0.3.12 uses the new channel;

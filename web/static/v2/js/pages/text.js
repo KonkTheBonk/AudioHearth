@@ -1230,6 +1230,7 @@ function rwDraw() {
       ${joinHtml(prompts.map(card), "") || html`<div class="empty">${scope === "breeze" ? "No Breeze-only passes yet. Breeze narrates the same text as every backend." : "No rewrite passes yet. Narration uses the chunked script as it is."}</div>`}
       <div class="row">
         <button class="btn sm" id="rw-add">＋ Add prompt</button>
+        <button class="btn sm ghost" id="rw-import" title="Copy prompts written for another project's book">Import from another project…</button>
         ${scope === "breeze" && d.vocal_events_prompt && !prompts.some(x => x.text === d.vocal_events_prompt) ? html`<button class="btn sm" id="rw-add-events" title="A ready-made prompt: narration like “he said, laughing” becomes “(laugh)” on the speaker's own line">＋ Add vocal-events prompt</button>` : ""}
         <span class="spacer"></span>
         <label class="think" title="Off: only chapters whose script, prompt text or range changed since the pass was accepted run again. On: every chapter in range, e.g. to redo the book with thinking."><button class="switch ${rw.all ? "on" : ""}" data-ro-ok id="rw-all" aria-label="Re-run every chapter"></button><span>Re-run every chapter</span></label>
@@ -1281,6 +1282,46 @@ async function rwDiff(stateName) {
   });
 }
 
+// Prompts written for another project's book (#50). Shown in full and ticked
+// one by one: a prompt changes what gets narrated, and one written against an
+// author's tic is no use here. Only the instruction comes across -- for the
+// whole book, not the other book's chapter range -- never its edits.
+async function rwImportModal() {
+  let data;
+  try { data = await api("/api/enhancements/import-sources"); } catch (e) { toast(e.message); return; }
+  const sources = data.sources || [];
+  const el = openModal({
+    title: "Import rewrite prompts", wide: true,
+    lede: "Prompts from your other projects. Tick the ones that fit this book: each comes across as an instruction for the whole book, switched on. "
+      + "Its edits in the other book are not copied -- run the pass here to make them.",
+    body: sources.length ? joinHtml(sources.map(src => html`<div style="margin-bottom:14px"><b>${src.project}</b> <span class="small muted">${src.book}</span>
+        ${src.prompts.map(pr => html`<label class="card-row" style="grid-template-columns:auto 1fr;cursor:pointer;margin-top:6px">
+          <input type="checkbox" class="cb" data-imp-project="${src.project}" data-imp-id="${pr.id}">
+          <div><div style="white-space:pre-wrap">${pr.text}</div>
+            <div class="small muted" style="margin-top:4px">${pr.scope === "breeze" ? "Breeze only" : "All narration"}${pr.enabled ? "" : " · switched off there"}</div></div></label>`)}</div>`), "")
+      : html`<div class="empty">None of your other projects has rewrite prompts yet.</div>`,
+    footer: html`<span class="small muted" id="imp-status"></span><span class="spacer"></span><button class="btn" data-close>Cancel</button>
+      ${sources.length ? html`<button class="btn primary" id="imp-go">Import selected</button>` : ""}`,
+  });
+  el.querySelector("#imp-go")?.addEventListener("click", async () => {
+    const byProject = new Map();
+    for (const box of el.querySelectorAll("[data-imp-id]:checked")) {
+      byProject.set(box.dataset.impProject, [...(byProject.get(box.dataset.impProject) || []), box.dataset.impId]);
+    }
+    if (!byProject.size) { el.querySelector("#imp-status").textContent = "Nothing ticked."; return; }
+    let added = 0, skipped = 0;
+    try {
+      for (const [project, ids] of byProject) {
+        const r = await api("/api/enhancements/import", { json: { project, ids } });
+        added += r.added; skipped += r.skipped;
+      }
+    } catch (e) { toast(e.message); return; }
+    closeModal();
+    toast(`${added} prompt${added === 1 ? "" : "s"} imported${skipped ? `, ${skipped} already here` : ""}.`);
+    await rwRefresh(); draw();
+  });
+}
+
 function rwAddModal() {
   const el = openModal({
     title: "Add a rewrite pass",
@@ -1326,6 +1367,7 @@ async function rwClick(e) {
   }
   if ((b = hit("[data-rw-move]"))) { patch(b.dataset.rwId, { move: Number(b.dataset.rwMove) }); return; }
   if (hit("#rw-add")) { rwAddModal(); return; }
+  if (hit("#rw-import")) { rwImportModal(); return; }
   if (hit("#rw-add-events")) {
     try { await api("/api/enhancements", { json: { text: rw.data.vocal_events_prompt, scope: "breeze" } }); await rwRefresh(); draw(); } catch (err) { toast(err.message); }
     return;

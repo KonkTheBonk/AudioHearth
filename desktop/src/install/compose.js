@@ -253,7 +253,9 @@ function validate(plan) {
     for (const kind of card.kinds || []) if (!KINDS.includes(kind)) throw new PlanError(`${card.id}: unknown kind ${kind}.`);
   }
   const all = (plan.cards || []).flatMap(c => c.kinds || []);
-  if (!all.includes("llm")) throw new PlanError("No card runs the LLM; every book needs it.");
+  // No LLM is allowed: a computer whose cards cannot hold it uses a worker's
+  // (#25; the wizard requires one when any card could run it). endpoints.json
+  // then lists no LLM, which lib/llm.py reports as "this computer runs none".
   if (!all.includes("breeze") && !all.includes("tts")) throw new PlanError("No card runs a TTS (Breeze or Qwen).");
 }
 
