@@ -507,7 +507,7 @@ async function doCheck({ quiet = false } = {}) {
     fetched = await updates.fetchRelease(install.engine, app.getPath("userData"), TEST.channel || updates.CHANNEL);
   } catch (e) {
     if (!quiet) await ask({ type: "warning", title: "Check for updates", message: "Could not check for updates.",
-      detail: e.message + (e.denied ? `\n\nIn a terminal:\n${deploy.loginCommand(install.engine, updates.CHANNEL)}\nand paste the access token at the password prompt.` : ""),
+      detail: e.message,
       buttons: ["OK"], defaultId: 0 });
     return { state: "error", error: e.message };
   }

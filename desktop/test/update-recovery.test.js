@@ -50,7 +50,7 @@ function fixture(t, { kind = "breeze", role = "studio", next = replace("0.3.6", 
   };
   const calls = [];
   // Any accidentally unstubbed engine/model function fails closed.
-  for (const name of Object.keys(deploy).filter(n => typeof deploy[n] === "function" && !["writeInstall", "mergeEndpoints", "loginCommand", "parsePullLine"].includes(n))) {
+  for (const name of Object.keys(deploy).filter(n => typeof deploy[n] === "function" && !["writeInstall", "mergeEndpoints", "parsePullLine"].includes(n))) {
     t.mock.method(deploy, name, async () => { throw new Error(`Unstubbed deploy.${name}`); });
   }
   t.mock.method(deploy, "pull", async (engine, ref) => { calls.push(["pull", ref]); return { ok: true }; });

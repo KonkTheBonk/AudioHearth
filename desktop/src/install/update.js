@@ -21,14 +21,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { run } = require("../backend");
+const registry = require("./registry");
 
 const REPO = "docker.io/konkthebonk/audiohearth";
 const CHANNEL = `${REPO}:channel`;
-const DENIED = /denied|unauthorized|authentication required|requested access to the resource/i;
 
-class UpdateError extends Error {
-  constructor(message, { denied = false } = {}) { super(message); this.denied = denied; }
-}
+class UpdateError extends Error {}
 
 // a < b, for "0.2.1" style versions (anything after a - or + is ignored).
 function olderThan(a, b) {
@@ -38,14 +36,14 @@ function olderThan(a, b) {
   return false;
 }
 
-// Pull quietly. A localhost/ reference is a local test image (the app's test
+// Pull quietly, without any saved login (./registry.js). A localhost/ reference is a local test image (the app's test
 // hook for the channel): there is no registry to ask, it must be here already.
 async function pullQuiet(engine, ref, timeoutMs) {
   if (ref.startsWith("localhost/")) {
     const here = await run(engine, ["image", "inspect", "--format", "{{.Id}}", ref], { timeoutMs: 30000 });
     return here.code === 0 ? here : { ...here, out: `${ref} is not here` };
   }
-  return run(engine, ["pull", "-q", ref], { timeoutMs });
+  return registry.anonymously(engine, env => run(engine, ["pull", "-q", ref], { env, timeoutMs }));
 }
 
 // A file out of an image, without running it: create a container (never
@@ -68,9 +66,7 @@ async function extract(engine, ref, inside, dest) {
 async function fetchRelease(engine, workDir, channel = CHANNEL) {
   const pulled = await pullQuiet(engine, channel, 300000);
   if (pulled.code !== 0) {
-    const out = pulled.out.trim();
-    throw new UpdateError(DENIED.test(out) ? "The registry refused the update check -- log in again (the login is forgotten at a restart)."
-      : `Could not reach the update channel: ${out.split("\n").pop()}`, { denied: DENIED.test(out) });
+    throw new UpdateError(`Could not reach the update channel: ${registry.explain(pulled.out, 1)}`);
   }
   const dest = path.join(workDir, "release.json.part");
   await extract(engine, channel, "/release/images.json", dest);
@@ -165,7 +161,7 @@ async function downloadAppImage(engine, appimage, target, onProgress = () => {})
   }
   onProgress({ message: `Downloading AudioHearth ${appimage.version} (${Math.round((appimage.size || 0) / 1e6)} MB)` });
   const pulled = await pullQuiet(engine, appimage.ref, 3600000);
-  if (pulled.code !== 0) throw new UpdateError(`Could not download the new app: ${pulled.out.trim().split("\n").pop()}`, { denied: DENIED.test(pulled.out) });
+  if (pulled.code !== 0) throw new UpdateError(`Could not download the new app: ${registry.explain(pulled.out, 1)}`);
   const next = `${target}.new`;
   try {
     await extract(engine, appimage.ref, `/release/${appimage.file}`, next);

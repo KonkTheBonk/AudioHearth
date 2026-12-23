@@ -82,7 +82,7 @@ after reading several modules.
   `llm.NoBackend` saying to add a worker; LLM Setup's context floor is 45k (below it ~80% of calls failed); compose.studio.yaml project + container `audiohearth` (installs from 0.4.19 and older: `audiobook-studio`, replaced by the next update -- Wizard.update downs `previousStudio` by its recorded name),
   127.0.0.1:8000, no host net/socket/GPU; network `audiobook`; state/{cards,endpoints,config}.json; llm presets sized
   with a 3.5 GiB desktop reserve -- 5 workers failed to load on the display 4070) -> deploy.js (pull skips present
-  images; refused pull = login step; `up --force-recreate`) -> models.js (HF at the locked revision, resume, sha256 /
+  images; pulls are ALWAYS anonymous, `registry.js` -- an expired saved Hub login broke a clean install, 2026-12-23; `up --force-recreate`) -> models.js (HF at the locked revision, resume, sha256 /
   git sha1, models/.verified.json) -> smoke.js (one real job per server in a temp project) -> install.json in userData
   (written ONLY when the check passed) = production: serverSpec reads it. images.json is BUNDLED (extraResources).
   Verified 2026-10-08 on this machine into /mnt/SteamSSD/install-test2 (both cards, 8 servers), UI driven over CDP in

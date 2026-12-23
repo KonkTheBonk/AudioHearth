@@ -26,7 +26,7 @@
 
   <section data-step="hardware">
     <h2>Graphics cards</h2>
-    <p>The model servers run on your graphics cards. Choose what each card runs; a card can run several, one at a time.</p>
+    <p>The model servers run on your graphics cards. The LLM and Breeze TTS 2 are chosen to begin with: they are all you need to make audiobooks. What Breeze reads is for non-commercial use only. Qwen3-TTS (with seed-vc for its emotions) is a second voice engine you can add. A card can run several, one at a time.</p>
     <div id="cards"></div>
     <p class="note" id="hw-size"></p>
     <p class="error" id="hw-error" hidden></p>
@@ -61,14 +61,6 @@
     <p>Downloads the server images, starts them and checks that each one answers and sees its card. The images are large; this can take a while.</p>
     <p class="note">Running it again later (File → Set up this machine…) updates the servers to this app's version; the models you downloaded are kept.</p>
     <div id="storage-install" aria-live="polite"></div>
-    <div id="login" class="box" hidden>
-      <b id="login-title">The image registry needs a login.</b>
-      <p id="login-status"></p>
-      <p>Run this in a terminal <b>as yourself, without sudo</b>, and paste the access token you were given when it asks for a password:</p>
-      <div class="cmd"><pre id="login-cmd"></pre><button data-copy="login-cmd">Copy</button></div>
-      <p class="note" id="login-note"></p>
-      <details><summary class="note">What the registry said</summary><pre id="login-error"></pre></details>
-    </div>
     <div class="progress" id="pull-progress" hidden><div><i id="pull-bar"></i></div><span id="pull-text"></span></div>
     <pre id="install-log" class="log" hidden></pre>
     <p class="error" id="install-error" hidden></p>

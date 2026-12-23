@@ -16,6 +16,7 @@ const hardware = require("./hardware");
 const engineCheck = require("./engine");
 const compose = require("./compose");
 const deploy = require("./deploy");
+const registry = require("./registry");
 const models = require("./models");
 const smoke = require("./smoke");
 const updates = require("./update");
@@ -23,6 +24,16 @@ const storage = require("./storage");
 const { defaultSocketPath } = require("../controller");
 
 const STEPS = ["role", "hardware", "engine", "folders", "install", "models", "check", "done"];
+
+// What setup ticks to begin with: the LLM and Breeze, on every card that can
+// run them. Qwen3-TTS and seed-vc are the user's to add -- with everything
+// ticked a new user was offered 71 GB of downloads. Qwen is the voice engine
+// only where no card can run Breeze.
+function defaultSelection(cards) {
+  const can = (card, kind) => !!(card.capabilities[kind] && card.capabilities[kind].ok);
+  const voice = cards.some(c => can(c, "breeze")) ? "breeze" : "tts";
+  return Object.fromEntries(cards.map(c => [c.id, ["llm", voice].filter(k => can(c, k))]));
+}
 
 class Wizard {
   // images: the release's images.json. paths: {progress, install} files.
@@ -114,9 +125,7 @@ class Wizard {
   async scan() {
     const cards = await hardware.scan();
     const withCaps = cards.map(c => ({ ...c, capabilities: hardware.capabilities(c, this.images) }));
-    // Default: every kind each card can run. The user unticks what they do not want.
-    const selection = this.state.selection || Object.fromEntries(withCaps.map(c =>
-      [c.id, Object.entries(c.capabilities).filter(([, v]) => v.ok).map(([k]) => k)]));
+    const selection = this.state.selection || defaultSelection(withCaps);
     return this.save({ cards: withCaps, selection });
   }
 
@@ -223,13 +232,12 @@ class Wizard {
     } catch { return null; }
   }
 
-  // Files, network, images, containers, checks. Returns the view; a refused
-  // pull leaves `needsLogin` set (the page shows the login command).
+  // Files, network, images, containers, checks. Returns the view.
   async install() {
     const { engine, installDir } = this.state;
     const capacity = await this.storagePreflight();
     this.save({ storage: capacity });
-    if (capacity.status === "insufficient") return this.save({ installError: capacity.messages.join("\n"), needsLogin: null });
+    if (capacity.status === "insufficient") return this.save({ installError: capacity.messages.join("\n") });
     const rendered = compose.render(this.plan());
     const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
     // Installing again (an update): a web-app container left from before
@@ -251,19 +259,12 @@ class Wizard {
     for (const [i, ref] of refs.entries()) {
       report("pull", { message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref, expected: sizeOf(ref) });
       const r = await deploy.pull(engine, ref, p => report("pull", { ...p, index: i, count: refs.length, expected: sizeOf(ref) }));
-      if (r.denied) {
-        // Whether the engine has a login at all decides the advice: log in,
-        // or the login it has was refused (wrong account, token without access).
-        const status = await deploy.loginStatus(engine, ref);
-        return this.save({ needsLogin: { command: deploy.loginCommand(engine, ref), engine, ...status,
-          error: r.output.trim().split("\n").filter(l => l.trim()).slice(-3).join("\n") }, installError: null });
-      }
-      if (!r.ok) return this.save({ installError: `Could not download ${ref}:\n${r.output.trim().split("\n").slice(-12).join("\n")}`, needsLogin: null });
+      if (!r.ok) return this.save({ installError: `Could not download ${ref}:\n${registry.explain(r.output)}` });
     }
     report("start", { message: "Starting the model servers" });
     await deploy.composeUp(engine, rendered.project, path.join(installDir, "compose.yaml"));
     const health = await deploy.waitHealthy(rendered.ports, { onStatus: s => report("health", s) });
-    if (!health.ok) return this.save({ installError: `These servers did not answer: ${health.unhealthy.join(", ")}.`, needsLogin: null });
+    if (!health.ok) return this.save({ installError: `These servers did not answer: ${health.unhealthy.join(", ")}.` });
     const gpus = {};
     const services = JSON.parse(rendered.files["state/cards.json"]).services;
     const vendor = id => this.chosenCards().find(c => c.id === id).vendor;
@@ -272,7 +273,7 @@ class Wizard {
       report("gpu", { service: s.service, ...gpus[s.service] });
     }
     const blind = Object.entries(gpus).filter(([, g]) => !g.ok).map(([s]) => s);
-    if (blind.length) return this.save({ installError: `These servers do not see their card: ${blind.join(", ")}.`, gpus, needsLogin: null });
+    if (blind.length) return this.save({ installError: `These servers do not see their card: ${blind.join(", ")}.`, gpus });
     if (rendered.agentPort) {
       report("health", { service: "worker-agent", message: "Checking the worker agent" });
       const until = Date.now() + 120000;
@@ -281,11 +282,11 @@ class Wizard {
         ping = await deploy.getJson(`http://127.0.0.1:${rendered.agentPort}/ping`, 3000);
         if (!(ping && ping.status === 200)) await new Promise(r => setTimeout(r, 2000));
       }
-      if (!(ping && ping.status === 200)) return this.save({ installError: `The worker agent did not answer on port ${rendered.agentPort}.`, needsLogin: null });
+      if (!(ping && ping.status === 200)) return this.save({ installError: `The worker agent did not answer on port ${rendered.agentPort}.` });
     }
     return this.save({ rendered: { project: rendered.project, studioProject: rendered.studioProject, ports: rendered.ports, services,
       role: rendered.role, agentPort: rendered.agentPort },
-      gpus, needsLogin: null, installError: null, step: "models" });
+      gpus, installError: null, step: "models" });
   }
 
   // Every image the plan uses, studio first (the smallest; also the access test).
@@ -399,8 +400,7 @@ class Wizard {
     for (const [i, ref] of refs.entries()) {
       onProgress({ phase: "pull", message: `Downloading image ${i + 1} of ${refs.length}`, index: i, count: refs.length, ref, expected: sizeOf(ref) });
       const r = await deploy.pull(engine, ref, p => onProgress({ phase: "pull", ...p, index: i, count: refs.length, expected: sizeOf(ref) }));
-      if (r.denied) throw Object.assign(new Error(`The registry refused ${ref}. Log in again with:\n${deploy.loginCommand(engine, ref)}`), { needsLogin: true });
-      if (!r.ok) throw new Error(`Could not download ${ref}:\n${r.output.trim().split("\n").slice(-8).join("\n")}`);
+      if (!r.ok) throw new Error(`Could not download ${ref}:\n${registry.explain(r.output, 8)}`);
     }
     stage("models");
     const m = await models.download({ lock: { models: this.images.models }, kinds: this.kinds(),
@@ -570,4 +570,4 @@ function gpuGroups() {
   } catch { return []; }
 }
 
-module.exports = { Wizard, STEPS };
+module.exports = { defaultSelection, Wizard, STEPS };

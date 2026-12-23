@@ -1,6 +1,6 @@
 # Installing AudioHearth
 
-This guide describes source `main` at `e68b76abd1df32361022e89c188a6e8f95febdc4` (2026-10-16). The original hardening work, including H5 identity coverage and C0 voice-transfer recovery, is merged. The published v0.4.19 AppImage predates the subsequent Studio container/project rename in PR #117; source behavior must not be mistaken for a newly published package. This is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
+This guide describes AudioHearth 0.5.3 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
 
 ## Before starting
 
@@ -24,7 +24,7 @@ chmod +x "$candidate_appimage"
 "$candidate_appimage"
 ```
 
-Compare the hash to the one on the release page before launching. On every launch, the AppImage first checks that Chromium's sandbox works on this host. When it does, the app starts with the sandbox on and asks nothing. When it is blocked, nothing starts until you choose:
+Compare the hash to the one on the release page before launching. On every launch, the AppImage first checks that Chromium's sandbox works on this host. When it does, the app starts with the sandbox on and asks nothing; on most computers you will not see this question. When it is blocked, nothing starts until you choose:
 
 - **Show me how to fix it** (the default) opens the [sandbox guide](../appimage-sandbox.md).
 - **Check again** relaunches after a fix.
@@ -33,7 +33,7 @@ Compare the hash to the one on the release page before launching. On every launc
 
 The app never changes system security settings itself. About shows whether the sandbox is on. Do not add `--no-sandbox` as a routine installation step. FUSE failures happen before this check; see [startup recovery](RECOVERY.md#startup-and-stopping).
 
-The images on Docker Hub (`konkthebonk/audiohearth`) are public and setup normally pulls them without a login. The [source repository](https://github.com/KonkTheBonk/AudioHearth) and its [release downloads](https://github.com/KonkTheBonk/AudioHearth/releases) have been public since 2026-12-23 and need no GitHub account.
+You need no account for any of this. The [source repository](https://github.com/KonkTheBonk/AudioHearth), its [release downloads](https://github.com/KonkTheBonk/AudioHearth/releases) and the server images on Docker Hub (`konkthebonk/audiohearth`) are public. The app always downloads the images without a login and ignores any Docker Hub login saved on this computer.
 
 Apps through 0.3.11 can no longer self-update: the temporary migration bridge was used and the old Docker Hub repository was then retired. Install the current AudioHearth AppImage manually using the steps above. App 0.3.12 and later check the current repository automatically. See [the migration history](SUPPORT.md#access-verification--2026-10-16).
 
@@ -42,10 +42,10 @@ Releases are GitHub prereleases, and only a release that changes the desktop app
 ## Follow the wizard
 
 1. Choose what this computer is for first: **Make audiobooks here** (Studio) or **Lend this computer's graphics cards** (worker). Setup prepares both roles, and the app asks again every time it opens; see [worker role](#worker-role-and-sharing).
-2. Review detected cards and choose the model kinds on each. Setup requires either Qwen3-TTS or Breeze, and an LLM whenever a card can run one (about 10 GB of video memory); seed-vc goes with Qwen. A computer whose cards are all too small for the LLM still sets up: its text steps then use the LLM of another computer that lends its cards (**Model servers → Workers**, see [worker role](#worker-role-and-sharing)). A card may run several kinds sequentially. Do not treat the initially selected counts as measurements for your machine.
+2. Review detected cards and choose the model kinds on each. The LLM and Breeze are ticked to begin with (about 30 GB of images and models together); Qwen3-TTS and seed-vc are optional and more than double the download. Setup requires either Qwen3-TTS or Breeze, and an LLM whenever a card can run one (about 10 GB of video memory); seed-vc goes with Qwen. A computer whose cards are all too small for the LLM still sets up: its text steps then use the LLM of another computer that lends its cards (**Model servers → Workers**, see [worker role](#worker-role-and-sharing)). A card may run several kinds sequentially. Do not treat the initially selected counts as measurements for your machine.
 3. Choose Podman or Docker. Use the prerequisite commands displayed for this host, then run **Check** until blockers are resolved. Read any warnings before continuing.
-4. Choose distinct, absolute **Install folder** and **Books folder** paths. Models and generated configuration go under Install; complete projects go under Books. The source following PR #117 suggests `~/.local/share/audiohearth` and `~/Audiobooks`; the published v0.4.19 app still suggests the older install-folder name, `~/.local/share/audiobook-studio`. Existing installations retain their selected folders. **Check space** measures every disk involved without moving on. That includes the engine's image store, which can be on another disk; see [storage](#storage-and-persistent-data).
-5. Click **Install**. Setup writes Compose files, pulls pinned images, creates the shared network, starts selected model servers and checks health and GPU visibility. It may take time. A refused pull may display a login command, but the public images do not normally require maintainer-provided credentials. Check the image reference and the displayed registry/network error first; report a redacted error if needed. If you do use a registry login, run it as yourself, without `sudo`. Do not paste a token into a support ticket.
+4. Choose distinct, absolute **Install folder** and **Books folder** paths. Models and generated configuration go under Install; complete projects go under Books. Setup suggests `~/.local/share/audiohearth` and `~/Audiobooks`. Existing installations retain their selected folders. **Check space** measures every disk involved without moving on. That includes the engine's image store, which can be on another disk; see [storage](#storage-and-persistent-data).
+5. Click **Install**. Setup writes Compose files, pulls pinned images, creates the shared network, starts selected model servers and checks health and GPU visibility. It may take time. No login is involved. Docker Hub limits how much one internet connection can download in a few hours; if setup says that limit is reached, wait and click **Try again**: finished images are kept. For any other refused download, check the internet connection, then report the error text.
 6. Read the model licences and accept those you intend to use, then click **Download**. Files come from pinned Hugging Face revisions and are checksum-checked; no manual Hugging Face file hunt is required for the listed models. **Pause** preserves resumable partial downloads. Network/access failures still need resolving before continuation. **Verify and repair** hashes every selected model file, not only new ones, and downloads replacements for missing or corrupt files. It can take a while even when nothing needs downloading.
 7. Run **Check**. This performs real short model jobs: it consumes GPU time. Proceed only when the selected checks pass, then click **Open AudioHearth**. The finished installation record is written at this point. **Verify and repair models…** on this screen goes back to the model step.
 

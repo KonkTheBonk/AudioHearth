@@ -35,6 +35,21 @@ function disks(entries, existing = {}) {
   };
 }
 
+test("btrfs subvolumes of one disk are one disk; other filesystems go by device", () => {
+  // The test laptop (Fedora): /home and / are subvolumes of one partition, with a device number each.
+  const mounts = ["24 1 0:33 /root / rw shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root",
+    "31 24 0:41 /home /home rw shared:2 - btrfs /dev/nvme0n1p3 rw,subvol=/home",
+    "32 24 259:4 / /my\\040disk rw - ext4 /dev/sdb1 rw"].join("\n");
+  const io = { ...disks({ "/home": { device: 41, free: 30 * GB }, "/var/tmp": { device: 33, free: 30 * GB }, "/my disk": { device: 7, free: 50 * GB } }),
+    readFileSync: () => mounts };
+  assert.equal(capacity("/home/me", io).device, capacity("/var/tmp", io).device);
+  assert.equal(capacity("/my disk/books", io).device, "7");
+  const report = estimate(options({ installDir: "/home/me/install", booksDir: "/home/me/books", files: [{ dest: "/home/me/install/m.bin", size: 15 * GB }],
+    locations: { local: true, images: "/home/me", temporary: "/var/tmp", runtime: "/home/me" } }), io);
+  assert.equal(report.disks.length, 1);
+  assert.equal(report.status, "insufficient", "8 GB of unpacking room on /var/tmp counts against the same free space");
+});
+
 test("spacious install disk and full image disk fail on the engine disk", () => {
   const report = estimate(options(), disks({ "/install": { device: 1, free: 100 * GB },
     "/books": { device: 1, free: 100 * GB }, "/images": { device: 2, free: 2 * GB } }));

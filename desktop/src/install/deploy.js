@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { run, sleep } = require("../backend");
+const registry = require("./registry");
 const { storageLocations } = require("./engine");
 
 // render()'s output into the install folder. Files are replaced whole (temp +
@@ -82,7 +83,6 @@ async function ensureNetwork(engine, name) {
   if (made.code !== 0) throw new Error(`Could not create the container network ${name}: ${made.out.trim()}`);
 }
 
-const DENIED = /denied|unauthorized|authentication required|requested access to the resource/i;
 const SIZE_UNITS = { B: 1, kB: 1e3, KB: 1e3, MB: 1e6, GB: 1e9, KiB: 1024, MiB: 1048576, GiB: 1073741824 };
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
@@ -126,8 +126,7 @@ async function cachedImages(engine, refs, command = run) {
 
 // Pull one image by digest. onProgress({ref, bytes, total, layers, layersDone,
 // written, seconds, line}) at least every 2 s, so the page can show that it
-// moves. Resolves {ok, denied, output}: `denied` means the registry wants a
-// login -- the wizard then shows the login step instead of an error.
+// moves. Resolves {ok, output}. Never uses a saved login (./registry.js).
 // Run under a pseudo-terminal (`script`), because without one Docker prints a
 // line per layer and no bytes at all (the test laptop showed "image 1 of 3"
 // and nothing else for minutes).
@@ -137,7 +136,7 @@ async function pull(engine, ref, onProgress = () => {}) {
   const present = await run(engine, ["image", "inspect", "--format", "{{.Id}}", ref], { timeoutMs: 30000 });
   if (present.code === 0) {
     onProgress({ ref, line: "already downloaded", seconds: 0 });
-    return { ok: true, denied: false, output: "", present: true };
+    return { ok: true, output: "", present: true };
   }
   if (!/^[\w./:@-]+$/.test(ref)) throw new Error(`Unexpected image reference ${ref}`);
   const layers = new Map();
@@ -156,8 +155,8 @@ async function pull(engine, ref, onProgress = () => {}) {
   const viaTerminal = (await run("script", ["--version"], { timeoutMs: 10000 })).code === 0;
   const [cmd, args] = viaTerminal ? ["script", ["-qfec", `${engine} pull ${ref}`, "/dev/null"]] : [engine, ["pull", ref]];
   try {
-    const r = await run(cmd, args, {
-      env: { ...process.env, TERM: "xterm-256color", COLUMNS: "120" },
+    const r = await registry.anonymously(engine, env => run(cmd, args, {
+      env: { ...env, TERM: "xterm-256color", COLUMNS: "120" },
       timeoutMs: 4 * 3600 * 1000,
       onLine: line => {
         const p = parsePullLine(line);
@@ -167,39 +166,13 @@ async function pull(engine, ref, onProgress = () => {}) {
         else if (p.phase === "download") { l.done = p.done; l.total = p.total; }
         layers.set(p.layer, l);
       },
-    });
+    }));
     const output = r.out.replace(ANSI, "");
-    return { ok: r.code === 0, denied: r.code !== 0 && DENIED.test(output), output };
+    return { ok: r.code === 0, output };
   } finally {
     clearInterval(timer);
     report();
   }
-}
-
-// The login command the wizard shows when a pull is refused. Podman's default
-// file (under /run) wins over every other and so also replaces a stale login
-// -- but is forgotten at the next restart, which the page says.
-function loginCommand(engine, ref) {
-  const registry = ref.split("/")[0];
-  const user = ref.split("/")[1];
-  return `${engine} login ${registry} -u ${user}`;
-}
-
-// Whether the engine has a login for the registry at all: the difference
-// between "log in" and "the login you have was refused". Never reads a secret:
-// Podman reports the user name; for Docker only the presence of an entry.
-async function loginStatus(engine, ref) {
-  const registry = ref.split("/")[0];
-  if (engine === "podman") {
-    const r = await run("podman", ["login", "--get-login", registry], { timeoutMs: 20000 });
-    return r.code === 0 ? { loggedIn: true, user: r.stdout.trim() } : { loggedIn: false };
-  }
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(require("node:os").homedir(), ".docker", "config.json"), "utf8"));
-    const keys = Object.keys(config.auths || {});
-    const has = keys.some(k => /docker\.io|index\.docker\.io/.test(k)) || !!config.credsStore;
-    return { loggedIn: has, user: null };
-  } catch { return { loggedIn: false }; }
 }
 
 async function composeUp(engine, project, file, services = []) {
@@ -259,4 +232,4 @@ async function seesGpu(engine, service, kind, vendor = "nvidia") {
   return { ok: r.code === 0 && name !== "no GPU", detail: name };
 }
 
-module.exports = { writeInstall, mergeEndpoints, ensureNetwork, pull, parsePullLine, loginCommand, loginStatus, composeUp, composeDown, waitHealthy, seesGpu, getJson, DENIED, cachedImages };
+module.exports = { writeInstall, mergeEndpoints, ensureNetwork, pull, parsePullLine, composeUp, composeDown, waitHealthy, seesGpu, getJson, cachedImages };

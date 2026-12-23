@@ -40,20 +40,7 @@ function render(v) {
   $("space").textContent = `Selected assets before reuse/headroom: about ${gb(v.sizes.images)} of unpacked server images and ${gb(v.sizes.models)} of models. Check space for the actual storage disks, caches and output reserves.`;
   renderStorage(v.storage);
   showError("folders-error", v.foldersError);
-  const login = v.needsLogin;
-  $("login").hidden = !login;
-  if (login) {
-    const name = login.engine === "docker" ? "Docker" : "Podman";
-    $("login-title").textContent = login.loggedIn ? "The registry refused the login." : "The image registry needs a login.";
-    $("login-status").textContent = login.loggedIn
-      ? `${name} is logged in${login.user ? ` as ${login.user}` : ""}, but the registry still refused the download: that login may be for another account, or its token may not have access to these images. Log in again with the token you were given.`
-      : `${name} has no login for the registry yet.`;
-    $("login-cmd").textContent = login.command;
-    $("login-note").textContent = login.engine === "podman"
-      ? "Podman forgets this login when the computer restarts; if setup asks again after a restart, run it again." : "";
-    $("login-error").textContent = login.error || "";
-  }
-  $("install-go").textContent = v.needsLogin ? "I have logged in -- try again" : v.installError ? "Try again" : "Install";
+  $("install-go").textContent = v.installError ? "Try again" : "Install";
   showError("install-error", v.installError);
   $("licences").replaceChildren(el("tr", {}, el("th", {}, "Model"), el("th", {}, "Licence"), el("th", { class: "size" }, "Size")),
     ...v.licences.map(l => el("tr", {}, el("td", {}, l.repos.join(", ")), el("td", {}, [l.license || "see each repository", l.note].filter(Boolean).join(" -- ")), el("td", { class: "size" }, gb(l.size)))));

@@ -13,6 +13,25 @@ const PROJECT_RESERVE = 5 * GB;
 const RUNTIME_RESERVE = GB;
 const gb = n => `${(n / GB).toFixed(1)} GB`;
 
+// What names the disk under `dir`. A device number does, except on btrfs: each
+// subvolume has its own, so /home and /var/tmp of one Fedora disk were counted
+// as two disks with the same free space each. There the mounted device does.
+function diskOf(dir, dev, io) {
+  let mounts;
+  try { mounts = String(io.readFileSync("/proc/self/mountinfo", "utf8")); } catch { return String(dev); }
+  const plain = s => s.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+  let best = null;
+  for (const line of mounts.split("\n")) {
+    const [left, right] = line.split(" - ");
+    if (!right) continue;
+    const at = plain(left.split(" ")[4] || "");
+    if (dir !== at && !dir.startsWith(at === "/" ? "/" : `${at}/`)) continue;
+    const [type, source] = right.split(" ");
+    if (!best || at.length >= best.at.length) best = { at, type, source: plain(source || "") };   // a later mount covers an earlier one
+  }
+  return best && best.type === "btrfs" && best.source.startsWith("/") ? `btrfs:${best.source}` : String(dev);
+}
+
 function capacity(dir, io = fs, { mustExist = false } = {}) {
   if (!dir || !path.isAbsolute(dir)) return { path: dir || null, free: null, device: null, reason: "Storage location is unknown." };
   let current = path.resolve(dir);
@@ -22,7 +41,8 @@ function capacity(dir, io = fs, { mustExist = false } = {}) {
       const disk = io.statfsSync(current);
       const free = Number(disk.bavail) * Number(disk.bsize);
       if (!Number.isSafeInteger(free) || free < 0) throw new Error("Invalid free-space response.");
-      return { path: dir, measuredPath: io.realpathSync(current), device: String(stat.dev), free, reason: null };
+      const measuredPath = io.realpathSync(current);
+      return { path: dir, measuredPath, device: diskOf(measuredPath, stat.dev, io), free, reason: null };
     } catch (e) {
       // Missing user folders will be created on their nearest existing parent.
       // Permission errors and unavailable engine mounts must stay unknown;
