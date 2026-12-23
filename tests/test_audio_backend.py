@@ -418,6 +418,33 @@ def test_a_cover_left_behind_by_the_move_is_still_found():
         assert server._cover_file("B", {}) is None
 
 
+def test_a_new_project_starts_on_the_engine_this_machine_has():
+    """Setup installs Breeze alone by default; the book must not start on a Qwen that is not there."""
+    import cards
+    before = cards.SERVICES
+    entry = ({"service": "x"},)
+    try:
+        for breeze, tts, want in ((entry, (), "breeze"), (entry, entry, "qwen"), ((), entry, "qwen"), ((), (), "qwen")):
+            cards.SERVICES = {**before, "breeze": breeze, "tts": tts}
+            assert audio_backend.for_new_project() == want, (bool(breeze), bool(tts))
+    finally:
+        cards.SERVICES = before
+
+
+def test_an_empty_extraction_says_why_and_an_unread_book_says_to_run_it():
+    import character_modeling as cm
+    from unittest import mock
+    vault_path = _tmp()
+    said = []
+    with mock.patch.object(cm.resource_monitor, "ensure_tts_not_loaded"), \
+            mock.patch.object(cm.vault, "book_dir", lambda v, b: vault_path):
+        cm.run_phase_b(vault_path, BOOK, progress_callback=lambda e: said.append(e["message"]))
+        (vault_path / "Chapter 1-2").mkdir()
+        (vault_path / "Chapter 1-2" / ".done.json").write_text("{}")
+        cm.run_phase_b(vault_path, BOOK, progress_callback=lambda e: said.append(e["message"]))
+    assert "run Phase A first" in said[0] and "No characters were found" in said[1] and "Start fresh" in said[1], said
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

@@ -2284,7 +2284,12 @@ def run_phase_b(
 
     notes = read_character_notes(vault_path, book_name)
     if not notes:
-        progress_callback({"message": "No character notes found -- run Phase A first."})
+        found = any((vault.book_dir(vault_path, book_name)).glob("Chapter */.done.json"))
+        progress_callback({"message":
+            "No characters were found in this book. Only characters with a name of their own are picked up, not ones "
+            "known by a role or description (\"the captain\", \"the old woman\"). If somebody should have been found, "
+            "use Start fresh: a normal run skips the chapters already read." if found
+            else "No character notes found -- run Phase A first."})
         return []
 
     # Read once, up front: every entry in it is FROZEN (see assign_to_frozen

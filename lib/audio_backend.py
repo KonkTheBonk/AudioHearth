@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 
 import app_paths
+import cards
 import projects
 import vault
 
@@ -87,6 +88,15 @@ def resolve(backend: str = None) -> str:
 def set_active(project_dir, backend: str) -> str:
     projects.save(project_dir, {"audio_backend": validate(backend)})
     return backend
+
+
+def for_new_project() -> str:
+    """The backend a new project starts on: the one this machine has servers
+    for. Setup installs Breeze alone unless Qwen is ticked too, and a new book
+    then started on an engine that was not there ("TTS 0 cards", 2026-12-24)."""
+    if cards.of("breeze") and not cards.of("tts"):
+        return "breeze"
+    return DEFAULT
 
 
 def link_names(backend: str) -> dict:

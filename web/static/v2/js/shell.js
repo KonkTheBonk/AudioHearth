@@ -226,7 +226,7 @@ async function renderSideLinks() {
 
 $("#side-links").addEventListener("click", e => {
   const link = e.target.closest("[data-setup]");
-  if (link?.dataset.setup === "updates") { window.desktop.checkUpdates(); log("Checking for updates…"); return; }
+  if (link?.dataset.setup === "updates") { window.desktop.checkUpdates(); log("Checking for updates… The answer opens in a small window of its own, maybe on another screen."); return; }
   if (link) openSetup(link.dataset.setup, () => { renderSideLinks(); loadSummary(); });
 });
 

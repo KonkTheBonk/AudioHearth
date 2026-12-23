@@ -404,6 +404,10 @@ async function askRole() {
   if (found.state === "studio" || found.state === "locked") return "keep";
   const current = install.role === "worker" ? "worker" : "studio";
   for (;;) {
+    // The question is a window of its own: on two screens it opened on the
+    // other one while this window only said "Starting" (2026-12-24, KDE).
+    showShell({ state: "starting", title: "How will this computer be used?",
+      detail: "Waiting for your answer in the small window that just opened. It may be on another screen or behind this one." });
     const choice = await ask({ type: "question", title: "AudioHearth", message: "How will this computer be used this time?",
       detail: "Make audiobooks here: AudioHearth runs on this computer, with the books kept here. It can use another computer's cards too.\n\n"
         + "Lend this computer's graphics cards: another computer running AudioHearth uses this one's cards. This one shows only what it is working on.\n\n"

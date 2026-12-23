@@ -960,6 +960,7 @@ def create_project(req: NewProject):
     with _exclusive("create a project"):
         try:
             project_dir = projects.create(root, req.name)
+            backend = audio_backend.set_active(project_dir, audio_backend.for_new_project())
         except FileExistsError as e:
             raise HTTPException(409, str(e))
         except (ValueError, OSError) as e:
@@ -971,7 +972,10 @@ def create_project(req: NewProject):
             switched = _switch_project(project_dir)
         except HTTPException as e:
             raise HTTPException(e.status_code, f"Project created at {project_dir}, but not loaded. {e.detail}")
-    return {"project": str(project_dir), "name": req.name, "note": switched["note"]}
+    # What the Import step says when the user picks Breeze; here nobody picked it.
+    note = ("This project uses Breeze TTS 2, the voice engine installed on this computer. Anything Breeze renders "
+            "is for research and non-commercial use only.") if backend == "breeze" else ""
+    return {"project": str(project_dir), "name": req.name, "note": " ".join(filter(None, [note, switched["note"]]))}
 
 
 @app.post("/api/projects/load")
