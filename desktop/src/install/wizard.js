@@ -238,6 +238,10 @@ class Wizard {
     const capacity = await this.storagePreflight();
     this.save({ storage: capacity });
     if (capacity.status === "insufficient") return this.save({ installError: capacity.messages.join("\n") });
+    // Before anything is downloaded or replaced: with a stale driver list the new
+    // servers could not start, and the old, working ones would be gone.
+    const stale = engineCheck.cdiProblem(this.chosenCards());
+    if (stale) return this.save({ installError: null, engineCheck: { ...this.state.engineCheck, ok: false, problems: [stale] }, step: "engine" });
     const rendered = compose.render(this.plan());
     const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
     // Installing again (an update): a web-app container left from before
@@ -325,6 +329,16 @@ class Wizard {
     return this.save({ checkResults: r.results, step: r.ok ? "done" : "check" });
   }
 
+  // An update that recreates servers on an NVIDIA card needs a driver list that
+  // is current (./cdi.js); one that touches none of them does not.
+  requireDriverList(services, rendered) {
+    const off = updates.disabledServices(this.state.installDir, rendered);
+    const used = new Set(JSON.parse(rendered.files["state/cards.json"]).services
+      .filter(s => services.includes(s.service) && !off.includes(s.service)).map(s => s.card));
+    const stale = engineCheck.cdiProblem(this.chosenCards().filter(c => used.has(c.id)));
+    if (stale) throw new Error(`${stale.title}. ${stale.detail}\n\nRun this in a terminal (it asks for your password), then try again:\n${stale.commands.join("\n")}`);
+  }
+
   // Keep the attempted configuration separate from install.json's successful
   // release. The journal is saved before pulls or file writes; retries use its
   // frozen target and affected services, never a diff against overwritten files.
@@ -382,6 +396,7 @@ class Wizard {
       // from before the AudioHearth rename runs "audiobook-studio". A new name is
       // a new container, so the old one must go first or it keeps port 8000.
       const previousStudio = this.previousStudioProject(path.join(installDir, "compose.studio.yaml"));
+      this.requireDriverList(services, rendered);         // before the journal: nothing has changed yet
       if (previousStudio && rendered.studioProject && previousStudio !== rendered.studioProject) studio = true;
       pending = { version: 1, images: this.images, appVersion: this.appVersion, rendered, previousStudio,
         services, studio, files: diff.files, stage: "planned", verified: false };
@@ -393,6 +408,7 @@ class Wizard {
     const off = updates.disabledServices(installDir, rendered);
     const services = pending.services.filter(s => !off.includes(s));
     const studio = pending.studio;
+    this.requireDriverList(services, rendered);
     const refs = [...new Set([...(studio ? updates.imagesOf(rendered, "compose.studio.yaml", ["studio"]) : []),
       ...updates.imagesOf(rendered, "compose.yaml", services)])];
     const sizeOf = ref => (this.images.images.find(i => i.ref === ref) || {}).size || null;

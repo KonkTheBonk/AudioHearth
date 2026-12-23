@@ -5,6 +5,8 @@
 const $ = id => document.getElementById(id);
 const api = window.studioSetup;
 const KIND_LABELS = { llm: "LLM (text)", breeze: "Breeze TTS 2", tts: "Qwen3-TTS", seed_vc: "seed-vc (Qwen's emotions)" };
+// The rest are shown as Hugging Face names them ("apache-2.0", "mit").
+const LICENCE_LABELS = { other: "Its own licence" };
 const STEP_LABELS = { role: "Role", hardware: "Cards", engine: "Engine", folders: "Folders", install: "Install", models: "Models", check: "Check", done: "Done" };
 let view = null;
 let busy = false;
@@ -43,10 +45,16 @@ function render(v) {
   $("install-go").textContent = v.installError ? "Try again" : "Install";
   showError("install-error", v.installError);
   $("licences").replaceChildren(el("tr", {}, el("th", {}, "Model"), el("th", {}, "Licence"), el("th", { class: "size" }, "Size")),
-    ...v.licences.map(l => el("tr", {}, el("td", {}, l.repos.join(", ")), el("td", {}, [l.license || "see each repository", l.note].filter(Boolean).join(" -- ")), el("td", { class: "size" }, gb(l.size)))));
+    ...v.licences.map(l => el("tr", {}, el("td", {}, ...l.links.map(k => el("div", {}, k.repo))),
+      el("td", {}, ...l.links.map(k => el("div", {}, el("a", { href: k.url, target: "_blank" }, LICENCE_LABELS[k.license] || k.license || "see its page"))), l.note || ""),
+      el("td", { class: "size" }, gb(l.size)))));
   showError("models-error", v.modelsError);
-  $("results").replaceChildren(...(v.checkResults || []).map(r =>
-    el("tr", {}, el("td", {}, r.service), el("td", { class: r.ok ? "ok" : "failed" }, r.ok ? "ok" : "failed"), el("td", {}, `${r.detail} (${r.seconds.toFixed(0)} s)`))));
+  const converts = Object.values(v.selection || {}).flat().includes("seed_vc");
+  $("check-what").textContent = `One real job on every server: ${converts ? "an LLM answer, a short line of speech, a voice conversion" : "an LLM answer and a short line of speech"}. Nothing is kept.`;
+  for (const id of ["results", "done-results"]) {
+    $(id).replaceChildren(...(v.checkResults || []).map(r =>
+      el("tr", {}, el("td", {}, r.service), el("td", { class: r.ok ? "ok" : "failed" }, r.ok ? "ok" : "failed"), el("td", {}, `${r.detail} (${r.seconds.toFixed(0)} s)`))));
+  }
   $("done-books").textContent = v.booksDir || "";
   const worker = v.role === "worker";
   $("done-studio").hidden = worker;

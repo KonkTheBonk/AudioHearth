@@ -22,6 +22,7 @@ const deploy = require("./install/deploy");
 const engineCheck = require("./install/engine");
 const { AGENT_PORT } = require("./install/compose");
 const updates = require("./install/update");
+const cdi = require("./install/cdi");
 
 const ORIGIN = `http://${backend.HOST}:${backend.PORT}`;
 const SHELL_PAGE = path.join(__dirname, "pages", "shell.html");
@@ -285,7 +286,7 @@ async function startWorker(install, { forUpdate = false } = {}) {
       ? ["docker", ["compose", "-p", install.project, "-f", install.compose, ...up]]
       : ["podman-compose", ["-p", install.project, "-f", install.compose, ...up]];
     const r = await backend.run(cmd, args, { cwd: install.installDir, timeoutMs: 600000 });
-    if (r.code !== 0) throw new Error(r.out.trim().split("\n").slice(-20).join("\n"));
+    if (r.code !== 0) throw new Error(cdi.explain(r.out.trim().split("\n").slice(-20).join("\n")));
     const until = Date.now() + 120000;
     while (Date.now() < until && !(await workerFetchStatus())) await backend.sleep(2000);
     if (!workerStatus) throw new Error(`The worker agent did not answer on port ${install.agentPort}.`);

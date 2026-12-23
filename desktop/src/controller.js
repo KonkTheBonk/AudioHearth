@@ -20,6 +20,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const { run } = require("./backend");
+const cdi = require("./install/cdi");
 
 const SERVICE = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const MAX_BODY = 64 * 1024;
@@ -97,7 +98,7 @@ class Controller {
     const timeoutMs = Math.min(Math.max(Number(timeout_s) || 180, 5), MAX_TIMEOUT_S) * 1000;
     return this.serial(async () => {
       const r = await this._command(this.composeArgv(args), timeoutMs);
-      return { code: r.code, stdout: r.stdout, output: r.out };
+      return { code: r.code, stdout: r.stdout, output: verb === "up" && r.code !== 0 ? cdi.explain(r.out) : r.out };
     });
   }
 

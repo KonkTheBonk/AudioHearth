@@ -1,6 +1,6 @@
 # Installing AudioHearth
 
-This guide describes AudioHearth 0.5.3 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
+This guide describes AudioHearth 0.5.4 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
 
 ## Before starting
 
@@ -8,7 +8,7 @@ Use a Linux x86_64 computer with a working graphics driver and a card accepted b
 
 Have internet access for images and models, permission to use their licences, and enough space for images, models, temporary downloads, caches and growing audio projects. Sizes change with the release and selected services; there is no universal disk or VRAM figure. Keep a recoverable backup before changing an existing installation.
 
-The desktop wizard needs Podman with `podman-compose`, or Docker with its Compose plugin. NVIDIA access also needs the NVIDIA Container Toolkit and CDI definitions; Docker needs usable CDI configuration. AMD access needs the relevant `/dev/kfd` and render device permissions. The app checks prerequisites and displays distribution-specific commands for Fedora, Debian/Ubuntu and Arch families. **It does not run those administrator commands.** Read and execute the commands for your machine, then click **Check** again. A new group membership requires logging out and back in, sometimes rebooting. Unknown distributions receive documentation guidance instead of guessed commands.
+The desktop wizard needs Podman with `podman-compose`, or Docker with its Compose plugin. NVIDIA access also needs the NVIDIA Container Toolkit and CDI definitions; Docker needs usable CDI configuration. AMD access needs the relevant `/dev/kfd` and render device permissions. The app checks prerequisites and displays distribution-specific commands for Fedora, Debian/Ubuntu and Arch families. On an NVIDIA computer it also checks that every driver file containers need is still there: a system update can replace one and leave the list of them out of date. **It does not run those administrator commands.** Read and execute the commands for your machine, then click **Check** again. A new group membership requires logging out and back in, sometimes rebooting. Unknown distributions receive documentation guidance instead of guessed commands.
 
 Graphical runtime prerequisite bootstrap is outstanding OS-specific work. Setup is not yet an entirely graphical operation. Do not run the desktop app as root to bypass prerequisite failures.
 

@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { run } = require("../backend");
+const cdi = require("./cdi");
 
 const defaultEnv = {
   run,
@@ -78,6 +79,17 @@ function problem(id, title, detail, cmds, extra = {}) {
 // The NVIDIA cards the plan uses, by CDI name ("nvidia.com/gpu=0").
 function cdiNames(cards) { return cards.filter(c => c.vendor === "nvidia").map(c => `nvidia.com/gpu=${c.index}`); }
 
+// The list of driver files names one that is gone (./cdi.js), or null. Also
+// asked again right before servers are replaced: an update can come in between.
+function cdiProblem(cards, env = defaultEnv) {
+  const stale = cdi.stale(cdiNames(cards).map(n => n.split("=")[1]), env.cdi);
+  if (!stale.length) return null;
+  const missing = stale.flatMap(s => s.missing);
+  return problem("nvidia-cdi-stale", "The NVIDIA driver's file list is out of date",
+    `${cdi.WHY} Missing: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more` : ""}.`,
+    stale.map(s => cdi.regenerate(s.file)));
+}
+
 async function nvidiaChecks(engine, cards, family, env) {
   const wanted = cdiNames(cards);
   if (!wanted.length) return [];
@@ -91,14 +103,17 @@ async function nvidiaChecks(engine, cards, family, env) {
     return out;
   }
   // The CDI spec names each card; it is generated from the installed driver
-  // and goes stale when the driver's libraries change (seen 2026-10-07 after
-  // an update): regenerating it is the fix either way.
+  // and goes stale when the driver's libraries change (seen 2026-10-07 and
+  // 2026-12-23 after updates): regenerating it is the fix either way.
   const list = await env.run("nvidia-ctk", ["cdi", "list"], { timeoutMs: 15000 });
   const missing = wanted.filter(name => !(list.stdout || "").split(/\s+/).includes(name));
   if (list.code !== 0 || missing.length) {
     out.push(problem("nvidia-cdi", "The NVIDIA cards are not described for containers (CDI)",
       missing.length ? `Not listed: ${missing.join(", ")}.` : "nvidia-ctk could not list the CDI devices.",
-      ["sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"]));
+      [cdi.command(env.cdi)]));
+  } else {
+    const stale = cdiProblem(cards, env);
+    if (stale) out.push(stale);
   }
   if (engine === "docker") {
     const info = await env.run("docker", ["info", "--format", "{{json .CDISpecDirs}}"], { timeoutMs: 20000 });
@@ -274,4 +289,4 @@ async function storageLocations(engine, { run: command = run, env = process.env,
     temporary: absolute(store.imageCopyTmpDir), reason: reason || (!root ? "Podman did not report an absolute storage path." : null) };
 }
 
-module.exports = { check, firewallChecks, osFamily, addedButNotActive, storageLocations };
+module.exports = { cdiProblem, check, firewallChecks, osFamily, addedButNotActive, storageLocations };

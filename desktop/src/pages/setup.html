@@ -70,7 +70,7 @@
   <section data-step="models">
     <h2>Download the models</h2>
     <div id="storage-models" aria-live="polite"></div>
-    <p>The models come from Hugging Face, each at the exact version this release was tested with, and every file is checked. Read their licences first:</p>
+    <p>The models come from Hugging Face, each at the exact version this release was tested with, and every file is checked. Read their licences first (each opens in your browser):</p>
     <table class="licences" id="licences"></table>
     <label class="accept"><input type="checkbox" id="accept"> I accept these licences, including Breeze TTS 2's: <b>everything it renders is for non-commercial use only</b>.</label>
     <div class="progress" id="models-progress" hidden><div><i id="models-bar"></i></div><span id="models-text"></span></div>
@@ -81,7 +81,7 @@
 
   <section data-step="check">
     <h2>Check</h2>
-    <p>One real job on every server: an LLM answer, a short line of speech, a voice conversion. Nothing is kept.</p>
+    <p id="check-what"></p>
     <table class="results" id="results"></table>
     <div class="actions"><button id="check-go" class="primary">Run the check</button></div>
   </section>
@@ -90,6 +90,7 @@
     <h2>Ready</h2>
     <p id="done-studio">Everything is installed and working. Your books will be in <b id="done-books"></b>.</p>
     <p id="done-worker" hidden>Everything is installed and working. Next, this computer shows its address and token: add them on the other computer, in Model servers → Workers.</p>
+    <table class="results" id="done-results"></table>
     <div class="actions"><button data-back="models">Verify and repair models…</button><button id="finish" class="primary">Open AudioHearth</button></div>
   </section>
 </main>

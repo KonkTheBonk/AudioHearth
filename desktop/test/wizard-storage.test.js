@@ -122,7 +122,7 @@ test("repair shortage leaves files alone and exposes recoverable models step", a
 
 // A small DOM fixture runs the actual page script. It checks the human action
 // reaches the bridge with forceVerify=true, and unknown capacity is displayed.
-function page() {
+function page(extra = {}) {
   class Element {
     constructor() { this.events = {}; this.children = []; this.value = ""; this.dataset = {}; this.checked = false;
       this.classList = { toggle() {} }; this.textContent = ""; }
@@ -136,7 +136,7 @@ function page() {
   const state = { step: "models", cards: [], selection: {}, steps: ["folders", "install", "models", "check"], licences: [],
     defaults: { installDir: "/fixture/install", booksDir: "/fixture/books" }, sizes: { images: 0, models: 0 },
     storage: { ...report("unknown"), unknown: [{ label: "Engine images", path: null, capacity: { reason: "Remote capacity unknown." },
-      detail: "Estimate only.", action: "Check engine storage." }] } };
+      detail: "Estimate only.", action: "Check engine storage." }] }, ...extra };
   const calls = [];
   const api = { state: async () => state, onProgress() {}, models: async opts => { calls.push(opts); return state; } };
   const context = vm.createContext({ window: { studioSetup: api }, document: {
@@ -160,4 +160,18 @@ test("setup page displays unknown capacity and Repair button requests full verif
   nodes["models-go"].events.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls[1].forceVerify, false);
+});
+
+test("each licence links to where it can be read; the last page lists the check's results", async () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(__dirname, "../../servers/models.lock.json"), "utf8"));
+  const licences = require("../src/install/models").licences(lock, ["llm", "tts", "seed_vc", "breeze"]);
+  const links = licences.flatMap(l => l.links);
+  assert.ok(links.every(l => /^https:\/\/huggingface\.co\/[^/]+\/[^/]+/.test(l.url) && l.license), JSON.stringify(links));
+  assert.match(links.find(l => /Breeze/.test(l.repo)).url, /\/blob\/[0-9a-f]{40}\/LICENSE$/);
+  const { nodes, content } = page({ licences, selection: { nvidia0: ["llm", "breeze"] },
+    checkResults: [{ service: "llm-nvidia0", ok: true, detail: "answered", seconds: 3 }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(content(nodes.licences), /Its own licence.*non-commercial/);
+  assert.match(content(nodes["done-results"]), /llm-nvidia0.*ok.*answered \(3 s\)/);
+  assert.doesNotMatch(content(nodes["check-what"]), /voice conversion/);
 });

@@ -4,14 +4,20 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { check, osFamily } = require("../src/install/engine");
+const cdi = require("../src/install/cdi");
 
 const FEDORA = 'NAME="Fedora Linux"\nID=fedora\nVERSION_ID=42\n';
 const UBUNTU = 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n';
 const nvidia = [{ id: "nvidia0", vendor: "nvidia", index: 0 }];
 const amd = [{ id: "amd0", vendor: "amd", render: "/dev/dri/renderD128" }];
 
+// The CDI specs of a made-up machine: {"/etc/cdi/nvidia.yaml": text}, and the files that are gone.
+const cdiFiles = (specs, gone) => ({
+  readDir: dir => Object.keys(specs).filter(f => f.startsWith(`${dir}/`)).map(f => f.slice(dir.length + 1)),
+  readFile: file => specs[file] ?? null, missing: file => gone.includes(file) });
+
 // answers: {"podman --version": [code, stdout, out?]}; anything unlisted is "not found".
-function machine(osRelease, answers, { writable = true, uid = 1000, groupFile = "", groups = [1000] } = {}) {
+function machine(osRelease, answers, { writable = true, uid = 1000, groupFile = "", groups = [1000], specs = {}, gone = [] } = {}) {
   return {
     run: async (cmd, args) => {
       const a = answers[[cmd, ...args].join(" ")];
@@ -22,6 +28,7 @@ function machine(osRelease, answers, { writable = true, uid = 1000, groupFile = 
     uid: () => uid,
     user: () => "tester",
     groups: () => groups,
+    cdi: cdiFiles(specs, gone),
   };
 }
 const podmanOk = {
@@ -133,4 +140,57 @@ test("a worker behind firewalld with its port closed gets the two commands that 
   assert.equal(open.ok, true);
   const studio = await check("podman", nvidia, machine(FEDORA, answers));
   assert.equal(studio.ok, true, "a studio install opens no port: its firewall is not checked");
+});
+
+const spec = (...libs) => `---
+cdiVersion: 0.7.0
+kind: nvidia.com/gpu
+devices:
+    - name: "0"
+      containerEdits:
+        deviceNodes:
+            - path: /dev/nvidia0
+              major: 195
+        hooks:
+            - hookName: createContainer
+              path: /usr/bin/nvidia-cdi-hook
+    - name: all
+      containerEdits:
+        deviceNodes:
+            - path: /dev/nvidia0
+containerEdits:
+    env:
+        - NVIDIA_VISIBLE_DEVICES=void
+    mounts:
+${libs.map(l => `        - hostPath: ${l}\n          containerPath: ${l}\n          options:\n            - ro\n`).join("")}`;
+const ready = { ...podmanOk, "nvidia-ctk --version": [0, "1.20.3"], "nvidia-ctk cdi list": [0, "nvidia.com/gpu=0\nnvidia.com/gpu=all\n"] };
+const OLD = "/usr/lib64/libnvidia-egl-wayland2.so.1.0.2", NEW = "/usr/lib64/libnvidia-egl-wayland2.so.1.0.3", CUDA = "/usr/lib64/libcuda.so.1";
+
+test("a driver list naming a file an update removed is caught, with the command for the copy in use", async () => {
+  // The test laptop, 2026-12-23: /var/run/cdi wins over /etc/cdi, both stale.
+  const both = { "/etc/cdi/nvidia.yaml": spec("/usr/lib64/older.so"), "/var/run/cdi/nvidia.yaml": spec(CUDA, OLD) };
+  const r = await check("podman", nvidia, machine(FEDORA, ready, { specs: both, gone: [OLD, "/usr/lib64/older.so"] }));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.problems.map(p => p.id), ["nvidia-cdi-stale"]);
+  assert.match(r.problems[0].detail, /egl-wayland2\.so\.1\.0\.2\.$/);
+  assert.deepEqual(r.problems[0].commands, ["sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml"]);
+  // Regenerated: the stale copy left in /etc/cdi is not used and does not matter.
+  const fixed = await check("podman", nvidia, machine(FEDORA, ready, { specs: { ...both, "/var/run/cdi/nvidia.yaml": spec(CUDA, NEW) }, gone: [OLD, "/usr/lib64/older.so"] }));
+  assert.equal(fixed.ok, true);
+  const etc = await check("podman", nvidia, machine(FEDORA, ready, { specs: { "/etc/cdi/nvidia.yaml": spec(OLD) }, gone: [OLD] }));
+  assert.deepEqual(etc.problems[0].commands, ["sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"]);
+});
+
+test("a server that fails to start on a stale list says what to run; other failures are left alone", () => {
+  const io = cdiFiles({ "/var/run/cdi/nvidia.yaml": spec(CUDA, OLD) }, [OLD]);
+  const said = `Error: unable to start container "f9b3": crun: cannot stat \`${OLD}\`: No such file or directory`;
+  assert.match(cdi.explain(said, io), /system update replaced[\s\S]*sudo nvidia-ctk cdi generate --output=\/var\/run\/cdi\/nvidia\.yaml[\s\S]*crun: cannot stat/);
+  assert.equal(cdi.explain("port 18100 is already in use", io), "port 18100 is already in use");
+  assert.equal(cdi.explain(said, cdiFiles({}, [])), said);
+});
+
+test("a CDI spec in JSON is read too", () => {
+  const text = JSON.stringify({ kind: "nvidia.com/gpu", devices: [{ name: "0", containerEdits: { deviceNodes: [{ path: "/dev/nvidia0" }] } }],
+    containerEdits: { mounts: [{ hostPath: OLD, containerPath: OLD }], hooks: [{ path: "/usr/bin/hook" }] } });
+  assert.deepEqual(cdi.parse(text, true), { kind: "nvidia.com/gpu", devices: ["0"], files: [OLD, "/usr/bin/hook"] });
 });

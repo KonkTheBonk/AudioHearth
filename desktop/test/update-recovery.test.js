@@ -13,6 +13,7 @@ const models = require("../src/install/models");
 const smoke = require("../src/install/smoke");
 const updates = require("../src/install/update");
 const storage = require("../src/install/storage");
+const engineCheck = require("../src/install/engine");
 
 const images = release => ({ release, app_version: "0.3.5", models: [], images: [
   { kind: "studio", ref: "localhost/studio:old" },
@@ -60,6 +61,7 @@ function fixture(t, { kind = "breeze", role = "studio", next = replace("0.3.6", 
   t.mock.method(deploy, "waitHealthy", async ports => { calls.push(["health", Object.keys(ports)]); return { ok: true }; });
   t.mock.method(deploy, "getJson", async () => { calls.push(["ping"]); return { status: 200, body: { app: "audiobook-worker" } }; });
   t.mock.method(models, "download", async options => { assert.equal(options.modelsDir, path.join(installDir, "models")); calls.push(["models"]); return { ok: true }; });
+  t.mock.method(engineCheck, "cdiProblem", () => null);      // never this host's own driver list
   // The update's space check (H4): sufficient unless a test says otherwise.
   const capacity = { status: "sufficient", messages: [], disks: [], unknown: [], lanes: [] };
   t.mock.method(storage, "preflight", async () => { calls.push(["storage"]); return capacity; });
@@ -485,4 +487,21 @@ test("the space check runs first on every attempt, and unknown capacity continue
   assert.ok(notes.some(p => p.phase === "storage" && /could not be measured/.test(p.message)), notes);
   w.stamp();
   assert.equal(f.install().release, "0.3.6");
+});
+
+test("a stale NVIDIA driver list stops an update and a setup before anything is changed", async t => {
+  const f = fixture(t);
+  const stale = { id: "nvidia-cdi-stale", title: "Out of date", detail: "Missing: /usr/lib64/x.", commands: ["sudo fix"], help: null };
+  const asked = t.mock.method(engineCheck, "cdiProblem", cards => (cards.length ? stale : null));
+  await assert.rejects(f.load().update(f.callbacks), /Out of date[\s\S]*sudo fix/);
+  assert.deepEqual(f.calls.filter(c => c[0] !== "storage"), []);
+  assert.ok(!f.pending(), "no unfinished update is recorded");
+  const view = await f.load().install();
+  assert.equal(view.step, "engine");
+  assert.deepEqual(view.engineCheck.problems, [stale]);
+  assert.deepEqual(f.calls.filter(c => c[0] !== "storage"), []);
+  // An update of the web app alone recreates no server on the card: it goes on.
+  asked.mock.resetCalls();
+  await f.load(replace("0.3.6", "studio")).update(f.callbacks);
+  assert.ok(f.calls.some(c => c[0] === "studio"));
 });

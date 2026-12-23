@@ -75,7 +75,7 @@ after reading several modules.
   fail with a clear message. No links + controller = a project load only stops/starts services (`apply_services`).
   SETUP WIZARD (2026-10-08, step 6 of local/Install_Plan.md, `src/install/` + `pages/setup.html`): with no server spec
   the app opens it (test hook `AUDIOBOOK_DESKTOP_SETUP=1`; menu "Set up this machine…"). hardware.js (nvidia-smi + sysfs/
-  KFD, no ROCm on the host) -> engine.js (Podman/Docker + NVIDIA toolkit/CDI + AMD groups; per-OS commands SHOWN, never
+  KFD, no ROCm on the host) -> engine.js (Podman/Docker + NVIDIA toolkit/CDI + AMD groups; `cdi.js`: a CDI spec naming a file an OS update removed is caught here and again before install/update replace servers, /var/run/cdi wins over /etc/cdi; per-OS commands SHOWN, never
   run) -> compose.js (pure: compose.yaml project `audiobook-models`, one service per kind x card named
   `<qwen3-tts|seed-vc|breeze-tts|llm>-<nvidia0|amd0>` = container_name; no LLM when no card can hold it (#25, 2026-10-26: <~10 GB;
   `Wizard.llmPossible`) -- endpoints.json lists none, `endpoints.none_enabled` -> `llm.backend_urls()` is [] and a call raises

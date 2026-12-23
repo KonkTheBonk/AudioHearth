@@ -7,6 +7,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { run, sleep } = require("../backend");
 const registry = require("./registry");
+const cdi = require("./cdi");
 const { storageLocations } = require("./engine");
 
 // render()'s output into the install folder. Files are replaced whole (temp +
@@ -178,7 +179,7 @@ async function pull(engine, ref, onProgress = () => {}) {
 async function composeUp(engine, project, file, services = []) {
   const [cmd, args] = engineCli(engine).compose(project, file, ["up", "-d", "--force-recreate", ...services]);
   const r = await run(cmd, args, { cwd: path.dirname(file), timeoutMs: 600000 });
-  if (r.code !== 0) throw new Error(`Could not start ${project}:\n${r.out.trim().split("\n").slice(-25).join("\n")}`);
+  if (r.code !== 0) throw new Error(`Could not start ${project}:\n${cdi.explain(r.out.trim().split("\n").slice(-25).join("\n"))}`);
   return r;
 }
 

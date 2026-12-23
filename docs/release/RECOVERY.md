@@ -38,6 +38,20 @@ Record whether the error concerns the AppImage runtime/FUSE or Chromium sandbox/
 
 The app never changes host policy. Do not change global AppArmor/user-namespace policy, run as root, or change helper permissions. [docs/appimage-sandbox.md](../appimage-sandbox.md) lists the recovery for each error. Packaged acceptance on allowed and blocked hosts is pending. Source desktop startup also needs the Electron runtime's host dependencies and does not prove AppImage acceptance.
 
+## The model servers stop starting after a system update (NVIDIA)
+
+Containers reach an NVIDIA card through a list of the driver's files (the CDI specification). A system update can replace some of those files without making the list again. The servers then fail with an error such as `cannot stat /usr/lib64/libnvidia-….so: No such file or directory`.
+
+The app checks this in setup's Engine step and before it replaces any server, and shows the command to run. If you see the error elsewhere, make the list again in a terminal, then try again. Use the first command if `/var/run/cdi/nvidia.yaml` exists (that copy is used before the other), otherwise the second:
+
+```bash
+sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml
+```
+
+```bash
+sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+```
+
 ## Interrupted setup or model download
 
 Reopen the app and return to setup. `setup.json` keeps prior choices and the step; **Try again** retries installation, and **Download** retries model files. Completed digest-pinned image pulls can be reused. Models download through `.part` files and verified files are promoted only after pinned checksum validation. Pause/cancellation retains partial bytes for resumption; invalid ranges/checksums are rejected.

@@ -47,11 +47,16 @@ function files(lock, kinds, modelsDir) {
 }
 
 // What the user agrees to before downloading: one line per model.
+// `links`: where each licence can be read -- the file itself at the pinned
+// revision when the model ships one, else its page, which names it.
 function licences(lock, kinds) {
   return entriesFor(lock, kinds).map(m => {
-    const repos = m.layout === "hf-cache" ? m.repos.map(r => `${r.repo} (${r.license || "?"})`) : [`${m.repo}`];
-    const size = (m.layout === "hf-cache" ? m.repos.flatMap(r => r.files) : m.files).reduce((a, f) => a + f.size, 0);
-    return { id: m.id, repos, license: m.license || null, note: m.note || null, size };
+    const repos = m.layout === "hf-cache" ? m.repos : [m];
+    const links = repos.map(r => {
+      const file = r.files.find(f => /^licen[cs]e(\.\w+)?$/i.test(f.path));
+      return { repo: r.repo, license: r.license || null, url: file ? `${HF}/${r.repo}/blob/${r.revision}/${encodePath(file.path)}` : `${HF}/${r.repo}` };
+    });
+    return { id: m.id, links, note: m.note || null, size: repos.flatMap(r => r.files).reduce((a, f) => a + f.size, 0) };
   });
 }
 
