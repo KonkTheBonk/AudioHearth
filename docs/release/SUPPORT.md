@@ -26,6 +26,8 @@ Historical evidence above is retained from tracked documentation, not remeasured
 
 ## Distribution visibility
 
+**Current state, checked signed out on 2026-12-23:** the [source repository](https://github.com/KonkTheBonk/AudioHearth), its releases and the AppImage downloads are public, and so is `konkthebonk/audiohearth` on Docker Hub. Every release is still a prerelease, so `releases/latest` returns HTTP 404. The dated checks below are kept as history.
+
 Read-only checks on 2026-10-10 used the existing GitHub access, without login or publication changes:
 
 - GitHub repository API reported `private: true`, `visibility: private` for [KonkTheBonk/AudioHearth](https://github.com/KonkTheBonk/AudioHearth).

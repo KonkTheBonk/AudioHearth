@@ -111,7 +111,7 @@ after reading several modules.
   `server._catch_up_workers` sends it the project's setup, to it only, once its /ping answers. A worker that answers
   and refuses is a problem: one line per distinct error (`worker_setup.summarize`; it was 8 lines for one worker).
   verify_bound skips a worker's server (its mirror is a cache). Remote keys never go through cards.carry_over.
-  UPDATES (same branch, `desktop/src/install/update.js`): the GitHub repo is private, so releases go through Docker Hub:
+  UPDATES (same branch, `desktop/src/install/update.js`): releases go through Docker Hub (chosen while the GitHub repo was private; public since 2026-12-23):
   `<repo>:channel` (scratch image, /release/images.json + `appimage`) and `<repo>:appimage-<v>`; `images.py release`
   publishes (servers/channel.json remembers the last AppImage pushed). ONE COMMAND: `servers/tools/ship.py --notes "..."` (2026-10-10):
   tests, build/check/push the images whose inputs changed, bump + build the AppImage when desktop/ changed since the last

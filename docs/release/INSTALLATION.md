@@ -14,7 +14,7 @@ Graphical runtime prerequisite bootstrap is outstanding OS-specific work. Setup 
 
 ## Obtain and launch the candidate
 
-Obtain the AppImage and its expected SHA-256 from the maintainer for the exact candidate you will test. Put it in a writable folder if you intend to use in-app replacement updates. From that folder, substitute the actual file name:
+Download the AppImage from the newest [release](https://github.com/KonkTheBonk/AudioHearth/releases) that has one attached; GitHub shows its SHA-256 beside the file. Put it in a writable folder if you intend to use in-app replacement updates. From that folder, substitute the actual file name:
 
 ```bash
 # Replace VERSION with the actual candidate version.
@@ -24,7 +24,7 @@ chmod +x "$candidate_appimage"
 "$candidate_appimage"
 ```
 
-Compare the hash to the supplied candidate hash before launching. On every launch, the AppImage first checks that Chromium's sandbox works on this host. When it does, the app starts with the sandbox on and asks nothing. When it is blocked, nothing starts until you choose:
+Compare the hash to the one on the release page before launching. On every launch, the AppImage first checks that Chromium's sandbox works on this host. When it does, the app starts with the sandbox on and asks nothing. When it is blocked, nothing starts until you choose:
 
 - **Show me how to fix it** (the default) opens the [sandbox guide](../appimage-sandbox.md).
 - **Check again** relaunches after a fix.
@@ -33,7 +33,7 @@ Compare the hash to the supplied candidate hash before launching. On every launc
 
 The app never changes system security settings itself. About shows whether the sandbox is on. Do not add `--no-sandbox` as a routine installation step. FUSE failures happen before this check; see [startup recovery](RECOVERY.md#startup-and-stopping).
 
-The images on Docker Hub (`konkthebonk/audiohearth`) are public and setup normally pulls them without a login. GitHub access is separate: as checked on 2026-10-16, the [source repository](https://github.com/KonkTheBonk/AudioHearth) is private, so its [release downloads](https://github.com/KonkTheBonk/AudioHearth/releases) require repository access. If that page is inaccessible, obtain the AppImage and expected hash directly from the maintainer; public container images do not themselves provide a browser download of the installer.
+The images on Docker Hub (`konkthebonk/audiohearth`) are public and setup normally pulls them without a login. The [source repository](https://github.com/KonkTheBonk/AudioHearth) and its [release downloads](https://github.com/KonkTheBonk/AudioHearth/releases) have been public since 2026-12-23 and need no GitHub account.
 
 Apps through 0.3.11 can no longer self-update: the temporary migration bridge was used and the old Docker Hub repository was then retired. Install the current AudioHearth AppImage manually using the steps above. App 0.3.12 and later check the current repository automatically. See [the migration history](SUPPORT.md#access-verification--2026-10-16).
 
