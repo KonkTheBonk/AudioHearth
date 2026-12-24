@@ -1,16 +1,16 @@
 {
  "schema": 1,
- "release": "0.5.4",
- "app_version": "0.5.4",
+ "release": "0.5.5",
+ "app_version": "0.5.5",
  "images": [
   {
    "id": "studio",
    "kind": "studio",
    "vendor": null,
    "port": 8000,
-   "tag": "studio-5f31fd4",
-   "ref": "docker.io/konkthebonk/audiohearth@sha256:2a92d71a6e252c6ab9aaf2beead069515d359c0ea88116b3667e1b52edae51e3",
-   "size": 2662701005,
+   "tag": "studio-87ec81c",
+   "ref": "docker.io/konkthebonk/audiohearth@sha256:183d8a834237e526c5f982f83367993a05d4ca44a51030a0c4c7e0e7bb00d561",
+   "size": 2662701517,
    "models": []
   },
   {
