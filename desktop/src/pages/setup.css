@@ -52,3 +52,4 @@ button.role span { color: var(--text-2); }
 .warning { border: 1px solid var(--border-strong); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
 .warning b { color: var(--accent); }
 .licences a { color: var(--accent, #8ab4f8); }
+#leave { margin-left: auto; }

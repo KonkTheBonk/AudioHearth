@@ -67,6 +67,7 @@ app.setPath("userData", TEST.userData || path.join(app.getPath("appData"), "Audi
 // launcher passes --no-sandbox + BLOCKED_SWITCH and the user is asked first; a
 // sandbox-disable flag the user passed is their choice, and is said in About.
 const sandbox = require("./sandbox");
+const restart = require("./restart");
 const SANDBOX_FLAGS = sandbox.disabledFlags(app.commandLine);
 const SANDBOX_OFF = SANDBOX_FLAGS.length > 0;
 const SANDBOX_BLOCKED = app.commandLine.hasSwitch(sandbox.BLOCKED_SWITCH);
@@ -337,12 +338,12 @@ function getWizard() {
 // model servers stop first, on a restart's terms (a running job is asked
 // about, never cut off silently). A finished setup reopens at Install with
 // the earlier choices: installing again updates the images and keeps the
-// downloaded models -- how an install gets a new release.
+// downloaded models. Until Install is clicked, leaving changes nothing.
 async function setupFromMenu() {
   if (pendingUpdate()) return runUpdate(); // Finish the frozen update before changing setup choices.
   if (!(await stopForChange("setup"))) return;
   const w = getWizard();
-  if (w.state.step === "done") w.back("install");
+  w.reopen();
   showSetup();
 }
 
@@ -395,9 +396,12 @@ async function stopForChange(purpose) {
 // attaches to it), while an update is unfinished (its record is for the
 // current role), or when a development stack or checkout is named.
 let roleAsked = false;
+let continuingUpdate = false;              // this launch goes on with an update (continuesUpdate)
 
 async function askRole() {
   roleAsked = true;
+  continuingUpdate = continuesUpdate();
+  if (continuingUpdate) return "keep";     // the role it had a moment ago
   const install = readInstall();
   if (!install || process.env.AUDIOBOOK_STUDIO_STACK || process.env.AUDIOBOOK_STUDIO_REPO || pendingUpdate()) return "keep";
   const found = await backend.probe(backend.PORT, 2500);
@@ -560,11 +564,23 @@ async function updateApp(release, install) {
     win.setProgressBar(-1);
   }
   const choice = await ask({ type: "info", title: "Update", message: `AudioHearth ${release.app_version} is downloaded.`,
-    detail: "Restart now to finish: the app opens again and updates the server images that changed.",
+    detail: "Restart now to finish: the app closes, opens again by itself after a few seconds, and updates the server images that changed. If it does not open, open AudioHearth yourself.",
     buttons: ["Restart now", "Later"], defaultId: 0, cancelId: 1 });
   if (choice !== 0) return;
-  app.relaunch({ execPath: target, args: [] });
+  restartInto = { target, app: release.app_version };       // done in will-quit; a cancelled quit drops it
   if (previous && win) win.close();      // the usual quit: a running job is asked about first
+}
+
+// "Restart now" was the user's yes to the whole update: the new app goes on
+// with the servers without asking again. One use, for that version, soon after.
+let restartInto = null;
+const CONTINUE_FILE = () => userPath("continue-update.json");
+function continuesUpdate() {
+  try {
+    const { app: version, at } = JSON.parse(fs.readFileSync(CONTINUE_FILE(), "utf8"));
+    fs.unlinkSync(CONTINUE_FILE());
+    return version === app.getVersion() && Math.abs(Date.now() - at) < 15 * 60000;
+  } catch { return false; }
 }
 
 // Containers to the release this app installs (imagesFile): the web app is
@@ -684,6 +700,7 @@ async function offerUpdate() {
   const pending = pendingUpdate();
   if (!install || (!pending && !updates.olderThan(install.app_version, app.getVersion()))) return;
   updateOffered = true;
+  if (continuingUpdate) return runUpdate();
   const choice = await ask({ type: "question", title: "Update this computer",
     message: pending ? `The update to AudioHearth ${releaseName(pending.images)} did not finish.`
       : `This computer was set up by AudioHearth ${install.app_version}; this is ${app.getVersion()}.`,
@@ -1327,7 +1344,7 @@ async function sandboxConfirmed() {
   if (choice === "continue") return true;
   if (choice === "retry") {
     const ours = new Set(["--no-sandbox", `--${sandbox.BLOCKED_SWITCH}`]);
-    app.relaunch({ execPath: process.env.APPIMAGE, args: process.argv.slice(1).filter(a => !ours.has(a)) });
+    restart.startAfterExit(process.env.APPIMAGE, process.argv.slice(1).filter(a => !ours.has(a)));
   }
   releaseInstance();
   app.exit(choice === "retry" ? 0 : 78);
@@ -1346,7 +1363,7 @@ function createWindow() {
     quitInProgress.then(ok => {
       quitInProgress = null;
       quitRequested = false;
-      if (ok) { quitting = true; stopMonitor(); app.quit(); }
+      if (ok) { quitting = true; stopMonitor(); app.quit(); } else restartInto = null;
     });
   });
   win.on("closed", () => { win = null; });
@@ -1401,6 +1418,12 @@ function registerSetupIpc() {
   // The page's Copy buttons: navigator.clipboard is one of the permissions
   // this app refuses every page, so the main process copies.
   step("copy", (_w, text) => { clipboard.writeText(String(text).slice(0, 20000)); return true; });
+  step("openModels", w => w.openModels());
+  step("leave", w => {
+    const view = w.leave();
+    setImmediate(() => connect().catch(report));        // the servers setup stopped
+    return view;
+  });
   step("finish", w => {
     w.finish();
     setImmediate(() => connect().catch(report));        // the install is now the server spec
@@ -1554,6 +1577,10 @@ if (SANDBOX_PROBE) {
     keepAwake(null);
     releaseInstance();
     if (controller) controller.stop().catch(() => {});
+    if (restartInto) {
+      try { fs.writeFileSync(CONTINUE_FILE(), JSON.stringify({ app: restartInto.app, at: Date.now() })); } catch { /* it asks instead */ }
+      restart.startAfterExit(restartInto.target);
+    }
   });
   app.on("second-instance", () => {
     if (!win) return;

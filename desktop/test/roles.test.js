@@ -194,11 +194,11 @@ function mainFunctions(names, context) {
   return vm.runInNewContext(`${body}\n({ ${names.join(", ")} })`, context);
 }
 
-function launch({ install = { role: "studio" }, answers = [], probe = "none", pending = null, env = {}, firewall = { problems: [], warnings: [] }, books = null, switchError = null } = {}) {
+function launch({ install = { role: "studio" }, answers = [], probe = "none", pending = null, env = {}, firewall = { problems: [], warnings: [] }, books = null, switchError = null, continues = false } = {}) {
   const asked = [], switched = [], shown = [];
   const context = {
     roleAsked: false, process: { env }, TEST: { pick: books }, win: null, AGENT_PORT: 8700, path, require,
-    readInstall: () => install, pendingUpdate: () => pending,
+    readInstall: () => install, pendingUpdate: () => pending, continuingUpdate: false, continuesUpdate: () => continues,
     backend: { PORT: 8000, probe: async () => ({ state: probe }) },
     engineCheck: { firewallChecks: async () => firewall },
     openDialog: async () => ({ canceled: true, filePaths: [] }),
@@ -234,6 +234,13 @@ test("the question is skipped when nothing could switch: no install, a Studio in
     assert.equal(await l.askRole(), "keep", JSON.stringify(opts));
     assert.equal(l.asked.length, 0, JSON.stringify(opts));
   }
+});
+
+test("the launch after an app update keeps the role and goes on without asking", async () => {
+  const l = launch({ continues: true });
+  assert.equal(await l.askRole(), "keep");
+  assert.equal(l.asked.length, 0);
+  assert.equal(l.context.continuingUpdate, true);
 });
 
 test("choosing the other role switches; Quit quits", async () => {

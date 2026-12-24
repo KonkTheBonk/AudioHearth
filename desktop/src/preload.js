@@ -12,7 +12,7 @@ if (location.protocol === "file:" && location.pathname.endsWith("/pages/setup.ht
     state: () => call("state"), role: name => call("role", String(name)), acceptEngine: () => call("acceptEngine"), scan: () => call("scan"), preview: sel => call("preview", sel), choose: sel => call("choose", sel),
     engine: name => call("engine", String(name)), pickFolder: (which, start) => call("pickFolder", String(which), String(start || "")),
     folders: dirs => call("folders", dirs), install: () => call("install"), models: opts => call("models", { forceVerify: opts?.forceVerify === true }),
-    cancel: () => call("cancel"), check: () => call("check"), finish: () => call("finish"), back: step => call("back", String(step)),
+    cancel: () => call("cancel"), check: () => call("check"), finish: () => call("finish"), leave: () => call("leave"), openModels: () => call("openModels"), back: step => call("back", String(step)),
     copy: text => call("copy", String(text)),
     onProgress: callback => ipcRenderer.on("setup:progress", (_event, p) => callback(p)),
   });

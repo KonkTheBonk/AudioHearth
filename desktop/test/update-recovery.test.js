@@ -423,7 +423,7 @@ test("unsupported journal schema fails without engine operations", async t => {
 
 test("restart offers an incomplete container-only update with the same app version", async () => {
   let offered = false, retried = false;
-  const context = { updateOffered: false, process: { env: {} }, app: { getVersion: () => "0.3.5" },
+  const context = { updateOffered: false, continuingUpdate: false, process: { env: {} }, app: { getVersion: () => "0.3.5" },
     readInstall: () => ({ app_version: "0.3.5" }), pendingUpdate: () => ({ images: images("0.3.6") }), updates,
     releaseName: x => x.release, ask: async options => { offered = /did not finish/.test(options.message); return 0; },
     runUpdate: async () => { retried = true; } };
@@ -504,4 +504,42 @@ test("a stale NVIDIA driver list stops an update and a setup before anything is 
   asked.mock.resetCalls();
   await f.load(replace("0.3.6", "studio")).update(f.callbacks);
   assert.ok(f.calls.some(c => c[0] === "studio"));
+});
+
+test("a finished setup reopened and left, or closed, is the finished setup again", async t => {
+  const f = fixture(t);
+  const saved = () => { const s = JSON.parse(fs.readFileSync(f.progressFile, "utf8")); return JSON.parse(JSON.stringify(s)); };
+  const w = f.load(images("0.3.5"));
+  w.save({ installError: null });
+  const before = saved();
+  assert.equal(w.reopen().step, "install");
+  w.back("hardware");
+  w.save({ selection: { nvidia0: ["tts"] } });
+  assert.throws(() => w.finish(), /not finished/);
+  // The model list is for what is installed, and a repair ends back at Install.
+  assert.equal(w.openModels().step, "models");
+  assert.deepEqual(w.kinds(), ["llm", "tts", "seed_vc", "breeze"]);
+  const repaired = await w.downloadModels({ forceVerify: true });
+  assert.equal(repaired.step, "install");
+  assert.equal(repaired.modelsVerified, true);
+  w.save({ selection: { nvidia0: ["tts"] } });
+  // Closed instead of left: the next launch reads the finished setup.
+  const relaunched = f.load(images("0.3.5"));
+  assert.equal(relaunched.state.step, "done");
+  assert.deepEqual(relaunched.state.selection, before.selection);
+  w.leave();
+  const after = saved(); delete after.modelsVerified;
+  assert.deepEqual(after, before);
+  assert.throws(() => w.leave(), /install first/);
+});
+
+test("once Install changes something there is no old setup to go back to", async t => {
+  const f = fixture(t);
+  const w = f.load(images("0.3.5"));
+  w.reopen();
+  t.mock.method(deploy, "pull", async () => ({ ok: false, output: "fixture" }));
+  const view = await w.install();
+  assert.match(view.installError, /Could not download/);
+  assert.equal(view.before, null);
+  assert.equal(f.load(images("0.3.5")).state.step, "install");
 });

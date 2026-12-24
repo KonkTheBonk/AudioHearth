@@ -38,6 +38,16 @@ Record whether the error concerns the AppImage runtime/FUSE or Chromium sandbox/
 
 The app never changes host policy. Do not change global AppArmor/user-namespace policy, run as root, or change helper permissions. [docs/appimage-sandbox.md](../appimage-sandbox.md) lists the recovery for each error. Packaged acceptance on allowed and blocked hosts is pending. Source desktop startup also needs the Electron runtime's host dependencies and does not prove AppImage acceptance.
 
+## The app does not open again after updating itself, or says "Cannot mount AppImage"
+
+Versions up to 0.5.4 close for the update but cannot start themselves again on most systems. The update is not damaged: the new version is already in place. Open AudioHearth yourself, and choose **Update now** when it offers to update the servers. From 0.5.5 on the app opens again by itself and finishes the update.
+
+If AudioHearth never opens, also when you start it yourself, FUSE is the cause: see [Startup and stopping](#startup-and-stopping).
+
+## An old version says "The registry refused the update check"
+
+Versions before 0.5.3 used a Docker Hub login saved on the computer, and an expired one stops them from finding updates. You need no login or token. Download the current AppImage from the [releases page](https://github.com/KonkTheBonk/AudioHearth/releases), open it in place of the old one, and choose **Update now**. Books, voices, setups and models are kept.
+
 ## The model servers stop starting after a system update (NVIDIA)
 
 Containers reach an NVIDIA card through a list of the driver's files (the CDI specification). A system update can replace some of those files without making the list again. The servers then fail with an error such as `cannot stat /usr/lib64/libnvidia-….so: No such file or directory`.

@@ -12,6 +12,7 @@
   <header>
     <img src="../../build/icon.png" alt="" width="36" height="36">
     <div><h1>Set up AudioHearth</h1><p class="sub" id="version"></p></div>
+    <button id="leave" hidden>Leave setup</button>
   </header>
   <ol class="steps" id="steps"></ol>
 
@@ -58,13 +59,14 @@
 
   <section data-step="install">
     <h2>Install the servers</h2>
+    <p class="box" id="reopened" hidden>This computer is already set up. AudioHearth is stopped while setup is open; <b>Leave setup</b> starts it again with nothing changed. <span id="models-verified" hidden>The models are checked and complete.</span></p>
     <p>Downloads the server images, starts them and checks that each one answers and sees its card. The images are large; this can take a while.</p>
     <p class="note">Running it again later (File → Set up this machine…) updates the servers to this app's version; the models you downloaded are kept.</p>
     <div id="storage-install" aria-live="polite"></div>
     <div class="progress" id="pull-progress" hidden><div><i id="pull-bar"></i></div><span id="pull-text"></span></div>
     <pre id="install-log" class="log" hidden></pre>
     <p class="error" id="install-error" hidden></p>
-    <div class="actions"><button data-back="folders">Back</button><button id="install-go" class="primary">Install</button></div>
+    <div class="actions"><button data-back="folders">Back</button><button id="open-models" hidden>Models and licences…</button><button id="install-go" class="primary">Install</button></div>
   </section>
 
   <section data-step="models">
@@ -76,7 +78,7 @@
     <div class="progress" id="models-progress" hidden><div><i id="models-bar"></i></div><span id="models-text"></span></div>
     <p class="error" id="models-error" hidden></p>
     <p class="note">Verify and repair checks all selected model bytes and downloads replacements for missing or corrupt files. It can take a while, even when no download is needed.</p>
-    <div class="actions"><button id="models-cancel" hidden>Pause</button><button id="models-repair">Verify and repair</button><button id="models-go" class="primary">Download</button></div>
+    <div class="actions"><button data-back="install">Back</button><button id="models-cancel" hidden>Pause</button><button id="models-repair">Verify and repair</button><button id="models-go" class="primary">Download</button></div>
   </section>
 
   <section data-step="check">

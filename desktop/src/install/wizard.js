@@ -35,6 +35,17 @@ function defaultSelection(cards) {
   return Object.fromEntries(cards.map(c => [c.id, ["llm", voice].filter(k => can(c, k))]));
 }
 
+// What a finished setup is, for leave(): everything the steps can change
+// before Install does anything.
+const CHOICES = ["step", "role", "cards", "selection", "engine", "engineCheck", "installDir", "booksDir", "mirrorDir",
+  "storage", "foldersError", "installError", "modelsError", "checkResults"];
+function restored(state) {
+  const { before, ...rest } = state;
+  if (!before) return state;
+  for (const key of CHOICES) if (key in before) rest[key] = before[key]; else delete rest[key];
+  return rest;
+}
+
 class Wizard {
   // images: the release's images.json. paths: {progress, install} files.
   // emit(event, payload): progress to the page.
@@ -50,6 +61,7 @@ class Wizard {
   load() {
     let state;
     try { state = JSON.parse(fs.readFileSync(this.progressFile, "utf8")); } catch { return { step: "role" }; }
+    state = restored(state);               // setup was reopened and the app closed: nothing was installed
     // Before every install could take both roles, a worker's booksDir WAS its
     // mirror: it has no Books folder yet (switchRole asks for one).
     if (state.installDir && state.booksDir && !state.mirrorDir
@@ -242,6 +254,7 @@ class Wizard {
     // servers could not start, and the old, working ones would be gone.
     const stale = engineCheck.cdiProblem(this.chosenCards());
     if (stale) return this.save({ installError: null, engineCheck: { ...this.state.engineCheck, ok: false, problems: [stale] }, step: "engine" });
+    this.save({ before: null });           // from here on the install changes: there is no going back to the old one
     const rendered = compose.render(this.plan());
     const report = (phase, detail) => this.emit("setup:progress", { phase, ...detail });
     // Installing again (an update): a web-app container left from before
@@ -314,7 +327,8 @@ class Wizard {
         modelsDir: path.join(this.state.installDir, "models"), signal: this.abort.signal,
         forceVerify: forceVerify === true,
         onProgress: p => this.emit("setup:progress", { phase: "models", ...p }) });
-      return this.save({ modelsError: r.ok ? null : r.failed.join("\n"), step: r.ok ? "check" : "models" });
+      return this.save({ modelsError: r.ok ? null : r.failed.join("\n"), step: !r.ok ? "models" : this.state.before ? "install" : "check",
+        modelsVerified: !!(r.ok && this.state.before) });
     } finally {
       this.abort = null;
     }
@@ -569,6 +583,29 @@ class Wizard {
     fs.writeFileSync(`${this.installFile}.tmp`, JSON.stringify(install, null, 2));
     fs.renameSync(`${this.installFile}.tmp`, this.installFile);
     return { changed: true, install };
+  }
+
+  // "Set up this machine…" on a finished setup. It used to just go back to
+  // Install, so looking and leaving left the setup unfinished, and the role
+  // could no longer change (the laptop, 2026-12-24).
+  reopen() {
+    if (this.state.step !== "done") return this.view();
+    const before = Object.fromEntries(CHOICES.filter(k => k in this.state).map(k => [k, this.state[k]]));
+    return this.save({ before, step: "install", installError: null, modelsVerified: false });
+  }
+
+  // Out of a reopened setup, back to how it was.
+  leave() {
+    if (!this.state.before) throw new Error("Setup is not finished: install first.");
+    this.state = restored(this.state);
+    return this.save();
+  }
+
+  // The model list of a finished setup: licences, verify and repair.
+  openModels() {
+    if (!this.state.before) throw new Error("Install the servers first.");
+    this.state = { ...restored(this.state), before: this.state.before };      // the installed kinds, not half-made choices
+    return this.save({ step: "models" });
   }
 
   back(step) {

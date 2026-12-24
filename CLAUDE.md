@@ -121,7 +121,7 @@ after reading several modules.
   (the AppImage it needs): a container-only release keeps app_version, so machines update without a new AppImage.
   Check for updates (sidebar via `window.desktop.checkUpdates`, File menu, right-click, worker screen, every error screen
   of an installed machine -- KDE's global menu hides File, 2026-10-23 --, quietly once per launch; a failed server start
-  also offers the update of an install set up by an older app): newer app -> download + sha256 + rename over $APPIMAGE + relaunch; then `Wizard.update` pulls/recreates ONLY
+  also offers the update of an install set up by an older app): newer app -> download + sha256 + rename over $APPIMAGE + restart (`src/restart.js`, NEVER app.relaunch: it sets no_new_privs, so fusermount cannot mount the AppImage; `continue-update.json` makes the new app go on without asking); then `Wizard.update` pulls/recreates ONLY
   services whose compose block changed (+ an LLM whose starting preset changed), downloads only missing models, smoke on
   those, stamps install.json `release`. userData/release.json = the release this machine runs (imagesFile prefers it
   while newer than the bundled one). Re-running setup now MERGES state/endpoints.json (workers and on/off kept).

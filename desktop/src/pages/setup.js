@@ -35,6 +35,8 @@ function render(v) {
   const at = v.steps.indexOf(v.step);
   $("steps").replaceChildren(...v.steps.map((s, i) => el("li", { class: i < at ? "done" : i === at ? "current" : "" }, STEP_LABELS[s])));
   for (const section of document.querySelectorAll("section")) section.classList.toggle("current", section.dataset.step === v.step);
+  for (const id of ["leave", "reopened", "open-models"]) $(id).hidden = !v.before;
+  $("models-verified").hidden = !v.modelsVerified;
   renderCards(v);
   renderProblems(v);
   $("install-dir").value ||= v.installDir || v.defaults.installDir;
@@ -182,6 +184,8 @@ $("models-go").addEventListener("click", () => startModels(false));
 $("models-repair").addEventListener("click", () => startModels(true));
 $("models-cancel").addEventListener("click", () => api.cancel());
 $("check-go").addEventListener("click", () => { $("results").replaceChildren(); act(api.check); });
+$("leave").addEventListener("click", () => act(api.leave));
+$("open-models").addEventListener("click", () => act(api.openModels));
 $("finish").addEventListener("click", () => act(api.finish));
 for (const b of document.querySelectorAll("[data-back]")) b.addEventListener("click", () => act(() => api.back(b.dataset.back)));
 for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", () => copyFrom(b, $(b.dataset.copy).textContent));

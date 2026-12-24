@@ -1,6 +1,6 @@
 # Installing AudioHearth
 
-This guide describes AudioHearth 0.5.4 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
+This guide describes AudioHearth 0.5.5 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
 
 ## Before starting
 

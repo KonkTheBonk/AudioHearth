@@ -77,10 +77,10 @@ test("a hung probe is bounded, then the app asks", t => {
 });
 function mainContext(t, flags = [], probeFailure = false, profileValue = null, { ready = false, choice = "quit" } = {}) {
   const dir = temp(t), calls = [], handlers = new Map();
-  const app = { isPackaged: true, commandLine: { hasSwitch: name => flags.includes(name), getSwitchValue: () => profileValue === null ? dir : profileValue }, enableSandbox: () => calls.push("enableSandbox"), requestSingleInstanceLock: () => { calls.push("lock"); return true; }, getPath: () => dir, setPath: () => {}, exit: code => calls.push(`exit:${code}`), relaunch: opts => calls.push(`relaunch:${JSON.stringify(opts.args)}`), on: () => {}, whenReady: () => (ready || flags.includes(sandbox.PROBE_SWITCH)) ? Promise.resolve() : new Promise(() => {}) };
+  const app = { isPackaged: true, commandLine: { hasSwitch: name => flags.includes(name), getSwitchValue: () => profileValue === null ? dir : profileValue }, enableSandbox: () => calls.push("enableSandbox"), requestSingleInstanceLock: () => { calls.push("lock"); return true; }, getPath: () => dir, setPath: () => {}, exit: code => calls.push(`exit:${code}`), on: () => {}, whenReady: () => (ready || flags.includes(sandbox.PROBE_SWITCH)) ? Promise.resolve() : new Promise(() => {}) };
   const electron = { app, ipcMain: { handle: (name, fn) => handlers.set(name, fn) } };
   const context = vm.createContext({ __dirname: path.resolve(__dirname, "../src"), console: { log() {}, error() {}, warn() {} }, process: { env: { APPIMAGE: "/fixture/Audiobook.AppImage" }, argv: ["/fixture/audiobook-studio", ...flags.map(f => `--${f}`), "a book.epub"], pid: 999999, execPath: process.execPath, versions: {} }, setImmediate, URL,
-    require: name => { if (name === "electron") return electron; if (name === "./sandbox") return { ...sandbox, confirmBlocked: async () => { calls.push(`ask:${choice}`); return choice; }, runProbe: async () => { calls.push("probe"); if (probeFailure) throw new Error("fixture denied"); } }; if (name === "./backend") return { HOST: "127.0.0.1", PORT: 8000 }; if (name.startsWith("./")) return {}; return require(name); } });
+    require: name => { if (name === "electron") return electron; if (name === "./sandbox") return { ...sandbox, confirmBlocked: async () => { calls.push(`ask:${choice}`); return choice; }, runProbe: async () => { calls.push("probe"); if (probeFailure) throw new Error("fixture denied"); } }; if (name === "./restart") return { startAfterExit: (target, args) => calls.push(`restart:${target}:${JSON.stringify(args)}`) }; if (name === "./backend") return { HOST: "127.0.0.1", PORT: 8000 }; if (name.startsWith("./")) return {}; return require(name); } });
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../src/main.js"), "utf8"), context); return { context, calls, handlers, dir };
 }
 test("main probe never locks, writes state or registers application IPC", async t => {
@@ -120,7 +120,7 @@ test("blocked mode asks before any window or server; Quit and Check again leave 
   assert.deepEqual(quit.calls, ["lock", "ask:quit", "exit:78"]);
   const retry = mainContext(t, blocked, false, null, { ready: true, choice: "retry" });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(retry.calls, ["lock", "ask:retry", 'relaunch:["a book.epub"]', "exit:0"], "relaunched through the AppImage, without our flags");
+  assert.deepEqual(retry.calls, ["lock", "ask:retry", 'restart:/fixture/Audiobook.AppImage:["a book.epub"]', "exit:0"], "relaunched through the AppImage, without our flags");
 });
 
 function fakeDialog(answers) {
