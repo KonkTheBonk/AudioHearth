@@ -1,6 +1,6 @@
 # Installing AudioHearth
 
-This guide describes AudioHearth 0.5.6 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
+This guide describes AudioHearth 1.0.0 (December 2026). It is installation guidance, not a clean-machine report. See [support evidence](SUPPORT.md) and the [acceptance template](CANDIDATE_ACCEPTANCE.md).
 
 ## Before starting
 
@@ -14,7 +14,7 @@ Graphical runtime prerequisite bootstrap is outstanding OS-specific work. Setup 
 
 ## Obtain and launch the candidate
 
-Download the AppImage from the newest [release](https://github.com/KonkTheBonk/AudioHearth/releases) that has one attached; GitHub shows its SHA-256 beside the file. Put it in a writable folder if you intend to use in-app replacement updates. From that folder, substitute the actual file name:
+Download the AppImage from the newest [release](https://github.com/KonkTheBonk/AudioHearth/releases); GitHub shows its SHA-256 beside the file. Put it in a writable folder if you intend to use in-app replacement updates. From that folder, substitute the actual file name:
 
 ```bash
 # Replace VERSION with the actual candidate version.
@@ -37,7 +37,7 @@ You need no account for any of this. The [source repository](https://github.com/
 
 Apps through 0.3.11 can no longer self-update: the temporary migration bridge was used and the old Docker Hub repository was then retired. Install the current AudioHearth AppImage manually using the steps above. App 0.3.12 and later check the current repository automatically. See [the migration history](SUPPORT.md#access-verification--2026-10-16).
 
-Releases are GitHub prereleases, and only a release that changes the desktop app attaches a new AppImage. If the maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
+Releases before 1.0.0 are GitHub prereleases, and some have no AppImage attached. From 1.0.0 on, every normal release carries the current AppImage, even when only the containers changed. If the maintainer provides a source checkout instead, use the desktop development commands in [README](../../README.md#desktop-development-and-local-packaging); those require Node.js and downloaded build dependencies. Source packaging is not a clean-machine installation result.
 
 ## Follow the wizard
 

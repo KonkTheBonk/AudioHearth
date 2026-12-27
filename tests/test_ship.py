@@ -9,8 +9,10 @@ channel must come after every image push and the AppImage build, and nothing
 may run from a dirty or stale checkout.
 """
 # hardening-gate: isolated
+import hashlib
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -142,6 +144,48 @@ def test_the_github_release_reads_like_the_earlier_ones():
     body = ship.release_body(app, "one line", "- Each launch asks the role.\n- Setup checks space.\n", True)
     assert body.startswith("App 0.3.6 and containers. Update with Check for updates") and "- Setup checks space." in body, body
     assert "one line" not in body, "a notes file replaces the one-line --notes"
+
+
+def test_only_releases_below_1_0_0_are_github_prereleases():
+    def command(release, **kw):
+        p = ship.plan(facts(), release=release, **kw)
+        c = ship.github_release_command(p, "notes.md", "AudioHearth.AppImage")
+        said = "--prerelease" in dict(p["steps"])["github"]
+        assert said == ("--prerelease" in c), "the plan must say what the command does"
+        assert c[3] == f"v{release}" and c[-1] == "AudioHearth.AppImage", c
+        return c
+    assert "--prerelease" in command("0.5.7") and "--prerelease" in command("0.10.0")
+    assert "--prerelease" not in command("1.0.0") and "--prerelease" not in command("1.0.1")
+    assert "--prerelease" in command("1.1.0", prerelease=True)
+    p = ship.plan(facts(), release="1.0.0")
+    assert ship.github_release_command(p, "notes.md")[-1] == "notes.md", "no AppImage, nothing attached"
+
+
+def test_a_normal_release_always_carries_the_appimage():
+    # A containers-only 1.0.1 becomes GitHub's "Latest": without the app attached,
+    # someone new to AudioHearth finds nothing there to download.
+    with tempfile.TemporaryDirectory() as directory:
+        old_of, ship.appimage_of = ship.appimage_of, lambda p: Path(directory) / f"AudioHearth-{p['app']}.AppImage"
+        try:
+            normal, pre = ship.plan(facts(), release="1.0.1"), ship.plan(facts())
+            file = ship.appimage_of(normal)
+            channel = {"appimage": {"version": "0.3.5", "sha256": hashlib.sha256(b"the app").hexdigest()}}
+            file.write_bytes(b"the app")
+            assert ship.appimage_to_attach(normal, [file.name], channel) == (file, False)
+            assert ship.appimage_to_attach(normal, [], channel) == (file, True)
+            assert ship.appimage_to_attach(pre, [file.name], channel) == (None, False)
+            assert ship.appimage_to_attach(pre, [], channel) == (file, True)
+            for broken in ("rebuilt", "missing"):
+                file.write_bytes(b"other bytes") if broken == "rebuilt" else file.unlink()
+                assert ship.appimage_to_attach(pre, [], channel) == (None, False), broken
+                try:
+                    ship.appimage_to_attach(normal, [], channel)
+                except SystemExit as e:
+                    assert file.name in str(e), e
+                else:
+                    raise AssertionError(f"a normal release went out with the AppImage {broken}")
+        finally:
+            ship.appimage_of = old_of
 
 
 def test_a_release_shipped_before_the_github_step_gets_its_page_by_resuming():
