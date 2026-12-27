@@ -1,7 +1,7 @@
 {
   "name": "audiobook-studio-desktop",
   "productName": "AudioHearth",
-  "version": "0.5.6",
+  "version": "1.0.0",
   "description": "Desktop shell for AudioHearth",
   "author": "KonkTheBonk",
   "desktopName": "audiobook-studio.desktop",
