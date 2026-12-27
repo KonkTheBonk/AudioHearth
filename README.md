@@ -2,6 +2,12 @@
 
 Turns an ebook or a web serial into a fully voiced, multi-character audiobook using local models only. No cloud services, no per-character voice acting, no API keys.
 
+| Watch how it works (14 min) | Hear a full result (7 h) |
+|---|---|
+| [![Tutorial video: turning a book into a full-cast audiobook with AudioHearth](.github/media/video-tutorial.jpg)](https://youtu.be/GyJlTGI56f4) | [![Audiobook video: Treasure Island by R. L. Stevenson, read by a full cast](.github/media/video-audiobook.jpg)](https://youtu.be/1Q0_TQxT_uc) |
+
+*Treasure Island* is in the public domain. The audiobook above had some voices redone in the app after a first listen; the [untouched first version](https://youtu.be/MmI-HLTSfBQ) is there to compare.
+
 The problem it solves is casting. A novel has dozens of speaking characters, and giving each one a distinct, consistent voice across a whole book is the part that doesn't scale. This pipeline reads the book, works out who is in it, designs a voice per character, and then narrates every line in the right voice, with the right delivery.
 
 It has been run end to end on:
