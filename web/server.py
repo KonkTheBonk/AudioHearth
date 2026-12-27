@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import threading
 import time
 import tomllib
@@ -1334,13 +1335,16 @@ def restore_project(req: RestoreProject):
         raise HTTPException(400, str(e))
     try:
         manifest = archive.inspect(source)
-    except (ValueError, OSError) as e:
+        target = archive.destination(manifest, root, req.name)
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+    except (ValueError, OSError, tarfile.TarError) as e:
         raise HTTPException(400, str(e))
 
     def run(progress_callback, cancel_event):
         return archive.restore(source, root, progress_callback=progress_callback, name=req.name)
 
-    job_id = _start_job(run, req.name or manifest.get("project") or "restore", kind="restore")
+    job_id = _start_job(run, target.name, kind="restore")
     return {"job_id": job_id}
 
 

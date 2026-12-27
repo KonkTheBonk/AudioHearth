@@ -304,6 +304,40 @@ function newProjectModal(name, root) {
   });
 }
 
+// Stays open until the server accepts the restore: a name that is already
+// taken is answered here, beside the box that fixes it.
+function restoreModal(root) {
+  const el = openModal({ title: "Restore an archived project", lede: "Unpacks a project archive into the projects folder. It isn't opened afterwards: pick it in the project menu when you want it.",
+    body: html`<div class="field"><label>Archive (.tar)</label><input class="input mono" id="rs-path" value="${root}/"></div>
+      <div class="field" style="margin-top:10px"><label>Project name</label><input class="input" id="rs-name" placeholder="Leave empty to keep the archive's own name"></div>
+      <div class="note warn" id="rs-error" role="alert"></div>`,
+    footer: html`<button class="btn" data-close>Cancel</button><button class="btn primary" id="rs-go">Restore</button>` });
+  const go = el.querySelector("#rs-go"), error = el.querySelector("#rs-error"), name = el.querySelector("#rs-name");
+  el.querySelector("#rs-path").focus();
+  go.addEventListener("click", async () => {
+    const archive = el.querySelector("#rs-path").value.trim();
+    error.textContent = "";
+    go.disabled = true;
+    let started;
+    try {
+      started = await api("/api/projects/restore", { json: { archive, name: name.value.trim() || null } });
+    } catch (err) {
+      error.textContent = err.message;
+      go.disabled = false;
+      if (err.status === 409) name.focus();
+      return;
+    }
+    if (go.isConnected) closeModal();
+    try {
+      const { result } = await attach(started.job_id, "restore");
+      app.projects = await api("/api/projects");
+      const missing = result?.missing?.length || 0;
+      if (missing) log(`${missing} clip(s) listed in the archive were not in it; they will need rendering again.`, "err");
+      toast(missing ? `Restored, but ${missing} clip(s) were missing from the archive` : "Restored -- open it from the project menu");
+    } catch (err) { toast(err.message); }
+  });
+}
+
 // Deleting is for good -- it is how a finished book gives its disk space
 // back -- so the name has to be typed, and the size is shown first. The
 // loaded project is not offered: its folders are mounted into the containers.
@@ -378,15 +412,7 @@ $("#project-menu").addEventListener("click", async e => {
     return;
   }
   if (act.dataset.proj === "restore") {
-    const archive = await pathModal({ title: "Restore an archived project", lede: "Unpacks a project archive into the projects folder. It is not loaded afterwards -- switching restarts the TTS containers, which is a separate decision.",
-      label: "Archive (.tar)", value: `${info.root || ""}/`, confirm: "Restore" });
-    if (!archive) return;
-    try {
-      const { job_id } = await api("/api/projects/restore", { json: { archive } });
-      await attach(job_id, "restore");
-      app.projects = await api("/api/projects");
-      toast("Restored -- open it from the project menu");
-    } catch (err) { toast(err.message); }
+    restoreModal(info.root || "");
   }
 });
 

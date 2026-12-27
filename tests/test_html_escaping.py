@@ -180,6 +180,15 @@ def test_nothing_shadows_the_tag():
     assert not found, "\n".join(found)
 
 
+def test_no_nul_in_the_ui_source():
+    """A NUL in an attribute comes back as U+FFFD, so a key built with one never
+    matches what was written: "Remove selected" said "Nothing ticked" whatever
+    was ticked (2026-12-27). Banned outright: a separator that survives costs nothing."""
+    bad = [f"{p.name}:{_line(src, m.start())}" for p, src in _sources()
+           for m in re.finditer(r"\\u0000|\\u\{0+\}|\\x00|\\0(?![0-9])|\x00", src)]
+    assert not bad, bad
+
+
 def test_every_module_using_html_imports_it():
     found = []
     for path, src in _sources():

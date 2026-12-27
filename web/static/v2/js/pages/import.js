@@ -263,20 +263,20 @@ function leftoversCallout() {
 
 function leftoversModal() {
   const items = st.leftovers.items;
-  const key = i => `${i.backend}\u0000${i.label}`;
   const el = openModal({
     title: "Audio under old chapter labels", wide: true,
     lede: "Rendered clips and chapter files named after labels the book's chapters no longer produce. Ticked rows are removed; the rest stay.",
     body: html`<table class="t"><thead><tr><th style="width:36px"></th><th>Old label</th><th>Engine</th><th>Files</th><th>Size</th><th>Last changed</th></tr></thead>
-      <tbody>${items.map(i => html`<tr><td><input type="checkbox" class="cb" data-left="${key(i)}" checked></td>
+      <tbody>${items.map((i, n) => html`<tr><td><input type="checkbox" class="cb" data-left="${n}" checked></td>
         <td class="mono">${i.label}</td><td>${BACKEND_NAME[i.backend] || i.backend}</td><td class="mono small">${i.files}</td>
         <td class="mono small">${size(i.bytes)}</td><td class="small muted">${i.modified ? new Date(i.modified * 1000).toLocaleDateString() : ""}</td></tr>`)}</tbody></table>`,
     footer: html`<span class="small muted" id="left-status"></span><span class="spacer"></span><button class="btn" data-close>Cancel</button>
       <button class="btn danger" id="left-remove">Remove selected</button>`,
   });
   el.querySelector("#left-remove").addEventListener("click", async () => {
-    const picked = new Set([...el.querySelectorAll("[data-left]:checked")].map(x => x.dataset.left));
-    const chosen = items.filter(i => picked.has(key(i)));
+    // By row number: the key was "backend NUL label", and the HTML parser turns
+    // a NUL into U+FFFD, so no ticked row ever matched ("Nothing ticked").
+    const chosen = [...el.querySelectorAll("[data-left]:checked")].map(x => items[Number(x.dataset.left)]);
     if (!chosen.length) { el.querySelector("#left-status").textContent = "Nothing ticked."; return; }
     const total = chosen.reduce((n, i) => n + i.bytes, 0);
     if (!(await confirmDialog({ title: "Remove this audio?", confirm: "Remove", danger: true,

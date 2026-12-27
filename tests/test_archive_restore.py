@@ -102,7 +102,8 @@ def test_restore_under_a_new_name_keeps_project_files_and_decodes_audio():
         restored = root / "restored" / "Copy"
         assert result == {"project_dir": str(restored), "clips": 1, "missing": []}
         assert projects.is_project(restored)
-        assert projects.load(restored)["name"] == "Book"
+        assert projects.load(restored)["name"] == "Copy"         # the menu shows this name
+        assert [p.name for p in restored.glob("*.absp")] == ["Copy.absp"]
         assert (restored / "voices/Alice/neutral.wav").read_bytes() == b"audio"
         assert (restored / "voices/Alice/neutral.reference.txt").read_bytes() == b"Hello there."
         assert (restored / "Novel/characters.json").read_bytes() == b'[{"name":"Alice"}]'
@@ -158,8 +159,8 @@ def test_renamed_restore_refuses_an_existing_destination():
         keep.write_bytes(b"keep")
         try:
             archive.restore(source, destination.parent, name="Copy")
-        except FileExistsError:
-            pass
+        except FileExistsError as e:
+            assert 'A folder called "Copy"' in str(e), e
         else:
             raise AssertionError("the existing project was overwritten")
         assert keep.read_bytes() == b"keep"
@@ -211,6 +212,47 @@ def test_archive_and_destination_names_cannot_escape_the_projects_root():
             else:
                 raise AssertionError("an escaping project folder name was accepted")
             assert not (root / "restored").exists()
+
+
+def test_a_name_already_in_use_says_what_to_do_and_starts_no_job():
+    """The app answered "FileExistsError: /projects/X already exists" from a failed job (2026-12-27)."""
+    import os
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "web"))
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "projects"
+        root.mkdir()
+        pinned = {"AUDIOBOOK_PROJECTS_ROOT": str(root), "AUDIOBOOK_PROJECT": str(root / "None"),
+                  "AUDIOBOOK_STATE_DIR": str(Path(d) / "state")}
+        with patch.dict(os.environ, pinned):
+            import server
+            from fastapi.testclient import TestClient
+            client = TestClient(server.app)
+            source = str(_archive(root))
+            projects.create(root, "Book")
+            started = []
+            with patch.object(server, "_start_job", side_effect=lambda run, book, **kw: started.append(book) or "job"):
+                taken = client.post("/api/projects/restore", json={"archive": source})
+                assert taken.status_code == 409, taken.text
+                assert 'A project called "Book" is already here' in taken.json()["detail"], taken.text
+                assert "another name" in taken.json()["detail"] and "Error" not in taken.json()["detail"]
+                bad = client.post("/api/projects/restore", json={"archive": source, "name": "../out"})
+                assert bad.status_code == 400, bad.text
+                assert started == []
+                other = client.post("/api/projects/restore", json={"archive": source, "name": " Book 2 "})
+                assert other.status_code == 200 and started == ["Book 2"], (other.text, started)
+                broken = root / "broken.tar"
+                broken.write_bytes(b"not a tar")
+                assert client.post("/api/projects/restore", json={"archive": str(broken)}).status_code == 400
+
+
+def test_the_copy_and_the_original_have_different_names_in_the_menu():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        source = _archive(root, files={"Book/Book.absp": json.dumps({"name": "Book", "from_a_newer_app": 1}).encode()})
+        archive.restore(source, root / "restored")
+        copy = Path(archive.restore(source, root / "restored", name="Book 2")["project_dir"])
+        assert sorted(p["name"] for p in projects.discover(root / "restored")) == ["Book", "Book 2"]
+        assert json.loads((copy / "Book 2.absp").read_text())["from_a_newer_app"] == 1
 
 
 if __name__ == "__main__":

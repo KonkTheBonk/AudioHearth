@@ -168,6 +168,49 @@ def inspect(archive_path) -> dict:
     raise ValueError(f"{archive_path} has no {MANIFEST_NAME} -- not a project archive.")
 
 
+def destination(manifest: dict, projects_root, name: str = None) -> Path:
+    """Where this archive would be restored, or why it can't be.
+
+    Its own function so the endpoint can answer before starting a job: a name
+    already taken used to surface as a failed job reading "FileExistsError".
+    """
+    original = manifest.get("folder") or manifest.get("project")
+    folder = (name or "").strip() or original
+    for value in (original, folder):
+        if (not isinstance(value, str) or not value or value.startswith(".") or "\0" in value
+                or Path(value).name != value or value.endswith(projects.DELETING_SUFFIX)):
+            raise ValueError(f"{value!r} can't be used as a project name -- it has to be a single folder name.")
+    project_dir = Path(projects_root).expanduser().resolve() / folder
+    if project_dir.is_symlink() or project_dir.exists():
+        if projects.is_project(project_dir):
+            raise FileExistsError(f'A project called "{folder}" is already here. Open it from the project menu, '
+                                  f"or restore this copy under another name.")
+        raise FileExistsError(f'A folder called "{folder}" is already in the projects folder. '
+                              f"Restore this copy under another name.")
+    return project_dir
+
+
+def _rename_manifest(project_dir: Path, name: str) -> None:
+    """Give a copy restored under another name that name in its own manifest.
+
+    The project menu shows the manifest's name, not the folder's, so without
+    this the copy and the original are two identical entries. Edited as plain
+    JSON: projects.save drops keys this version does not know.
+    """
+    path = projects.manifest_path(project_dir)
+    if path is None:
+        return
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return
+    if not isinstance(stored, dict):
+        return
+    stored["name"] = name
+    path.write_text(json.dumps(stored, indent=2, ensure_ascii=False), encoding="utf-8")
+    path.rename(path.with_name(f"{name}{projects.MANIFEST_SUFFIX}"))
+
+
 def restore(archive_path, projects_root, progress_callback=None,
             workers: int = DEFAULT_WORKERS, name: str = None) -> dict:
     """Unpack an archive into `projects_root` and decode its audio back.
@@ -180,13 +223,8 @@ def restore(archive_path, projects_root, progress_callback=None,
     projects_root = Path(projects_root).expanduser().resolve()
     manifest = inspect(archive_path)
     original_folder = manifest.get("folder") or manifest.get("project")
-    folder = name or original_folder
-    for value in (original_folder, folder):
-        if not isinstance(value, str) or not value or value in (".", "..") or Path(value).name != value:
-            raise ValueError("The archive and restored project names must be single folder names.")
-    project_dir = projects_root / folder
-    if project_dir.exists():
-        raise FileExistsError(f"{project_dir} already exists.")
+    project_dir = destination(manifest, projects_root, name)
+    folder = project_dir.name
 
     relatives = manifest.get("flac_from_wav", [])
     # Check the entire manifest before extracting or decoding anything.
@@ -218,8 +256,9 @@ def restore(archive_path, projects_root, progress_callback=None,
         (restored / MANIFEST_NAME).unlink(missing_ok=True)
         missing = [str(project_dir / dst.relative_to(restored))
                    for _, dst in flac_paths if not dst.is_file()]
-        if project_dir.exists():
-            raise FileExistsError(f"{project_dir} already exists.")
+        if folder != original_folder:
+            _rename_manifest(restored, folder)
+        destination(manifest, projects_root, name)      # taken while this unpacked?
         restored.rename(project_dir)
     _report(progress_callback, f"restored {len(jobs)} clip(s)", step="done")
     return {"project_dir": str(project_dir), "clips": len(jobs), "missing": missing}
