@@ -187,14 +187,34 @@ function hostEnv(base = process.env) {
   return env;
 }
 
+// Runs "$0" "$@" with every descriptor above stderr closed. Node marks its own
+// close-on-exec; Chromium and the AppImage runtime do not, and what a child
+// keeps outlives this app: a server left running held the app's debugging port,
+// and containers (conmon, rootlessport) held the runtime's keep-alive pipe, so
+// every replaced AppImage stayed mounted under /tmp (1.0.0, 2026-12-27).
+// Bash, not sh: dash cannot name a descriptor above 9.
+const CLOSE_FDS = 'for fd in /proc/self/fd/*; do n=${fd##*/}; [ "$n" -gt 2 ] && eval "exec $n>&-" 2>/dev/null; done; exec "$0" "$@"';
+
+// Behind the shell a missing command would be exit 127, not a spawn error, so
+// one that is not there is spawned directly and fails as it always did.
+function commandExists(command, env, cwd) {
+  const files = command.includes("/") ? [path.resolve(cwd || ".", command)]
+    : (env.PATH || "").split(":").filter(Boolean).map(dir => path.join(dir, command));
+  return files.some(file => {
+    try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
+  });
+}
+
 // onLine (optional): called with each line of output, stdout and stderr, as
 // it arrives -- for progress on long commands (an image pull).
-function run(command, args, { cwd, env, timeoutMs = 120000, onLine = null } = {}) {
+function run(command, args, { cwd, env, timeoutMs = 120000, onLine = null, start = spawn } = {}) {
   return new Promise(resolve => {
     let out = "";
     let stdout = "";
     let child;
-    try { child = spawn(command, args, { cwd, env: hostEnv(env || process.env), stdio: ["ignore", "pipe", "pipe"] }); }
+    const childEnv = hostEnv(env || process.env);
+    const [file, argv] = commandExists(command, childEnv, cwd) ? ["/bin/bash", ["-c", CLOSE_FDS, command, ...args]] : [command, args];
+    try { child = start(file, argv, { cwd, env: childEnv, stdio: ["ignore", "pipe", "pipe"] }); }
     catch (e) { resolve({ code: null, out: e.message, stdout: "" }); return; }
     let settled = false;
     const finish = (code, timedOut = false) => {
@@ -274,12 +294,7 @@ class OwnedServer {
       "AUDIOBOOK_READ_ONLY", "AUDIOBOOK_PUBLIC_HOST"]) delete env[name];
     this.spawnError = null;
     this.instance = null;
-    // Through a shell that closes every descriptor above stderr first: Node
-    // marks its own close-on-exec, Chromium does not, and the server inherited
-    // the app's sockets -- found when a server left running in the background
-    // still held the app's debugging port, and the next launch could not bind it.
-    const closeFds = 'for fd in /proc/self/fd/*; do n=${fd##*/}; [ "$n" -gt 2 ] && eval "exec $n>&-" 2>/dev/null; done; exec "$0" "$@"';
-    this.child = spawn("/bin/bash", ["-c", closeFds, this.command, ...this.args], {
+    this.child = spawn("/bin/bash", ["-c", CLOSE_FDS, this.command, ...this.args], {
       cwd: this.repo, detached: true, stdio: ["ignore", out, out], env,
     });
     fs.closeSync(out);
@@ -724,5 +739,5 @@ function findStack(candidates) {
   return null;
 }
 
-module.exports = { HOST, PORT, APP_ID, probe, legacyJobs, isRepo, findRepo, findStack, tail, alive, sleep, run, hostEnv,
+module.exports = { HOST, PORT, APP_ID, probe, legacyJobs, isRepo, findRepo, findStack, tail, alive, sleep, run, hostEnv, CLOSE_FDS,
   OwnedServer, ComposeServer };
