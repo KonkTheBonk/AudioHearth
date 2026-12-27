@@ -141,9 +141,9 @@ def test_the_github_release_reads_like_the_earlier_ones():
     assert ship.release_body(p, "scene breaks are pauses", None, False) == \
         "Containers-only release (app stays 0.3.5); update with Check for updates.\n\n- scene breaks are pauses\n"
     app = ship.plan(facts(app_changed=["desktop/src/main.js"]))
-    body = ship.release_body(app, "one line", "- Each launch asks the role.\n- Setup checks space.\n", True)
-    assert body.startswith("App 0.3.6 and containers. Update with Check for updates") and "- Setup checks space." in body, body
-    assert "one line" not in body, "a notes file replaces the one-line --notes"
+    assert ship.release_body(app, "one line", None, True).startswith("App 0.3.6 and containers. Update with Check for updates")
+    written = "# AudioHearth\n\n- Setup checks space.\n"
+    assert ship.release_body(app, "one line", written, True) == written, "a notes file is the whole page"
 
 
 def test_only_releases_below_1_0_0_are_github_prereleases():

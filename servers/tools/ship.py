@@ -229,10 +229,13 @@ def commit_message(p, notes):
 
 
 def release_body(p, notes, notes_text, with_app):
-    """The GitHub release's text, in the shape of the earlier releases'."""
+    """The GitHub release's text: its notes file as written (someone new reads the
+    page from the top), else the one-line --notes under a line on how to update."""
+    if (notes_text or "").strip():
+        return notes_text.strip() + "\n"
     header = (f"App {p['app']} and containers. Update with Check for updates: the app replaces itself, then updates "
               "the containers." if with_app else f"Containers-only release (app stays {p['app']}); update with Check for updates.")
-    return f"{header}\n\n{(notes_text or '').strip() or '- ' + notes}\n"
+    return f"{header}\n\n- {notes}\n"
 
 
 def github_release_command(p, body, artifact=None):
