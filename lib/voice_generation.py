@@ -466,6 +466,20 @@ def voice_to_redo(book_name: str, category: str, name: str) -> bool:
     return any(p.resolve().parent == folder for p in undo.voices_to_redo(projects.active_project()))
 
 
+def made_from(book_name: str, category: str, name: str) -> dict:
+    """For a Breeze voice an undo left to be made again: what its restored
+    metadata says the wanted clip was made from -- the card it was made on, its
+    cfg, its text, and its description, which may have been typed on the voice
+    card and be nowhere else. {} for any other voice."""
+    meta = _read_metadata(book_name, category, name) or {}
+    if meta.get("backend") != "breeze" or breeze_casting.voice_outdated(meta) \
+            or not voice_to_redo(book_name, category, name):
+        return {}
+    wanted = {"instruct": meta.get("instruct"), "text": meta.get("text"), "cfg_scale": meta.get("cfg_scale"),
+              "base_url": meta.get("server"), "first_seed": meta.get("seed")}
+    return {k: v for k, v in wanted.items() if v is not None}
+
+
 def outdated_cast_voices(book_name: str, characters: list) -> list:
     """The voices a Breeze narration would use that were made from an older
     design: each main-cast character's own, and every archetype the
@@ -688,8 +702,9 @@ def generate_all_neutral_voices(
         def design_one(item, server, report):
             orig_index, character = item
             metadata = generate_with_retries(
-                character, characters, book_name=book_name, first_seed=seed_of(character),
-                base_url=server, progress_callback=report)
+                character, characters, book_name=book_name, progress_callback=report,
+                **{"first_seed": seed_of(character), "base_url": server,
+                   **made_from(book_name, voice_paths.MAIN_CHARACTERS, character["name"])})
             if metadata["seed"] != stored[orig_index]:
                 persist_seed(characters_path, orig_index, character["name"], metadata["seed"], report)
             _with_seed(character, metadata["seed"])

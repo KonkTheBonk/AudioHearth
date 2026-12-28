@@ -349,8 +349,9 @@ def generate_all_neutral_voices(book_name: str, *, progress_callback=None, cance
         def design_one(profile, server, report):
             voice_generation.generate_with_retries(
                 profile, profiles, book_name=book_name, category=voice_paths.GENERIC_VOICES,
-                first_seed=profile["breeze"]["seed"], next_seed=lambda: randomize_seed(profile["name"]),
-                base_url=server, progress_callback=report)
+                next_seed=lambda: randomize_seed(profile["name"]), progress_callback=report,
+                **{"first_seed": profile["breeze"]["seed"], "base_url": server,
+                   **voice_generation.made_from(book_name, voice_paths.GENERIC_VOICES, profile["name"])})
 
         result = voice_generation._run_on_breeze_servers(
             todo, design_one, label=lambda p: p["name"], noun="archetypes",

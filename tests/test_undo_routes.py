@@ -195,6 +195,37 @@ def test_an_older_voice_asks_first_and_then_blocks_narration():
     assert not server.voice_generation.neutral_voice_status("Demo", "main_characters", {"name": "Ann"})["outdated"]
 
 
+def test_generate_missing_makes_a_marked_voice_from_what_was_restored():
+    """The description may have been typed on the card: the cast does not have it."""
+    p = fresh()
+    projects.save(p, {"audio_backend": "breeze"})
+    vg = server.voice_generation
+    path = projects.llm_dir(p, "Demo") / "characters.json"
+    path.write_text(json.dumps([{**c, "breeze": {"design": f"{c['name']}'s design", "seed": 5}} for c in CAST[:2]]))
+    folder = projects.voices_dir(p, "breeze") / "Demo" / "main_characters"
+    typed = {"backend": "breeze", "design_version": vg.breeze_casting.CURRENT_VERSION, "seed": 7, "cfg_scale": 3.0,
+             "server": "http://b", "text": "Hello.", "instruct": "An Australian accent."}
+    (folder / "Ann").mkdir(parents=True)
+    (folder / "Ann" / "neutral.wav").write_text("0")
+    (folder / "Ann" / "neutral.meta.json").write_text(json.dumps(typed))
+    for n in range(1, 5):
+        undo.before(p)
+        (folder / "Ann" / "neutral.wav").write_text(str(n))
+        undo.after(p, f"Generate {n}")
+    client.post("/api/undo", json={"position": 0, "accept_lost_voices": True})
+    asked, saved = {}, (vg.generate_neutral_voice, vg.breeze_tts.available_servers)
+    vg.generate_neutral_voice = lambda c, _all, **k: asked.update({c["name"]: k}) or {"seed": k["seed"]}
+    vg.breeze_tts.available_servers = lambda *a, **k: ["http://a"]
+    try:
+        vg.generate_all_neutral_voices(path, book_name="Demo")
+    finally:
+        vg.generate_neutral_voice, vg.breeze_tts.available_servers = saved
+    ann, bob = asked["Ann"], asked["Bob"]
+    assert (ann["instruct"], ann["seed"], ann["cfg_scale"], ann["base_url"], ann["text"]) == \
+        ("An Australian accent.", 7, 3.0, "http://b", "Hello."), ann
+    assert "instruct" not in bob and bob["base_url"] == "http://a", bob
+
+
 def test_the_server_clears_it_when_it_starts_and_stops():
     p = fresh()
     client.patch("/api/characters/0", json={"sex": "female"})
