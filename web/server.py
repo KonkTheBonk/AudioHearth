@@ -5675,6 +5675,17 @@ def add_vocal_events(reasoning_effort: str = "low", model: str | None = None, fo
     return {"job_id": _start_job(run, name, kind="vocal_events")}
 
 
+@app.post("/api/breeze/vocal-events/remove")
+def remove_vocal_events():
+    """Remove every vocal event of the book (vocal_events.remove_all). No model
+    call; rendered chapters re-render only the lines that had one."""
+    if projects.active_project() is None:
+        raise HTTPException(409, "Load a project first.")
+    name = config.book_name()
+    with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        return vocal_events.remove_all(config.vault_path(), name)
+
+
 class VocalDensityRequest(BaseModel):
     density: str
 

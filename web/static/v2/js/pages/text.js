@@ -1130,7 +1130,8 @@ function vocalDraw() {
       ${densityPicker(v)}
       <div style="margin-top:12px"><label class="think"><button class="switch ${vocal.think ? "on" : ""}" data-ro-ok id="vocal-think" aria-label="Thinking"></button><span>Thinking</span></label></div></div>
     <div class="row"><button class="btn lg primary" id="vocal-run" ${todo ? "" : "disabled"}>Add vocal events</button>
-      <button class="btn" id="vocal-redo" ${total ? "" : "disabled"} title="Recompute every chapter, including the ones already done">Redo all chapters</button></div>
+      <button class="btn" id="vocal-redo" ${total ? "" : "disabled"} title="Recompute every chapter, including the ones already done">Redo all chapters</button>
+      ${v.events || v.stale ? html`<button class="btn danger" id="vocal-remove" title="Guessed ones and those the text names">Remove all vocal events…</button>` : ""}</div>
   </div>
   ${vocalChapters(v.chapters || [])}`;
 }
@@ -1199,6 +1200,19 @@ async function vocalClick(e) {
   }
   const chapter = hit("[data-ve-label]");
   if (chapter) { vocalDiff(chapter.dataset.veLabel); return; }
+  if (hit("#vocal-remove")) {
+    const v = readiness.vocal_events;
+    if (!(await confirmDialog({ title: "Remove all vocal events?", confirm: "Remove all", danger: true,
+      text: `Removes all ${v.events} sounds, the ${v.implied} guessed ones and the ${v.events - v.implied} the text names. Your rewrites stay. `
+        + "Audio already rendered keeps its sounds until you render those chapters again; only the lines that had one are redone. "
+        + "Getting them back means running Add vocal events again. To drop only the guessed ones, set Guessed events to Off instead." }))) return;
+    try {
+      const r = await api("/api/breeze/vocal-events/remove", { method: "POST" });
+      log(`Removed ${r.events} vocal events from ${r.chapters} chapters. Render those chapters again to take the sounds out of the audio.`, "ok");
+    } catch (err) { toast(err.message); }
+    await vocalRefresh(); draw(); loadSummary();
+    return;
+  }
   const redo = !!hit("#vocal-redo");
   if (!redo && !hit("#vocal-run")) return;
   if (redo && !(await confirmDialog({ title: "Redo vocal events for every chapter?", confirm: "Redo all",

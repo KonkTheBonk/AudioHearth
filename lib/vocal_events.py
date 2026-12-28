@@ -441,6 +441,25 @@ def set_density(vault_path: Path, book_name: str, labels: list, density: str) ->
     return {"density": density, "reselected": reselected, "need_run": need_run}
 
 
+def remove_all(vault_path: Path, book_name: str) -> dict:
+    """Drop every event this pass added, guessed or named in the text, with its
+    stored proposals: Breeze reads the rewritten script again. The rewrites
+    themselves stay, sounds a Breeze rewrite prompt wrote included. Remembered
+    (`removed`), so the book is not reported as needing events until the pass
+    is run again."""
+    folder = script_enhancement.events_layer_file(vault_path, book_name, "x").parent
+    removed = events = 0
+    for path in sorted(folder.glob("Chapter *.json")) if folder.is_dir() else []:
+        try:
+            events += len(json.loads(path.read_text(encoding="utf-8")).get("changes") or {})
+        except (OSError, ValueError, AttributeError):
+            pass
+        path.unlink()
+        removed += 1
+    projects.save(vault_path, {"vocal_events": {"removed": True}})
+    return {"chapters": removed, "events": events}
+
+
 def ends_on_event(text: str) -> bool:
     """A sound with no words after it: "Yes! (laugh)". This pass never writes
     one (insert() puts a tag BEFORE words); the Breeze rewrite prompt can. The
@@ -481,6 +500,7 @@ def status(vault_path: Path, book_name: str, labels: list) -> dict:
     for row in rows:
         counts[row["status"]] += 1
     return {**counts, "events": sum(r["events"] for r in rows), "implied": sum(r["implied"] for r in rows),
+            "removed": bool((projects.load(vault_path).get("vocal_events") or {}).get("removed")),
             "density": density_of(vault_path), "densities": {k: v for k, v in DENSITY.items()}, "chapters": rows}
 
 
@@ -558,6 +578,8 @@ def run(vault_path: Path, book_name: str, labels: list, progress_callback=None, 
             progress_callback({"message": message, **extra})
 
     density = density or density_of(vault_path)
+    if (projects.load(vault_path).get("vocal_events") or {}).get("removed"):
+        projects.save(vault_path, {"vocal_events": {"removed": False}})
     todo = []                       # (label, lines, batches, only, kept, proposed, asked)
     reselected = 0
     for label in labels:

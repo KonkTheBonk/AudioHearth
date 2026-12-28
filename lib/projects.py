@@ -170,7 +170,8 @@ def defaults() -> dict:
         "export_speed": {},
         # The Vocal events pass (lib/vocal_events.py, Breeze only): {"density":
         # "off"|"few"|"normal"|"more"|"extreme"}, how many implied events a
-        # chapter gets. Absent = "normal".
+        # chapter gets. Absent = "normal". "removed": true = the user removed
+        # them all, so the book is not reported as needing them.
         "vocal_events": {},
         # Which backend's tree the audio steps work in -- see BACKENDS and
         # lib/audio_backend.py. Its own key, not inside `audio`: that one is

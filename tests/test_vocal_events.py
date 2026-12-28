@@ -330,6 +330,29 @@ def test_density_down_is_a_re_pick_and_up_asks_again_keeping_what_is_there():
     assert after["asked"] == after["density"] == "extreme"
 
 
+def test_remove_all_takes_both_kinds_and_nothing_else():
+    """"Off" keeps the events the text names; this takes those too. The
+    accepted rewrite underneath stays, and the choice is remembered until the
+    pass runs again."""
+    lines = [_line("NARRATOR", "He laughed."), _line("JOHN", "Yes!"), _line("ANNA", "Fine."), _line("JOHN", "Good.")]
+    vault = _vault(lines)
+    _accept(vault, "both", "1", 2, "Fine.", "Fine, then.", "ANNA")
+    answers = lambda prompt: [{"i": 1, "tag": "(laugh)", "before": "", "source": "narration", "strength": 3}]
+    ve.set_density(vault, BOOK, ["1"], "few")
+    _run(vault, answers)
+    folder = script_enhancement.events_layer_file(vault, BOOK, "1").parent
+    (folder / "Chapter 9.json").write_text("{}")          # a chapter skipped since
+    assert ve.remove_all(vault, BOOK) == {"chapters": 2, "events": 1}
+    heard = [l["text"] for l in narration._read_script(vault, BOOK, "1", "breeze")]
+    assert heard == ["He laughed.", "Yes!", "Fine, then.", "Good."], heard
+    status = ve.status(vault, BOOK, ["1"])
+    assert status["removed"] and status["missing"] == 1 and status["density"] == "few", status
+    assert ve.remove_all(vault, BOOK) == {"chapters": 0, "events": 0}, "twice is harmless"
+    _run(vault, answers)
+    status = ve.status(vault, BOOK, ["1"])
+    assert not status["removed"] and status["events"] == 1, status
+
+
 def test_off_asks_for_none_and_extreme_lets_a_speaker_repeat():
     lines = [_line("JOHN" if i % 2 else "ANNA", f"Line {i}.") for i in range(60)]
     prompt = ve._prompt(lines, list(range(60)), "off")
