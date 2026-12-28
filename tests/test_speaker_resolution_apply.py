@@ -14,6 +14,7 @@ meaningless.
 import json
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,6 +76,32 @@ def test_non_dry_run_does_write():
         speaker_resolution.llm.chat_with_retry = original
     assert read(v)[1]["speaker"] == "Oracle"
     assert out["changed"]["lines"] == 1, out["changed"]
+
+
+def test_the_pass_uses_every_slot_the_cards_serve():
+    """Two calls must be in flight together: each waits for the other. With no
+    `workers` given the pass ran one call at a time whatever the setup said."""
+    v = Path(tempfile.mkdtemp())
+    script = v / "book" / "script"
+    script.mkdir(parents=True)
+    (script / "Chapter Book 1 1.json").write_text(json.dumps(
+        [{"speaker": "THE WISP", "text": f"Line {n}.", "emotion": "neutral"} for n in range(2)]), encoding="utf-8")
+    both = threading.Barrier(2)
+
+    def answer(*a, **k):
+        both.wait(timeout=5)            # raises when nobody else is calling
+        return [{"line": 0, "name": "Oracle", "why": "x"}, {"line": 1, "name": "Oracle", "why": "x"}]
+
+    llm, messages = speaker_resolution.llm, []
+    saved = llm.chat_with_retry, llm.parallel_slots
+    llm.chat_with_retry, llm.parallel_slots = answer, lambda *a, **k: 9
+    try:
+        speaker_resolution.run_pass(v, "book", CHARACTERS, dry_run=True, labels={"Book 1 1"},
+                                    progress_callback=lambda e: messages.append(e["message"]))
+    finally:
+        llm.chat_with_retry, llm.parallel_slots = saved
+    assert any("across 2 worker(s)" in m for m in messages), messages
+    assert not any("failed" in m for m in messages), messages
 
 
 def test_apply_rewrites_only_the_named_label():

@@ -134,6 +134,18 @@ def test_html_is_never_turned_back_into_a_string():
     assert not found, "\n".join(found)
 
 
+def test_no_html_inside_a_plain_template():
+    """`${html`<b>x</b>`}` in an untagged template is text again: the next
+    html`` shows its tags. Seen live on the Cast tab: "<span class=...>5 not
+    enriched</span>" (2026-12-28)."""
+    bad = []
+    for path, src in _sources():
+        for t in jslex.templates(src):
+            if t.tag == "html" and t.parent is not None and t.parent.tag == "":
+                bad.append(f"{path.name}:{_line(src, t.start)}")
+    assert not bad, bad
+
+
 def test_no_markup_inside_an_attribute_value():
     """An html value is put in as it is -- inside title="..." its own quote
     ends the attribute. Text goes there (escaped), markup never."""

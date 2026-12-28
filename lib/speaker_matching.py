@@ -185,6 +185,50 @@ class AliasIndex(dict):
         self.ambiguous_tokens = {key: _tokens(sources.get(key, key)) for key in self.ambiguous}
 
 
+# The names a character owns because the USER said so -- merged into it, or
+# attached to it in Step 2 -- kept on the character beside `aliases`.
+CLAIMED = "claimed_aliases"
+
+
+def claims(characters: list) -> dict:
+    """{normalized alias: character name} for the names the user gave someone.
+
+    A claim beats another character's alias of the same text and the generic
+    stoplist. Without it a merge could UNNAME its lines: "Hank" was merged into
+    Quindolin, one chapter's note had also put "Hank" on Ronald's aliases, and
+    all 19 HANK lines matched nobody (2026-12-28). It counts only while the
+    alias is still on the character, so removing the alias withdraws it; a
+    claim two characters hold decides nothing.
+    """
+    owners = defaultdict(set)
+    for c in characters:
+        held = {_normalize(a) for a in c.get("aliases") or []}
+        for alias in c.get(CLAIMED) or []:
+            norm = _normalize(alias)
+            if norm and norm in held:
+                owners[norm].add(c.get("name"))
+    return {norm: next(iter(who)) for norm, who in owners.items() if len(who) == 1}
+
+
+def claim(characters: list, target: dict, names: list) -> None:
+    """Give `names` to `target` (one of `characters`), in place: as aliases, and
+    as its own by the user's choice. The latest choice wins, so an earlier claim
+    of the same name on someone else is dropped (their alias stays)."""
+    wanted = {_normalize(n): n for n in names if n and _normalize(n)}
+    aliases = list(target.get("aliases") or [])
+    held = {_normalize(a) for a in aliases}
+    target["aliases"] = aliases + [n for norm, n in wanted.items() if norm not in held]
+    mine = list(target.get(CLAIMED) or [])
+    held = {_normalize(a) for a in mine}
+    mine += [n for norm, n in wanted.items() if norm not in held]
+    if mine:
+        target[CLAIMED] = mine
+    keys = {_normalize(a) for a in mine}
+    for other in characters:
+        if other is not target and other.get(CLAIMED):
+            other[CLAIMED] = [a for a in other[CLAIMED] if _normalize(a) not in keys]
+
+
 def classify_aliases(characters: list) -> dict:
     """{character name: {"names": [...], "descriptors": [...]}} for the cast.
 
@@ -228,11 +272,15 @@ def classify_aliases(characters: list) -> dict:
             if key:
                 owners.setdefault(key, set()).add(c.get("name"))
 
+    claimed = claims(characters)
     out = {}
     for c in characters:
         names, descriptors = [], []
         for a in (c.get("aliases") or []):
             key = bare(a)
+            if key and a != c.get("name") and claimed.get(_normalize(a)) == c.get("name"):
+                names.append(a)
+                continue
             if not key or a == c.get("name") or (a or "").strip().lower() in GENERIC_ALIASES:
                 continue
             (descriptors if len(owners.get(key, ())) > 1 else names).append(a)
@@ -285,6 +333,9 @@ def build_alias_index(characters: list) -> dict:
     and duplicate-claim detection catches any other alias actually shared
     by more than one character, regardless of category, rather than letting
     whichever character comes later in characters.json silently win.
+
+    A name the user gave a character (claims()) passes both: it is that
+    character's, whoever else lists it.
     """
     index = {}
     sources = {}  # normalized key -> the text it came from, which still has spaces
@@ -301,13 +352,20 @@ def build_alias_index(characters: list) -> dict:
             continue
         index[norm] = next(iter(owners))
 
+    claimed = {norm: who for norm, who in claims(characters).items() if norm not in name_owners}
+    for c in characters:
+        for alias in c.get("aliases") or []:
+            if claimed.get(_normalize(alias)) == c.get("name"):
+                sources.setdefault(_normalize(alias), alias)
+    index.update(claimed)
+
     alias_claims = defaultdict(set)
     for c in characters:
         for alias in c.get("aliases") or []:
             if alias.lower().strip() in GENERIC_ALIASES:
                 continue
             norm = _normalize(alias)
-            if norm and norm not in index:  # a name already claimed this key -- it wins
+            if norm and norm not in index:  # a name, or the user's choice, already has this key -- it wins
                 alias_claims[norm].add(c["name"])
                 sources.setdefault(norm, alias)
 

@@ -8,6 +8,7 @@ import { I, api, app, avatar, closeModal, confirmDialog, esc, html, joinHtml, lo
 import { attach, start } from "../jobs.js";
 import { reviewState } from "../rewrite_review.js";
 import { confirmRechunk, showScript } from "../shared.js";
+import { lineKey, lineResolutions, speakerRows } from "../speaker_rows.js";
 import { loadSummary } from "../shell.js";
 
 let root = null;
@@ -138,7 +139,7 @@ function castDraw() {
       narratorLine(chars))}
     ${stageCard("enrich", "Enrich voice profiles",
       app.backend === "breeze" ? "Cast each character's Breeze voice: a design from who they are and how the text says they sound, set apart from the voices they could be confused with." : "Turn each description into Qwen's voice fields: age, pitch, traits.",
-      "Enrich voice profiles", chars.length ? (notEnriched || stale ? `${notEnriched ? html`<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
+      "Enrich voice profiles", chars.length ? (notEnriched || stale ? html`${notEnriched ? html`<span class="tag accent">${notEnriched} not enriched</span>` : ""}${stale
         ? html`<span class="tag warn" title="${app.backend === "breeze" ? "Cast from an age or sex the identity no longer has" : "Enriched from an age or sex the identity no longer has, or an age the model ignored"}. Enrich redoes them.">${stale} to redo</span>` : ""}`
         : html`<span class="tag ok">all enriched</span>`) : "")}
   </div>
@@ -232,12 +233,16 @@ function aliasEditor(i, d, ro) {
     if (k === i) return;
     for (const a of [o.name, ...(o.aliases || [])]) if (a) others.set(aliasKey(a), o.name);
   });
+  // A name you gave someone (a merge, Speakers) is theirs, whoever else has it.
+  const given = c => new Set((c.claimed_aliases || []).map(aliasKey));
+  const mine = given(cast.characters[i]);
   const chips = joinHtml(aliasList(i).map((a, k) => {
-    const also = others.get(aliasKey(a));
-    return html`<span class="tag ${also ? "warn" : ""}" title="${also ? html`${also} is also called this, so it names neither of them` : ""}">${a}${also ? html` · also ${also}` : ""}${ro ? ""
+    const key = aliasKey(a), also = mine.has(key) ? "" : others.get(key);
+    const owner = also && cast.characters.find((o, k) => k !== i && given(o).has(key))?.name;
+    return html`<span class="tag ${also ? "warn" : ""}" title="${owner ? `You gave this name to ${owner}, so script lines under it are ${owner}'s` : also ? `${also} is also called this, so it names neither of them` : ""}">${a}${owner ? html` · means ${owner}` : also ? html` · also ${also}` : ""}${ro ? ""
       : html` <button class="alias-x" data-alias-remove="${k}" aria-label="Remove ${a}">×</button>`}</span>`;
   }), " ");
-  return html`<div class="field" style="margin-top:10px"><label title="Other names the book uses for this character. Notes and script lines under these names are matched to it. An alias another character also has matches neither of them.">Aliases</label>
+  return html`<div class="field" style="margin-top:10px"><label title="Other names the book uses for this character. Notes and script lines under these names are matched to it. An alias another character also has matches neither of them, unless you gave it to one by merging or in Speakers.">Aliases</label>
     <div class="row" style="gap:6px;flex-wrap:wrap">${chips || html`<span class="small muted">none</span>`}
       ${ro ? "" : html`<input class="input" id="alias-add" placeholder="Add an alias -- Enter" style="width:190px">`}</div></div>`;
 }
@@ -801,9 +806,11 @@ async function scriptClick(e) {
 BUILT.script = { draw: scriptDraw, refresh: scriptRefresh, click: scriptClick };
 
 // =============================================================================
-// Speakers -- unattributed lines and unmatched labels
+// Speakers -- the names in the script that match nobody in the cast, one row
+// each, and the names auto-assign gave a stand-in voice (speaker_rows.js).
 // =============================================================================
-const speakers = { summary: null, identity: null, proposal: null, think: null, chunk: null };
+const speakers = { summary: null, identity: null, proposal: null, think: null, chunk: null,
+  open: new Set(), other: new Set(), picks: new Map() };
 
 async function speakersRefresh() {
   const [summary, identity, book] = await Promise.all([
@@ -818,74 +825,110 @@ async function speakersRefresh() {
   if (speakers.think === null) speakers.think = thinkingDefault("resolve", true);
 }
 
+const nLines = n => `${n} line${n === 1 ? "" : "s"}`;
+const speakerList = () => speakerRows(speakers.summary || {}, speakers.identity || {}, speakers.proposal);
+
+function forgetSuggestions() {
+  speakers.proposal = null;
+  speakers.open.clear(); speakers.other.clear(); speakers.picks.clear();
+}
+
 function speakersDraw() {
   const d = speakers.summary || {}, id = speakers.identity || {}, ch = speakers.chunk || { done: 0, total: 0 };
   // Neither panel can say anything true before there are scripts to read:
   // "every speaker resolves" over zero scripts is a clear-looking wrong answer.
   if (!ch.done) return html`<div class="card empty">Needs scene chunking first -- 0 of ${ch.total} units have a script to read.</div>`;
   const partial = ch.done < ch.total ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body">Scene chunking is not finished (${ch.done} of ${ch.total} units). These counts cover the chunked units only.</div></div>` : "";
-  const summaryText = d.error ? d.error : !d.label_count
-    ? `Every speaker in ${d.chunked_units} chunked units resolves to a cast member. Nothing to ask about.`
-    : html`<b>${d.label_count} labels</b> covering ${d.line_count} of ${d.total_lines} lines (${d.total_lines ? ((d.line_count / d.total_lines) * 100).toFixed(1) : "?"}%), in ${d.passage_count} passages -- one call each. Commonest: ${joinHtml(d.labels.slice(0, 5).map(l => html`${l.speaker} (${l.count})`), ", ")}.`;
-  const rows = id.error ? [] : [
-    ...(id.unresolved || []).map(r => ({ kind: "unresolved", label: r.speaker, sub: `${r.line_count} lines, unmatched`, samples: r.samples, suggestions: r.suggestions || [] })),
-    ...(id.auto_assigned || []).map(a => ({ kind: "auto", label: a.name, sub: `auto-assigned → ${a.archetype || "?"}`, samples: a.samples, suggestions: [] })),
-  ];
+  const rows = d.error ? [] : speakerList(), stand = id.auto_assigned || [];
+  const text = d.error ? d.error : !rows.length ? "Every line belongs to someone in the cast. Nothing to do here."
+    : html`<b>${rows.length} name${rows.length === 1 ? "" : "s"}</b> in the script match${rows.length === 1 ? "es" : ""} nobody in the cast. Until you say who they are, ${d.line_count === 1 ? "that line is" : `those ${nLines(d.line_count)} are`} <b>skipped in the audio</b>.`;
   return html`${partial}
   <div class="card hero" style="margin-bottom:16px">
-    <div class="ring" style="--p:${d.total_lines ? Math.round(100 - (d.line_count / d.total_lines) * 100) : 100}"><div><b>${d.line_count ?? 0}</b><small>unattributed</small></div></div>
-    <div class="txt"><h2>Second pass ${tip("One call per unattributed line, with the full cast and the passage around it. A dry run proposes; nothing is written until you apply. A wrong speaker is silent -- it renders cleanly in the wrong voice -- so declining is always preferred to guessing.")}</h2>
-      <div class="small muted" style="margin-top:4px">${summaryText}</div>
+    <div class="ring" style="--p:${d.total_lines ? Math.round(100 - (d.line_count / d.total_lines) * 100) : 100}"><div><b>${d.line_count ?? 0}</b><small>unplaced</small></div></div>
+    <div class="txt"><h2>Who says these lines? ${tip("Propose identities asks the model about each unplaced line, with the whole cast and the passage around it. It only suggests: nothing changes until you press a button on a name below. A wrong speaker renders cleanly in the wrong voice, so the model may decline a line instead of guessing.")}</h2>
+      <div class="small muted" style="margin-top:4px">${text}</div>
       <div style="margin-top:12px"><label class="think"><button class="switch ${speakers.think ? "on" : ""}" data-ro-ok id="resolve-think" aria-label="Thinking"></button>
         <span>Thinking <span class="n">· worth it here: these are the lines the first pass could not place</span></span></label></div></div>
-    <div class="row"><button class="btn primary" id="resolve-run" ${d.label_count ? "" : "disabled"}>Propose identities</button></div>
+    <div class="row"><button class="btn primary" id="resolve-run" ${rows.length ? "" : "disabled"}>Propose identities</button></div>
   </div>
-  ${proposalCard()}
-  <div class="card">
-    <div class="card-head"><h2>Unmatched speaker labels</h2>
-      ${tip("Labels the extractor couldn't place, plus fallback entries that were auto-assigned a generic voice. Attach a label to a real character or pick a better archetype; Auto-assign fallback voices gives whatever is left the nearest generic voice by sex and age (one LLM call each), so its lines are narrated instead of skipped. The Recording booth offers the same.")}
-      <span class="sub">${rows.length ? `${(id.unresolved || []).length} unmatched · ${(id.auto_assigned || []).length} auto-assigned` : ""}</span>
-      ${(id.unresolved || []).length ? html`<span class="spacer"></span><button class="btn sm" id="orphans">Auto-assign fallback voices</button>` : ""}</div>
-    ${rows.length ? rows.map((r, n) => html`<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default" data-row="${n}">
-        <div class="row" style="gap:8px"><b>${r.label}</b><span class="tag ${r.kind === "unresolved" ? "warn" : ""}">${r.sub}</span></div>
-        ${(r.samples || []).slice(0, 3).map(t => html`<div class="small muted">“${t}”</div>`)}
-        <div class="row" style="gap:8px;margin-top:4px">
-          <select class="input" data-assign-char="${n}" style="width:240px"><option value="">Attach to character…</option>
-            ${r.suggestions.map(x => html`<option value="${x}">${x} (suggested)</option>`)}${(id.characters || []).map(x => html`<option value="${x}">${x}</option>`)}</select>
-          <select class="input" data-assign-arch="${n}" style="width:240px"><option value="">…or an archetype</option>${(id.archetypes || []).map(x => html`<option value="${x}">${x}</option>`)}</select>
-          <button class="btn sm" data-assign="${n}">Apply</button>
-          <button class="btn sm ghost" data-assign-narrator="${n}" title="Treat these lines as narration rather than a character">→ Narrator</button>
-        </div></div>`)
-      : html`<div class="empty">${id.error ? id.error : "Nothing to review -- every speaker resolves to a character."}</div>`}
-  </div>`;
+  ${rows.length ? html`<div class="card" style="margin-bottom:16px">
+    <div class="card-head"><h2>Names to place</h2><span class="sub">Changing a speaker renders nothing by itself -- render those chapters again afterwards</span><span class="spacer"></span>
+      ${rows.some(r => r.suggested) ? html`<button class="btn sm ghost" data-ro-ok id="resolve-discard">Discard suggestions</button>` : ""}
+      ${(id.unresolved || []).length ? html`<button class="btn sm" id="orphans" title="Gives every name still here the nearest generic voice by sex and age, one model call each, so its lines are narrated instead of skipped">Give the rest stand-in voices</button>` : ""}</div>
+    ${rows.map(speakerRow)}</div>` : ""}
+  ${standIns(stand, id)}`;
 }
 
-function proposalCard() {
-  const r = speakers.proposal;
-  if (!r) return "";
-  const rows = r.resolved_keys || [], choices = r.choices || [], open = r.unresolved || [];
-  // A label that came back two ways in one chapter (#27): applied as is, one
-  // speaker gets two voices in one conversation -- or the label covers two people.
-  const splits = r.splits || [];
-  const split = new Set(splits.map(x => `${x.unit}\n${x.label}`));
-  const outcome = n => n === null ? "generic voice" : n === "?" ? "undecided" : n;
-  if (!rows.length && !choices.length) {
-    return html`<div class="callout info" style="margin-bottom:16px">${I.info}<div class="body">Nothing could be identified with confidence. ${open.length} labels stay on the generic-voice path -- the intended outcome when a passage doesn't say who is speaking.</div></div>`;
-  }
-  return html`<div class="card" style="margin-bottom:16px">
-    <div class="card-head"><h2>Proposal</h2><span class="sub">dry run · ${rows.length} identified${choices.length ? `, ${choices.length} narrowed to a shortlist` : ""}, ${open.length} left as they are -- nothing is written yet</span><span class="spacer"></span>
-      <button class="btn sm ghost" data-ro-ok id="resolve-none">Untick all</button><button class="btn sm primary" id="resolve-apply">Apply selected</button></div>
-    ${splits.length ? html`<div class="callout warn" style="margin:12px 16px 0">${I.warn}<div class="body"><b>${splits.length} label${splits.length === 1 ? "" : "s"} came back two ways in one chapter.</b>
-      Applied as is, one speaker gets more than one voice in the same scene -- unless the label really covers two people. Check these, then untick or pick for the rest.
-      ${splits.map(x => html`<div class="small" style="margin-top:4px"><b>${x.label}</b> <span class="muted">in ${x.unit}:</span> ${joinHtml(x.lines.map(l => html`#${l.index} ${outcome(l.name)}`), ", ")}</div>`)}</div></div>` : ""}
-    <table class="t"><thead><tr><th style="width:40px"></th><th style="width:120px">Unit</th><th style="width:70px">Line</th><th>Label</th><th>Proposed</th></tr></thead>
-      <tbody>${rows.map(([unit, line, name, label]) => html`<tr><td><input type="checkbox" class="cb" data-pick-unit="${unit}" data-pick-line="${line}" data-pick-name="${name}" checked></td>
-        <td class="mono small muted">${unit}</td><td class="mono small muted">#${line}</td><td class="muted">${label}${split.has(`${unit}\n${label}`) ? html` <span class="tag warn">split</span>` : ""}</td><td><b>${name}</b></td></tr>`)}</tbody></table>
-    ${choices.length ? html`<div class="card-pad" style="border-top:1px solid var(--border)"><b>Undecided</b> <span class="small muted">-- pick one, or leave all unpicked to keep the generic voice</span>
-      ${choices.map((c, n) => html`<div class="qc-row" style="margin-top:6px"><b>${c.label}</b><span class="small muted">line #${c.index} of ${c.unit}</span>
-        ${c.options.map(o => html`<button class="chip-val" data-choice="${n}" data-pick-unit="${c.unit}" data-pick-line="${c.index}" data-pick-name="${o.name}">${o.name}${o.confidence != null ? ` ${o.confidence}%` : ""}</button>`)}
-        ${c.why ? html`<span class="small muted" style="flex-basis:100%">${c.why}</span>` : ""}</div>`)}</div>` : ""}
-  </div>`;
+function castOptions(first, except) {
+  const all = speakers.identity?.characters || [], top = [...new Set(first)].filter(x => all.includes(x));
+  return html`${top.map(x => html`<option value="${x}">${x} (suggested)</option>`)}${all.filter(x => !top.includes(x) && x !== except).map(x => html`<option value="${x}">${x}</option>`)}`;
+}
+
+function whoPicker(n, kind, first, except, button) {
+  return html`<select class="input" data-assign-char="${kind}${n}" aria-label="Character" style="width:240px"><option value="">Someone in the cast…</option>${castOptions(first, except)}</select>
+    <select class="input" data-assign-arch="${kind}${n}" aria-label="Stand-in voice" style="width:240px"><option value="">…or a stand-in voice</option>${(speakers.identity?.archetypes || []).map(x => html`<option value="${x}">${x}</option>`)}</select>
+    <button class="btn sm" data-assign="${kind}${n}">${button}</button>
+    <button class="btn sm ghost" data-assign-narrator="${kind}${n}" title="Read these lines in the Narrator's voice">It's the Narrator</button>`;
+}
+
+function speakerRow(r, n) {
+  const open = speakers.open.has(r.label), other = speakers.other.has(r.label) || !r.suggested;
+  const all = r.count === 1 ? "this line" : `all ${r.count} lines`;
+  const left = [r.unanswered ? `${nLines(r.unanswered)} ha${r.unanswered === 1 ? "s" : "ve"} no answer` : "",
+    r.undecided ? `${nLines(r.undecided)} could be one of several people` : ""].filter(Boolean).join(", ");
+  const said = !r.suggested ? "" : r.people.length
+    ? html`Suggested: ${joinHtml(r.people.map(p => html`<b>${p.name}</b> for ${nLines(p.count)}`), ", ")}${left ? ` · ${left}` : ""}.
+      ${r.people.length > 1 ? " Two people may share this name, or one answer is wrong: check the lines before applying." : ""}`
+    : `No confident suggestion: ${left}.`;
+  // Whole name -> the name itself is given away, later chapters included. A
+  // pronoun, or a name two people share, goes line by line.
+  const whole = r.suggested && r.only && !r.generic;
+  const some = r.suggested && r.people.length && !whole ? lineResolutions(r).length : 0;
+  return html`<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default">
+    <div class="row" style="gap:8px"><b>${r.label}</b><span class="small muted">${nLines(r.count)} in ${r.chapters} chapter${r.chapters === 1 ? "" : "s"}</span></div>
+    ${r.contested.length ? html`<div class="small">${joinHtml(r.contested.map(x => html`<b>${x}</b>`), " and ")} are both called this in the cast. Pick one and the name is theirs from now on.</div>` : ""}
+    ${said ? html`<div class="small">${said}</div>` : ""}
+    ${open ? "" : r.lines.slice(0, 3).map(x => html`<div class="small muted">“${x.text}”</div>`)}
+    ${open ? speakerLines(r, n) : ""}
+    <div class="row" style="gap:8px;margin-top:4px;flex-wrap:wrap">
+      ${whole && !open ? html`<button class="btn sm primary" data-give="${n}" title="Every line under this name, in later chapters too">Give ${all} to ${r.only}</button>` : ""}
+      ${some && !open ? html`<button class="btn sm primary" data-save-lines="${n}">Apply the ${some} suggested line${some === 1 ? "" : "s"}</button>` : ""}
+      ${!r.generic && !open && other ? whoPicker(n, "u", [...r.contested, ...r.suggestions], null, `Give ${all}`) : ""}
+      <button class="btn sm ${other && !r.generic && !open ? "ghost" : ""}" data-ro-ok data-lines="${n}">${open ? "Close the list" : "Choose line by line"}</button>
+      ${r.generic || open || other ? "" : html`<button class="btn sm ghost" data-ro-ok data-other="${n}">Someone else…</button>`}
+    </div></div>`;
+}
+
+function speakerLines(r, n) {
+  const count = lineResolutions(r, speakers.picks).length;
+  return html`<div style="margin-top:6px">${r.lines.map(x => {
+      const key = lineKey(x.unit, x.index), pick = speakers.picks.has(key) ? speakers.picks.get(key) : x.name || "";
+      const first = [x.name, ...x.options.map(o => o.name), ...r.people.map(p => p.name), ...r.contested].filter(Boolean);
+      const sure = new Map(x.options.filter(o => o.confidence != null).map(o => [o.name, ` ${o.confidence}%`]));
+      const all = speakers.identity?.characters || [], top = [...new Set(first)];
+      return html`<div class="row" style="gap:12px;padding:6px 0;border-top:1px solid var(--border)">
+        <span class="mono small muted" style="width:120px;flex:none">${x.unit} #${x.index}</span>
+        <span class="small" style="flex:1;min-width:0">“${x.text}”${x.why ? html`<br><span class="muted">${x.why}</span>` : ""}</span>
+        <select class="input" data-line-pick="${n}" data-unit="${x.unit}" data-index="${x.index}" aria-label="Who says line ${x.index}" style="width:260px;flex:none">
+          <option value="" ${pick ? "" : "selected"}>Nobody yet -- skipped in the audio</option>
+          ${top.map(name => html`<option value="${name}" ${pick === name ? "selected" : ""}>${name}${sure.get(name) || ""} (suggested)</option>`)}
+          ${all.filter(name => !top.includes(name)).map(name => html`<option value="${name}" ${pick === name ? "selected" : ""}>${name}</option>`)}</select></div>`;
+    })}
+    <div class="row" style="gap:8px;margin-top:8px"><button class="btn sm primary" data-save-lines="${n}" ${count ? "" : "disabled"}>Save ${nLines(count)}</button>
+      ${count < r.count ? html`<span class="small muted">${nLines(r.count - count)} stay${r.count - count === 1 ? "s" : ""} unplaced</span>` : ""}</div></div>`;
+}
+
+// Names auto-assign already gave a generic voice: narrated, nothing pending.
+function standIns(rows, id) {
+  if (id.error) return html`<div class="card empty">${id.error}</div>`;
+  if (!rows.length) return "";
+  return html`<div class="card"><div class="card-head"><h2>Names with a stand-in voice</h2>
+      ${tip("Walk-ons that got the nearest generic voice. Their lines are narrated; change one only if it is really someone in the cast or the voice doesn't fit.")}
+      <span class="sub">${rows.length} · narrated, nothing to do unless one is wrong</span></div>
+    ${rows.map((a, n) => html`<div class="li" style="grid-template-columns:minmax(0,1fr);cursor:default">
+      <div class="row" style="gap:8px"><b>${a.name}</b><span class="tag">${a.archetype || "?"}</span></div>
+      ${(a.samples || []).slice(0, 3).map(t => html`<div class="small muted">“${t}”</div>`)}
+      <div class="row" style="gap:8px;margin-top:4px;flex-wrap:wrap">${whoPicker(n, "s", [], a.name, "Change")}</div></div>`)}</div>`;
 }
 
 async function speakersClick(e) {
@@ -895,57 +938,68 @@ async function speakersClick(e) {
   if ((b = hit("#resolve-run"))) {
     b.disabled = true;
     const payload = await start(`/api/speakers/resolve?reasoning_effort=${speakers.think ? "low" : "none"}&dry_run=true`, undefined, "resolve_speakers", "Proposing speaker identities").catch(err => { toast(err.message); return null; });
-    if (payload?.status === "done") speakers.proposal = payload.result || {};
-    draw();
+    if (payload?.status === "done") { forgetSuggestions(); speakers.proposal = payload.result || {}; }
+    await speakersRefresh(); draw();
     return;
   }
+  if (hit("#resolve-discard")) { forgetSuggestions(); draw(); return; }
   if ((b = hit("#orphans"))) {
     b.disabled = true;
     await start("/api/narration/resolve-orphan-speakers", {}, "orphan_speakers", "Assigning fallback voices").catch(err => toast(err.message));
     await speakersRefresh(); draw(); loadSummary();
     return;
   }
-  if (hit("#resolve-none")) { root.querySelectorAll("[data-pick-unit][type=checkbox]").forEach(x => { x.checked = false; }); return; }
-  if ((b = hit("[data-choice]"))) {
-    const on = b.classList.contains("on");
-    root.querySelectorAll(`[data-choice="${b.dataset.choice}"]`).forEach(x => x.classList.remove("on"));
-    if (!on) b.classList.add("on");
-    return;
+  const rows = speakerList();
+  if ((b = hit("[data-lines]"))) {
+    const label = rows[Number(b.dataset.lines)].label;
+    if (!speakers.open.delete(label)) speakers.open.add(label);
+    draw(); return;
   }
-  if ((b = hit("#resolve-apply"))) {
-    const pick = x => [x.dataset.pickUnit, Number(x.dataset.pickLine), x.dataset.pickName];
-    const resolutions = [...root.querySelectorAll("input[data-pick-unit]:checked")].map(pick)
-      .concat([...root.querySelectorAll("[data-choice].on")].map(pick));
-    if (!resolutions.length) { toast("Nothing selected."); return; }
+  if ((b = hit("[data-other]"))) { speakers.other.add(rows[Number(b.dataset.other)].label); draw(); return; }
+  if ((b = hit("[data-save-lines]"))) {
+    const row = rows[Number(b.dataset.saveLines)], resolutions = lineResolutions(row, speakers.picks);
+    if (!resolutions.length) { toast("No line has a speaker picked."); return; }
     b.disabled = true;
     try {
       const r = await api("/api/speakers/apply", { json: { resolutions } });
-      log(`Applied ${r.applied} resolutions: ${r.changed.lines} lines reassigned across ${r.changed.units.length} units. Rendered chapters re-render exactly those lines.`, "ok");
-      speakers.proposal = null;
+      const missed = resolutions.length - r.changed.lines;
+      log(`${row.label}: ${nLines(r.changed.lines)} placed${missed ? `, ${missed} changed meanwhile and left alone` : ""}. Rendered chapters re-render exactly those lines.`, "ok");
+      speakers.open.delete(row.label);
       await speakersRefresh(); draw(); loadSummary();
     } catch (err) { toast(err.message); b.disabled = false; }
     return;
   }
-  const n = (b = hit("[data-assign]")) ? b.dataset.assign : (b = hit("[data-assign-narrator]")) ? b.dataset.assignNarrator : null;
-  if (n !== null && b) {
-    const id = speakers.identity;
-    const rows = [...(id.unresolved || []).map(r => ({ kind: "unresolved", label: r.speaker })), ...(id.auto_assigned || []).map(a => ({ kind: "auto", label: a.name }))];
-    const row = rows[Number(n)];
-    const character = root.querySelector(`[data-assign-char="${n}"]`)?.value, archetype = root.querySelector(`[data-assign-arch="${n}"]`)?.value;
-    const narrator = b.hasAttribute("data-assign-narrator");
-    const mode = narrator ? "narrator" : character ? "alias" : archetype ? "archetype" : null;
-    if (!mode) { toast("Pick a character or an archetype first."); return; }
-    // The raw script label is what gets attached: an auto-assigned stub is
-    // named "Man In Coveralls" while the script says "MAN IN COVERALLS".
-    const speaker = row.kind === "unresolved" ? row.label : row.label.toUpperCase();
-    b.disabled = true;
-    try {
-      await api("/api/characters/assign-speaker", { json: { speaker, target: mode === "alias" ? character : mode === "archetype" ? archetype : "", mode } });
-      log(`${row.label} → ${mode === "narrator" ? "Narrator" : mode === "alias" ? character : archetype}.`, "ok");
-      await speakersRefresh(); draw(); loadSummary();
-    } catch (err) { toast(err.message); b.disabled = false; }
-  }
+  let speaker, body;
+  if ((b = hit("[data-give]"))) {
+    const row = rows[Number(b.dataset.give)];
+    speaker = row.label;
+    body = { target: row.only, mode: "alias" };
+  } else if ((b = hit("[data-assign], [data-assign-narrator]"))) {
+    const at = b.dataset.assign ?? b.dataset.assignNarrator, n = Number(at.slice(1));
+    // The raw script label is what gets attached: a stand-in is named
+    // "Man In Coveralls" while the script says "MAN IN COVERALLS".
+    speaker = at[0] === "u" ? rows[n].label : speakers.identity.auto_assigned[n].name.toUpperCase();
+    const character = root.querySelector(`[data-assign-char="${at}"]`)?.value, archetype = root.querySelector(`[data-assign-arch="${at}"]`)?.value;
+    if (b.hasAttribute("data-assign-narrator")) body = { target: "", mode: "narrator" };
+    else if (character) body = { target: character, mode: "alias" };
+    else if (archetype) body = { target: archetype, mode: "archetype" };
+    else { toast("Pick someone in the cast or a stand-in voice first."); return; }
+  } else return;
+  b.disabled = true;
+  try {
+    await api("/api/characters/assign-speaker", { json: { speaker, ...body } });
+    log(`${speaker} → ${body.mode === "narrator" ? "Narrator" : body.target}. Rendered chapters re-render exactly those lines.`, "ok");
+    await speakersRefresh(); draw(); loadSummary();
+  } catch (err) { toast(err.message); b.disabled = false; }
 }
+
+// Kept across redraws, so opening another name does not lose a pick.
+document.addEventListener("change", e => {
+  const p = root?.isConnected && tab === "speakers" && e.target.closest?.("[data-line-pick]");
+  if (!p) return;
+  speakers.picks.set(lineKey(p.dataset.unit, Number(p.dataset.index)), p.value);
+  draw();
+});
 
 BUILT.speakers = { draw: speakersDraw, refresh: speakersRefresh, click: speakersClick };
 
@@ -1118,7 +1172,7 @@ async function vocalDiff(label) {
   };
   const el = openModal({
     title: html`Chapter ${label} — ${r.rows.length} line${r.rows.length === 1 ? "" : "s"} changed`, wide: true,
-    lede: `The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? html` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events checks those lines again and keeps the rest.` : ""}`,
+    lede: html`The chunked script on the left, what Breeze reads on the right, with every layer applied: the shared rewrites, the Breeze rewrites and the vocal events.${r.stale ? html` <b>${r.stale}</b> event${r.stale === 1 ? "" : "s"} no longer appl${r.stale === 1 ? "ies" : "y"} -- ${r.stale === 1 ? "its line" : "their lines"} changed since; Add vocal events checks those lines again and keeps the rest.` : ""}`,
     body: r.rows.length ? html`${ends ? html`<label class="small row" style="gap:6px;margin-bottom:10px"><input type="checkbox" class="cb" id="ve-ends"> Only the ${ends} line${ends === 1 ? "" : "s"} ending on a sound</label>` : ""}
       <div class="diff" id="ve-diff">${r.rows.map(row)}</div>`
       : html`<div class="empty">Breeze reads this chapter exactly as the script has it.</div>`,

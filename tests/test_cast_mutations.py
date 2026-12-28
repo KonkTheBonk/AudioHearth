@@ -80,7 +80,8 @@ def test_successive_merges_keep_separate_exact_backups():
         assert len(backups) == 2, backups
         assert backups[0].read_bytes() == original
         assert backups[1].read_bytes() == first_result
-        assert json.loads(path.read_text()) == [{"name": "Everyone", "aliases": ["Alice and Bob", "Carol"]}], \
+        assert json.loads(path.read_text()) == [{"name": "Everyone", "aliases": ["Alice and Bob", "Carol"],
+                                                 "claimed_aliases": ["Alice and Bob", "Carol"]}], \
             "every merged-away name becomes an alias, in a field-by-field merge too"
 
 

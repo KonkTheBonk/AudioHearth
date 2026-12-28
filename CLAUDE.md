@@ -436,6 +436,14 @@ chapter. That map is built from Phase A's `chapters_present` **plus** exact spea
 the script, because Phase A alone is incomplete (measured: 9 of 46 characters on a real book speak
 in a chapter it never recorded). Only exact matches feed it, so the gate never validates itself.
 
+THE USER'S CHOICE WINS (2026-12-28): a name merged into a character, or given to one in Speakers, is recorded in its
+`claimed_aliases` (`speaker_matching.claim`/`claims`) and beats another character's alias of the same text and the
+generic stoplist; without it a merge could unname its lines ("Hank" was also on Ronald's aliases, 19 lines matched
+nobody). It counts only while the alias is still in `aliases`; a character's NAME still beats it; the latest claim wins.
+The Speakers tab is ONE row per unplaced name (`v2/js/speaker_rows.js`, node-tested): whole-name buttons claim the name,
+line-by-line writes the script and sends each line's label, so a re-chunked line is left alone. Unplaced = SKIPPED in
+the audio, never a "generic voice"; auto-assigned stand-ins are a separate list (giving one away removes its entry).
+
 `speaker_resolution.py` is a second pass over what the chunker could not place: one LLM call per
 unresolved **line**, with the full cast and a window budgeted in characters
 (`CONTEXT_CHARS`, ~2400 either side) rather than in lines — a script line ranges from one

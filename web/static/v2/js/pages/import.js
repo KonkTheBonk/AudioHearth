@@ -334,7 +334,7 @@ async function confirmTyped(volume, verb) {
   const word = verb.toUpperCase();
   return new Promise(resolve => {
     const el = openModal({
-      title: `${verb} book ${volume}${impact?.title ? html` — ${impact.title}` : ""}?`,
+      title: `${verb} book ${volume}${impact?.title ? ` — ${impact.title}` : ""}?`,
       body: html`<p class="confirm-text">This deletes: ${bits.join(", ")}.\nCharacters, voices and emotion packs are kept.</p>
         <div class="field" style="margin-top:12px"><label>Type ${word} to confirm</label><input class="input" id="typed" autocomplete="off"></div>`,
       footer: html`<button class="btn" data-close>Cancel</button><button class="btn danger" id="typed-go" disabled>${verb} book ${volume}</button>`,

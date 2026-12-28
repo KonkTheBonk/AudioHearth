@@ -450,6 +450,15 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
 
     known = {c.get("name") for c in characters
              if (c.get("name") or "").strip().lower() != "narrator"}
+    index_of = speaker_matching.build_alias_index(characters)
+
+    def canonical(name):
+        """The cast name of an answer given as one of that character's aliases:
+        asked about HANK, the model said "Hank", which is Quindolin's alias, and
+        the answer was thrown away. Exact and unambiguous only."""
+        name = str(name).strip()
+        return name if name in known else index_of.get(speaker_matching._normalize(name), name)
+
     where = presence or {c.get("name"): set(c.get("chapters_present") or []) for c in characters}
 
     def admissible(name):
@@ -472,13 +481,15 @@ def resolve_occurrence(occurrence: dict, characters: list, model: str = None,
         conf = item.get("confidence")
         options = []
         if name:
-            options.append({"name": name, "confidence": conf if isinstance(conf, (int, float)) else None})
+            options.append({"name": canonical(name), "confidence": conf if isinstance(conf, (int, float)) else None})
         for alt in (item.get("alternatives") or []):
             if isinstance(alt, dict) and str(alt.get("name") or "").strip():
                 c = alt.get("confidence")
-                options.append({"name": str(alt["name"]).strip(),
+                options.append({"name": canonical(alt["name"]),
                                 "confidence": c if isinstance(c, (int, float)) else None})
 
+        # The same person twice (by name and by alias) is one option.
+        options = [o for n, o in enumerate(options) if o["name"] not in [p["name"] for p in options[:n]]]
         rejected = [o["name"] for o in options if not admissible(o["name"])]
         options = [o for o in options if admissible(o["name"])]
         for bad in rejected:
@@ -534,7 +545,10 @@ def run_pass(vault_path: Path, book_name: str, characters: list, model: str = No
         return {"resolved": {}, "resolved_keys": [], "choices": [], "unresolved": [],
                 "changed": {"lines": 0, "units": []}}
 
-    n_workers = max(1, min(workers or 1, len(todo)))
+    # Every slot the enabled cards serve, as in every other stage. It was 1
+    # unless the caller named a preset, and the UI stopped naming one when its
+    # preset menus went: 19 lines ran one by one beside 9 workers (2026-12-28).
+    n_workers = max(1, min(workers or llm.parallel_slots(model), len(todo)))
     report(f"{len(entries)} unresolved label(s) covering {len(todo)} line(s); "
            f"one call per line across {n_workers} worker(s), full cast and "
            f"+/-{CONTEXT_CHARS} characters of script either side.",

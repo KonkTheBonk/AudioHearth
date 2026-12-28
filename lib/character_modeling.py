@@ -2072,12 +2072,18 @@ def assign_to_frozen(notes: list, frozen: list, characters_dir: Path = None) -> 
             names.setdefault(norm(c["name"]), c["name"])
     # Every non-generic alias, for the duplicate evidence; for assignment, a
     # name claims its key and the alias does not count (build_alias_index).
+    claimed = speaker_matching.claims(frozen)
     alias_any = {}
     for c in frozen:
         for alias in c.get("aliases") or []:
             key = norm(alias)
             if key and alias.lower().strip() not in GENERIC_ALIASES:
                 alias_any.setdefault(key, set()).add(c["name"])
+    # A name the user gave one of them is that one's alone (speaker_matching.claims).
+    for c in frozen:
+        for alias in c.get("aliases") or []:
+            if claimed.get(speaker_matching._normalize(alias)) == c.get("name"):
+                alias_any[norm(alias)] = {c["name"]}
     alias_owners = {key: owners for key, owners in alias_any.items() if key not in names}
 
     page_owner = {}

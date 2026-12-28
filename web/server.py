@@ -4946,6 +4946,13 @@ def narration_qc_checks():
     return {"checks": qc.describe()}
 
 
+def _is_stand_in(c: dict, characters_dir: Path) -> bool:
+    """An entry auto-assign made for a script label (resolve_orphan_speakers):
+    a generic voice, no profile, no page of Phase B's."""
+    return (c.get("voice_mode") == "archetype" and not c.get("voice_description")
+            and not (characters_dir / f"{character_modeling._safe_filename(c.get('name', ''))}.md").is_file())
+
+
 @app.get("/api/characters/unresolved-speakers")
 def unresolved_speakers():
     """Every script speaker that resolves to nobody, with real sample lines
@@ -4976,15 +4983,21 @@ def unresolved_speakers():
                                                                 labels=live)
 
     known = [c["name"] for c in characters if c.get("name")]
+    contested = speaker_matching.build_alias_index(characters).ambiguous
     rows = []
     for raw, info in samples.items():
-        close = difflib.get_close_matches(raw.title(), known, n=3, cutoff=0.6)
+        # Characters already called this come first: with two of them the name
+        # matches neither, and picking one is the whole fix.
+        called = contested.get(speaker_matching._normalize(raw), [])
+        close = called + [n for n in difflib.get_close_matches(raw.title(), known, n=3, cutoff=0.6)
+                          if n not in called]
         rows.append({
             "speaker": raw,
             "line_count": info.get("line_count", 0),
             "chapters": info.get("chapters", [])[:6],
             "samples": info.get("lines", [])[:4],
             "suggestions": close,
+            "contested": called,
         })
     rows.sort(key=lambda r: -r["line_count"])
 
@@ -4999,9 +5012,7 @@ def unresolved_speakers():
     by_name = {c.get("name"): c for c in characters}
     auto = []
     for c in characters:
-        if c.get("voice_mode") != "archetype" or c.get("voice_description"):
-            continue
-        if (characters_dir / f"{character_modeling._safe_filename(c.get('name',''))}.md").is_file():
+        if not _is_stand_in(c, characters_dir):
             continue
         labels = {c.get("name", "").upper(), *(a.upper() for a in (c.get("aliases") or []))}
         auto.append({
@@ -5040,7 +5051,9 @@ class ApplyResolutionsRequest(BaseModel):
     # [[unit label, line index, character name], ...] -- keyed by LINE, not by
     # script label, because one label can cover two speakers in a conversation
     # and rewriting every line carrying it would misattribute half of them.
-    # Only the entries a human kept from the dry run's proposal.
+    # Only the entries a human kept from the dry run's proposal. An optional
+    # 4th value is the script label the line had when it was reviewed: a line
+    # that no longer carries it (chunked again meanwhile) is left alone.
     resolutions: list
 
 
@@ -5073,23 +5086,43 @@ def assign_speaker(req: AssignSpeakerRequest):
     with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
         characters = json.loads(path.read_text(encoding="utf-8"))
 
+        # The label's own stand-in, when auto-assign made one. Its NAME would
+        # beat any alias, so it goes when the label is given to someone else and
+        # is re-cast in place when only its archetype changes: both used to
+        # answer "done" and change nothing.
+        characters_dir = vault_lib.book_dir(config.vault_path(), name) / "Characters"
+        key = speaker_matching._normalize(req.speaker)
+
+        def stand_in(cast):
+            return next((i for i, c in enumerate(cast) if speaker_matching._normalize(c.get("name") or "") == key
+                         and _is_stand_in(c, characters_dir)), None)
+
         if req.mode in ("alias", "narrator"):
             target = character_modeling.NARRATOR_NAME if req.mode == "narrator" else req.target
-            index = next((i for i, c in enumerate(characters) if c.get("name") == target), None)
-            if index is None:
-                raise HTTPException(404, f"No character named {target!r}.")
-            aliases = list(characters[index].get("aliases") or [])
-            if req.speaker not in aliases:
-                aliases.append(req.speaker)
-            characters_store.patch_character(path, index, target, {"aliases": aliases})
+            with fileio.path_lock(path):
+                characters = json.loads(path.read_text(encoding="utf-8"))
+                keeper = next((c for c in characters if c.get("name") == target), None)
+                if keeper is None:
+                    raise HTTPException(404, f"No character named {target!r}.")
+                old = stand_in(characters)
+                if old is not None and characters[old] is not keeper:
+                    _backup_characters(path)
+                    del characters[old]
+                speaker_matching.claim(characters, keeper, [req.speaker])
+                fileio.atomic_write_text(path, json.dumps(characters, indent=2, ensure_ascii=False))
             return {"speaker": req.speaker, "assigned_to": target, "mode": req.mode}
 
         if req.mode == "archetype":
             if req.target not in generic_cast.ARCHETYPES:
                 raise HTTPException(400, f"Unknown archetype {req.target!r}.")
+            old = stand_in(characters)
+            if old is not None:
+                characters_store.patch_character(path, old, characters[old]["name"], {"archetype": req.target})
+                return {"speaker": req.speaker, "assigned_to": req.target, "mode": "archetype", "added": 0}
             added = characters_store.add_characters(path, [{
                 "name": req.speaker.title(),
                 "aliases": [req.speaker],
+                speaker_matching.CLAIMED: [req.speaker],
                 "voice_mode": "archetype",
                 "archetype": req.target,
                 "chapters_present": [],
@@ -5211,8 +5244,14 @@ def merge_characters(req: MergeRequest):
             # into a newly named character.
             absorbed = [all_characters[i].get("name") for i in sorted(indices)
                         if all_characters[i].get("name") and all_characters[i].get("name") != merged["name"]]
-            aliases = list(merged.get("aliases") or [])
-            merged["aliases"] = aliases + [n for n in absorbed if n not in aliases]
+            # They are the user's choice, as are the names the members were given
+            # before: another character's alias of the same text does not contest
+            # them (speaker_matching.claims).
+            kept_aliases = {speaker_matching._normalize(a) for a in merged.get("aliases") or []}
+            given = [a for i in sorted(indices) for a in all_characters[i].get(speaker_matching.CLAIMED) or []
+                     if speaker_matching._normalize(a) in kept_aliases]
+            speaker_matching.claim([merged] + [c for i, c in enumerate(all_characters) if i not in indices],
+                                   merged, absorbed + given)
             # A kept character with no voice takes an absorbed one's (seed, Breeze
             # design) and its clips. Seen live: the voiced "Yula" merged away
             # under an unvoiced duplicate lost her seed and her clips.
@@ -5398,8 +5437,7 @@ def fold_page(req: FoldPage):
             target = next((c for c in cast if c.get("name") == req.into), None)
             if target is None:
                 raise HTTPException(404, f"No character named {req.into!r}.")
-            if req.page not in (target.get("aliases") or []):
-                target["aliases"] = list(target.get("aliases") or []) + [req.page]
+            speaker_matching.claim(cast, target, [req.page])
             copies = not character_modeling.has_voice(target, name) and _has_clips(name, req.page)
             if copies:
                 target[PENDING_VOICE] = {"from": req.page, "status": "pending"}
@@ -6397,6 +6435,11 @@ def unresolved_speakers():
             pass
     return {
         "labels": [{"speaker": e["speaker"], "count": e["count"], "units": e["units"],
+                    # A pronoun or bare title ("SHE") means someone else each
+                    # time: placed line by line, never given away whole.
+                    "generic": e["speaker"].lower().strip() in speaker_matching.GENERIC_ALIASES,
+                    "lines": [{"unit": p["unit"], "index": l["index"], "text": l["text"][:240]}
+                              for p in e["passages"] for l in p["lines"] if l["marked"]],
                     "passages": len(e["passages"])} for e in entries],
         "label_count": len(entries),
         "passage_count": sum(len(e["passages"]) for e in entries),
@@ -6476,17 +6519,27 @@ def apply_speaker_resolutions(req: ApplyResolutionsRequest):
     with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
         characters = json.loads(path.read_text(encoding="utf-8"))
         known = {c.get("name") for c in characters if c.get("name")}
-        mapping = {}
+        mapping, reviewed = {}, {}
         for row in req.resolutions:
-            if not (isinstance(row, (list, tuple)) and len(row) == 3):
-                raise HTTPException(400, f"Malformed resolution {row!r}; expected [unit, line, name].")
-            unit, idx, target = row
+            if not (isinstance(row, (list, tuple)) and len(row) in (3, 4)):
+                raise HTTPException(400, f"Malformed resolution {row!r}; expected [unit, line, name, label].")
+            unit, idx, target = row[:3]
             if not isinstance(idx, int):
                 raise HTTPException(400, f"Line index must be an integer, got {idx!r}.")
             if target not in known:
                 raise HTTPException(400, f"Not in the cast: {target!r}")
             mapping[(str(unit), idx)] = target
+            if len(row) == 4:
+                reviewed[(str(unit), idx)] = row[3]
         live = set(_chunked_labels(name))
+        for unit in {u for u, _ in reviewed}:
+            try:
+                script = json.loads((vault_lib.book_dir(vault, name) / "script" / f"Chapter {unit}.json").read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                script = []
+            for (u, idx), label in reviewed.items():
+                if u == unit and not (0 <= idx < len(script) and (script[idx].get("speaker") or "").strip() == label):
+                    mapping.pop((u, idx), None)
         changed = speaker_resolution.apply_resolutions(vault, name, mapping, labels=live)
         return {"changed": changed, "applied": len(mapping)}
 
