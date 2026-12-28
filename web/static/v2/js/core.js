@@ -72,11 +72,13 @@ export async function api(path, opts = {}) {
     error.status = res.status;
     throw error;
   }
+  if (init.method && init.method !== "GET" && !path.startsWith("/api/undo")) emit("changed");
   return res.json();
 }
 
 // One event bus for the app: "project" (loaded project changed), "backend",
-// "job-done" ({kind, payload}), "status" (the polled /api/status).
+// "job-done" ({kind, payload}), "changed" (a request that may change the book
+// succeeded), "undone" (the book went back or forward), "status" (the polled /api/status).
 export const bus = new EventTarget();
 export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
 export const on = (name, fn) => bus.addEventListener(name, e => fn(e.detail));

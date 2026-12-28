@@ -427,6 +427,22 @@ the main cast from characters.json (`main_cast_names`) and entries with no recor
 (units without `volume`) get the whole index exactly as before. Reset and volume removal drop the record (removal
 renumbers volumes) -- every entry is then sent again.
 
+### Undo and redo (2026-12-29)
+
+`lib/undo.py` (store) + `web/undo_steps.py` (what is a step). A step = the book's files before and after, content-addressed
+in `<state>/local/undo/` (LLM_Data, Source_Data without `_uploads`, both Voices trees, `.accepted.json`, the book's own
+project-file keys `undo.SETTINGS`; never rendered audio, machine setup, `used_seeds`). Not an inverse per action: 15 wrong
+merges had none. TEMPORARY (user decision): cleared at server start and stop, never in the project or an archive; 20 steps,
+clips of the last 3 voice steps. Older voice steps ask first (`VoicesGone`), then restore text + seed and mark the clip
+(`LLM_Data/.voices_to_regenerate.json`, in the project on purpose); narration refuses while a mark stands.
+- EVERY mutating route must be in `STEPS` or `NOT_STEPS` (with the reason): `tests/test_undo_routes.py` fails otherwise.
+  The middleware records it; a job is one step, recorded when it ends (`_start_job` -> `undo_steps.for_job`).
+  `undo.name_step("Merge A into B")` in an endpoint gives the user's wording.
+- A file changed outside a step (by hand, another tool) becomes its own step "Changes made outside these steps" and the undo
+  asked for is refused once -- so a GET or a NOT_STEPS route must not write into the covered folders.
+- `apply_label_map` reports its map (`undo.relabelled`): an undo renames the rendered audio back; a taken place is left alone.
+- An undo is journalled: one cut short is finished at the next server start (tested by cutting at every write).
+
 ### Speaker resolution
 
 Script speaker labels are not canonical. `speaker_matching.match_speaker()` resolves them in tiers:

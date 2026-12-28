@@ -192,7 +192,8 @@ function mainTab() {
     .sort((x, y) => (st.characters[y].name === "Narrator") - (st.characters[x].name === "Narrator") || x - y);
   const ready = main.filter(i => st.statuses[i]?.exists && !st.statuses[i]?.outdated).length;
   const missing = main.length - ready;
-  const outdated = main.filter(i => st.statuses[i]?.outdated).length;
+  const outdated = main.filter(i => st.statuses[i]?.outdated && !st.statuses[i]?.undone).length;
+  const undone = main.filter(i => st.statuses[i]?.undone).map(i => st.characters[i].name);
   const q = st.query.toLowerCase();
   const shown = main.filter(i => { const c = st.characters[i]; return !q || c.name.toLowerCase().includes(q) || (c.aliases || []).some(a => a.toLowerCase().includes(q)); });
   const flaggedNames = new Set((st.similarity?.flagged || []).flatMap(x => [x.a, x.b]));
@@ -207,6 +208,8 @@ function mainTab() {
     <button class="btn" data-ro-ok id="v-similarity" ${ready < 2 ? html`disabled title="Generate at least two voices first"` : ""}>Check similarity</button>
     <button class="btn primary" id="v-gen-all" ${missing ? "" : html`disabled title="Every main-cast character already has a voice"`}>Generate ${missing || "all"} missing${outdated ? ` (${outdated} outdated)` : ""}</button>
   </div></div>
+  ${undone.length ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>To make again after an undo: ${undone.join(", ")}.</b>
+    The texts and seed went back, but the earlier clip was no longer kept. Generate it here, or import or upload it again; narration waits until then.</div></div>` : ""}
   ${outdated ? html`<div class="callout warn" style="margin-bottom:16px">${I.warn}<div class="body"><b>${outdated} voice${outdated === 1 ? " was" : "s were"} made from an older Breeze design.</b>
     Generate redoes ${outdated === 1 ? "it" : "them"} from the current casting (run Enrich voice profiles on Step 2 first if a card says it is not enriched). Narration waits until none is left, so a book is never voiced by two generations of designs; the chapters with their lines are rendered again.</div></div>` : ""}
   ${sim ? (sim.flagged.length
@@ -219,7 +222,7 @@ function mainTab() {
         <div class="row" style="flex-wrap:nowrap"><button class="play" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>
           <span class="small muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m.instruct || ""}</span></div>
         <div class="vfoot"><span class="mono">seed ${m.seed ?? "?"}</span>${m.server ? html`<span class="tag mono srv" title="${m.server}">${serverLabel(m.server)}</span>` : ""}${st.gains[c.name] ? html`<span class="tag mono" title="Volume">${fmtDb(st.gains[c.name])}</span>` : ""}<span class="spacer"></span>
-          ${s.outdated ? html`<span class="tag warn" title="Made from an older Breeze design -- Generate redoes it">older design</span>` : flaggedNames.has(c.name) ? html`<span class="tag warn">similar</span>` : html`<span class="tag ok">ready</span>`}</div></div>`
+          ${s.outdated ? html`<span class="tag warn" title="${s.undone ? "An undo restored its texts and seed, not the clip -- Generate makes it again" : "Made from an older Breeze design -- Generate redoes it"}">${s.undone ? "make again" : "older design"}</span>` : flaggedNames.has(c.name) ? html`<span class="tag warn">similar</span>` : html`<span class="tag ok">ready</span>`}</div></div>`
       : html`<div class="vcard missing ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
         <div class="vtop">${avatar(c.name)}<div style="flex:1"><div class="nm">${c.name}</div><div class="ds">no voice yet${s.is_enriched === false ? " · not enriched" : ""}</div></div></div>
         <div class="small muted">Click to tune before generating</div></div>`;
@@ -245,7 +248,7 @@ function archTab() {
     const key = `a${a.name}`, ok = a.neutral?.exists;
     return html`<div class="vcard ${ok ? "" : "missing"} ${sel === key ? "sel" : ""}" data-voice="${key}" tabindex="0" role="button">
       <div class="vtop"><div style="flex:1;min-width:0"><div class="nm">${prettyArch(a.name)}</div><div class="ds">${a.sex} · ${a.age_bucket}</div></div></div>
-      <div class="row" style="flex-wrap:nowrap">${ok ? html`<button class="play ghost" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>` : html`<span class="small muted">no voice yet</span>`}${a.neutral?.outdated ? html`<span class="tag warn" title="Made from an older Breeze design -- Generate redoes it">older design</span>` : ""}<span class="spacer"></span>
+      <div class="row" style="flex-wrap:nowrap">${ok ? html`<button class="play ghost" data-ro-ok data-play="${key}">${playing === key ? I.pause : I.play}</button>` : html`<span class="small muted">no voice yet</span>`}${a.neutral?.outdated ? html`<span class="tag warn" title="${a.neutral.undone ? "An undo restored its texts and seed, not the clip -- Generate makes it again" : "Made from an older Breeze design -- Generate redoes it"}">${a.neutral.undone ? "make again" : "older design"}</span>` : ""}<span class="spacer"></span>
         ${a.emotion_pack ? html`<div class="pips" title="emotion pack ${a.emotion_pack.count}/${a.emotion_pack.total}">${Array.from({ length: a.emotion_pack.total }, (_, k) => html`<i class="${k < a.emotion_pack.count ? "on" : ""}"></i>`)}</div>` : ""}</div>
     </div>`;
   }), "") || html`<div class="empty">No archetypes yet.</div>`}</div>

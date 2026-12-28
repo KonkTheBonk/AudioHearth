@@ -2,6 +2,7 @@
 // A step's page is a module in pages/ exporting render(container, ctx).
 
 import { $, html, log, on, wireGlobal } from "./core.js";
+import { startHistory } from "./history.js";
 import { reattachActive } from "./jobs.js";
 import { STEPS, loadProject, setActiveStep, startShell, summary } from "./shell.js";
 import * as booth from "./pages/booth.js";
@@ -53,8 +54,10 @@ window.addEventListener("hashchange", route);
 // A step whose data changed underneath it redraws (job finished, other tab).
 on("summary", () => { if (current && !PAGES[current]) route(); });
 on("backend", () => route());
+on("undone", () => route());
 
 wireGlobal();
+startHistory();
 startShell();
 try {
   await loadProject();

@@ -81,6 +81,8 @@ import speaker_resolution
 import text_hygiene
 import tts
 import tts_mounts
+import undo
+import undo_steps
 import voice_gain
 import workers
 import worker_setup
@@ -134,9 +136,11 @@ def _start_model_servers():
 
 @asynccontextmanager
 async def _lifespan(_app):
+    undo.clear()                     # finishes one a crash cut short; the rest is from the last session
     if START_MODEL_SERVERS:
         threading.Thread(target=_start_model_servers, name="start-model-servers", daemon=True).start()
     yield
+    undo.clear()
 
 
 app = FastAPI(title="AudioHearth backend", lifespan=_lifespan)
@@ -223,7 +227,7 @@ async def _gate_request(request: Request, call_next):
     elif verdict == access.AUTH_NEW_LINK and request.method in ("GET", "HEAD"):
         response = _accept_link_token(request)
     else:
-        response = await call_next(request)
+        response = await undo_steps.run(app, request, call_next)
         if access.READ_ONLY:
             response = await _without_host_paths(response)
         if verdict == access.AUTH_NEW_LINK:
@@ -620,17 +624,26 @@ def _start_job(fn, book_name: str, kind: str, prepare=None) -> str:
         path = _characters_path(book_name)
         cast = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
         stale = voice_generation.outdated_cast_voices(book_name, cast)
+        undone = {p.parent.name for p in undo.voices_to_redo(projects.active_project())} & set(stale)
+        if undone:
+            raise HTTPException(409, f"{len(undone)} voice(s) must be made again after an undo: "
+                                     f"{', '.join(sorted(undone)[:6])}{' ...' if len(undone) > 6 else ''}. Their "
+                                     f"earlier clips were no longer kept -- generate them on the Voices step first.")
         if stale:
             raise HTTPException(409, f"{len(stale)} voice(s) were made from an older Breeze design: "
                                      f"{', '.join(stale[:6])}{' ...' if len(stale) > 6 else ''}. Run Enrich voice "
                                      f"profiles (Step 2), then Generate all on the Voices step, before narrating -- "
                                      f"a book is never voiced by two generations of designs.")
+    fn, never_started = undo_steps.for_job(fn)       # the whole job is one step to undo
     try:
         # `prepare` runs once the book is reserved (jobs.start): an operation
         # whose first half is synchronous never starts it on a busy book.
         job_id = jobs.start(fn, book_name=book_name, kind=kind, prepare=prepare, log_dir=_job_log_dir())
-    except jobs.BookBusyError as e:
-        raise HTTPException(409, str(e))
+    except BaseException as e:
+        never_started()
+        if isinstance(e, jobs.BookBusyError):
+            raise HTTPException(409, str(e))
+        raise
     # Stamp the job's own log if this process is behind the code on disk. The
     # status banner is passive and only tells you about *now*; this log is what
     # gets read afterwards to explain a run that came out strange, and "it ran
@@ -1393,7 +1406,42 @@ def delete_project(req: DeleteProject):
             raise HTTPException(409, str(e))
         except OSError as e:
             raise HTTPException(500, str(e))
+    undo.forget(path)
     return {"deleted": str(path), "name": name, **usage}
+
+
+# -- undo and redo (lib/undo.py; what is a step: undo_steps.py) ---------------
+class UndoMove(BaseModel):
+    position: int                    # how many of the listed steps stay done
+    step: str | None = None          # the step the user saw named, so a list that moved on is refused
+    accept_lost_voices: bool = False
+
+
+@app.get("/api/undo")
+def undo_history():
+    return undo.describe(projects.active_project())
+
+
+@app.post("/api/undo")
+def undo_move(req: UndoMove):
+    """Undo or redo to a point in the list. Answers `needs_voices` instead of
+    acting when that needs voices no longer kept: the user decides first."""
+    project = projects.active_project()
+    if project is None:
+        raise HTTPException(400, "Load a project first.")
+    name = config.book_name() if config.load().get("book_name") else project.name
+    with _hold_book(name, "Wait for the running job to finish, or stop it, before undoing."):
+        try:
+            done = undo.move(project, req.position, req.step, req.accept_lost_voices)
+        except undo.VoicesGone as e:
+            return {"needs_voices": e.names}
+        except undo.UndoError as e:
+            raise HTTPException(409, str(e))
+        # An import names the loaded book; going back over one renames it back.
+        title = (projects.load(project).get("source") or {}).get("title")
+        if title and title != config.load().get("book_name"):
+            config.set_book(title)
+    return {**done, **undo.describe(project)}
 
 
 # -- baked-in LLM prompts (Text processing -> Advanced) -----------------------
@@ -1492,6 +1540,7 @@ def update_pacing(req: PacingUpdate):
     are millisecond durations a user is dragging around, and a typo should
     land on a sane number, not a 500."""
     name = config.book_name()
+    undo.name_step("Change the pauses", joins=True)
     cleaned = {}
     for key, value in (req.settings or {}).items():
         if key not in pacing.DEFAULTS:
@@ -3958,6 +4007,7 @@ def generate_neutral_voice_endpoint(req: NeutralVoiceGenerateRequest):
             voice_generation.persist_seed(path, req.index, character_name, metadata["seed"], progress_callback)
         return metadata
 
+    undo.name_step(f"Generate {character_name}'s voice")
     job_id = _start_job(run, name, kind="voice_gen")
     return {"job_id": job_id}
 
@@ -4003,6 +4053,7 @@ def upload_neutral_voice_endpoint(
             voice_generation.persist_seed(path, index, character_name, metadata["seed"], progress_callback)
         return metadata
 
+    undo.name_step(f"Upload {character_name}'s voice")
     job_id = _start_job(run, name, kind="voice_gen")
     return {"job_id": job_id}
 
@@ -4119,6 +4170,7 @@ def set_voice_gain(req: VoiceGainReq):
         gain = voice_gain.set_gain(project, audio_backend.active(project), _voice_folder(req.character), req.gain_db)
     except voice_gain.GainError as e:
         raise HTTPException(400, str(e))
+    undo.name_step(f"Change {req.character}'s volume", joins=True)
     return {"character": req.character, "gain_db": gain}
 
 
@@ -4669,6 +4721,7 @@ def reset_chapter_chunking_endpoint(req: ChapterResetRequest):
     thinking enabled) rather than a whole-book redo."""
     name = config.book_name()
     with _hold_book(name, "A job is running for this book -- wait for it to finish first."):
+        undo.name_step(f"Reset the script of chapter {req.label}")
         result = scene_chunking.reset_chapter_chunking(config.vault_path(), name, req.label)
         if not result["removed"]:
             raise HTTPException(404, f"Nothing on disk for chapter {req.label!r}.")
@@ -4731,6 +4784,7 @@ def accept_chapter(req: ChapterAcceptRequest):
     chapter "partial" forever means every whole-book run pays for them again.
     """
     name = config.book_name()
+    undo.name_step(f"Mark chapter {req.label} {'finished' if req.accepted else 'not finished'}")
     accepted = narration.set_accepted(config.vault_path(), name, req.label, req.accepted)
     return {"label": req.label, "accepted": req.accepted, "all_accepted": sorted(accepted)}
 
@@ -5183,6 +5237,10 @@ class MergeRequest(BaseModel):
     names: list[str] | None = None
 
 
+# Undo covers a session; these are what is left of an older mistake.
+CAST_BACKUPS_KEPT = 10
+
+
 def _backup_characters(path: Path) -> None:
     """Keep the previous cast beside it before a destructive edit.
 
@@ -5191,6 +5249,8 @@ def _backup_characters(path: Path) -> None:
     """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     shutil.copyfile(path, path.with_name(f"{path.name}.{stamp}.backup"))
+    for old in sorted(path.parent.glob(f"{path.name}.*.backup"))[:-CAST_BACKUPS_KEPT]:
+        old.unlink(missing_ok=True)
 
 
 @app.post("/api/characters/merge")
@@ -5222,6 +5282,11 @@ def merge_characters(req: MergeRequest):
         raise HTTPException(400, "No characters.json yet -- run /api/characters/extract first.")
     _refuse_while_cast_rewritten(book)
     outcome = {}
+    listed = json.loads(path.read_text(encoding="utf-8"))
+    others = [listed[i].get("name") for i in req.indices
+              if 0 <= i < len(listed) and listed[i].get("name") != req.merged["name"]]
+    undo.name_step(f"Merge {', '.join(map(str, others[:3]))}{' ...' if len(others) > 3 else ''} "
+                   f"into {req.merged['name']}" if others else "Merge characters")
 
     def apply():
         # Locked read-modify-write -- the other half of the stale-write race a
@@ -5427,6 +5492,7 @@ def fold_page(req: FoldPage):
     vault_path, name = config.vault_path(), config.book_name()
     if req.page not in character_modeling.orphan_pages(vault_path, name):
         raise HTTPException(400, f"{req.page!r} is not a leftover page.")
+    undo.name_step(f"Merge the leftover page {req.page}")
     _refuse_while_cast_rewritten(name)
     path = _characters_path(name)
     outcome = {}
@@ -5525,6 +5591,7 @@ def update_character(index: int, updates: dict):
         all_characters = json.loads(path.read_text(encoding="utf-8"))
         if not (0 <= index < len(all_characters)):
             raise HTTPException(404, f"No character at index {index}.")
+        undo.name_step(f"Edit {all_characters[index].get('name') or 'a character'}")
         all_characters[index].update(updates)
         fileio.atomic_write_text(path, json.dumps(all_characters, indent=2, ensure_ascii=False))
     return all_characters[index]

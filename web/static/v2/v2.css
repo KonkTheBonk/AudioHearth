@@ -142,6 +142,7 @@ button { cursor: pointer; }
   width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px;
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2);
 }
+.icon-btn:disabled { opacity: .35; cursor: default; }
 .icon-btn:hover { color: var(--text); border-color: var(--border-strong); }
 .icon-btn.danger { color: var(--danger); border-color: rgba(240,106,106,.35); }
 .icon-btn.danger:hover { background: var(--danger-soft); }
@@ -489,6 +490,12 @@ table.t tr.skipped td .h { text-decoration: line-through; text-decoration-color:
 
 .toast { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 100; background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 10px; padding: 9px 14px; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,.5); display: none; }
 .toast.show { display: block; animation: pop .15s; }
+.undo-offer { position: fixed; bottom: calc(var(--dock-h, 0px) + 62px); left: 50%; transform: translateX(-50%); z-index: 90; background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 10px; padding: 9px 14px; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,.5); display: none; gap: 14px; align-items: center; max-width: 80vw; }
+.undo-offer.show { display: flex; }
+.undo-offer .link-btn { color: var(--accent); font-weight: 600; background: none; border: 0; padding: 0; }
+.hist { display: flex; flex-direction: column; }
+.hist-row { display: flex; align-items: center; gap: 14px; padding: 9px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.hist-row.undone > div { opacity: .5; }
 
 .banner { display: flex; align-items: center; gap: 10px; padding: 8px 22px; font-size: 12.5px; background: var(--info-soft); border-bottom: 1px solid rgba(106,168,255,.25); color: var(--text-2); }
 .banner b { color: var(--text); }

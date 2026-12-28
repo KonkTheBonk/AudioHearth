@@ -1205,7 +1205,7 @@ async function vocalClick(e) {
     if (!(await confirmDialog({ title: "Remove all vocal events?", confirm: "Remove all", danger: true,
       text: `Removes all ${v.events} sounds, the ${v.implied} guessed ones and the ${v.events - v.implied} the text names. Your rewrites stay. `
         + "Audio already rendered keeps its sounds until you render those chapters again; only the lines that had one are redone. "
-        + "Getting them back means running Add vocal events again. To drop only the guessed ones, set Guessed events to Off instead." }))) return;
+        + "Undo brings them back until the app is closed; after that, Add vocal events has to run again. To drop only the guessed ones, set Guessed events to Off instead." }))) return;
     try {
       const r = await api("/api/breeze/vocal-events/remove", { method: "POST" });
       log(`Removed ${r.events} vocal events from ${r.chapters} chapters. Render those chapters again to take the sounds out of the audio.`, "ok");

@@ -37,6 +37,7 @@ import character_modeling
 import fileio
 import narrator_analysis
 import script_enhancement
+import undo
 import vault
 
 # Must resolve to exactly narration._OUTPUT_ROOT: a rename here that lands
@@ -107,14 +108,15 @@ def _stage_renames(vault_path: Path, book_name: str, label_map: dict) -> tuple:
     already exists and is not itself being renamed away in the same pass."""
     book_dir = vault.book_dir(vault_path, book_name)
     renames, conflicts = [], []
-    sources = {f"Chapter {old}" for old in label_map}
 
     def stage(src: Path, dst: Path):
         if not src.exists():
             return
         # A target that is itself a source in this same map is not a real
-        # conflict -- the two-phase rename in apply_label_map resolves it.
-        if dst.exists() and dst.name not in sources and dst.name not in {f"Chapter {o}.json" for o in label_map}:
+        # conflict -- the two-phase rename in apply_label_map resolves it. By
+        # LABEL: comparing file names knew notes and scripts only, so a chapter
+        # moving onto another's number was refused once both had audio.
+        if dst.exists() and new not in label_map:
             conflicts.append(str(dst))
             return
         renames.append((src, dst))
@@ -482,6 +484,7 @@ def apply_label_map(vault_path: Path, book_name: str, label_map: dict, progress_
     rewritten += _relabel_rewrite_layers(vault_path, book_name, label_map)
 
     refreshed = _refresh_reuse_hashes(vault_path, book_name, previous_notes, label_map)
+    undo.relabelled(vault_path, book_name, label_map)
     if progress_callback:
         progress_callback({"message": f"Renamed {renamed} path(s); repointed {rewritten} file(s); refreshed {refreshed} reuse hash(es)."})
     return {"renamed": renamed, "rewritten": rewritten, "hashes_refreshed": refreshed}

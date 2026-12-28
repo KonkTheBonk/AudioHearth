@@ -49,6 +49,10 @@
         <div class="vsep"></div>
         <button class="pill" data-menu="llm-menu"><span class="dot" id="dot-llm"></span><span class="lbl">LLM</span> <span id="st-llm" class="muted">…</span></button>
         <button class="pill" data-menu="tts-menu"><span class="dot" id="dot-tts"></span><span class="lbl">TTS</span> <span id="st-tts" class="muted">…</span></button>
+        <button class="icon-btn" id="undo-btn" disabled title="Nothing to undo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+        <button class="icon-btn" id="redo-btn" disabled title="Nothing to redo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+        <button class="icon-btn" id="history-btn" data-ro-ok disabled title="History"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></button>
+        <div class="vsep"></div>
         <button class="icon-btn" data-menu="notice-menu" style="position:relative" title="Needs a look"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="badge-count hidden" id="notice-count"></span></button>
         <button class="icon-btn danger" id="emergency-btn" title="Emergency stop"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
       </div>
@@ -89,6 +93,7 @@
 <div class="menu" id="notice-menu" style="width:340px"></div>
 <div class="tip-pop" id="tip-pop"></div>
 <div class="toast" id="toast"></div>
+<div class="undo-offer" id="undo-offer"></div>
 <div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
 
 <script type="module" src="/ui/js/main.js"></script>
