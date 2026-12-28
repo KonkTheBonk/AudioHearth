@@ -576,7 +576,7 @@ function mergeModal() {
       }
       go.disabled = true;
       try {
-        const r = await api("/api/characters/merge", { json: { indices, merged } });
+        const r = await api("/api/characters/merge", { json: { indices, merged, names: members.map(m => m.name || "") } });
         closeModal();
         log(`Merged ${members.map(m => m.name).join(", ")} into ${merged.name}.`
           + (r.adopted_voice_from ? ` It takes ${r.adopted_voice_from}'s voice.` : ""), "ok");

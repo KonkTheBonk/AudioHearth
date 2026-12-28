@@ -27,6 +27,22 @@ def _cast(characters):
             yield path
 
 
+def test_a_merge_by_stale_positions_is_refused():
+    """The same request sent twice: the second time its positions are other people."""
+    with _cast([{"name": n} for n in ("Ogre", "Haylee", "Vinney", "Kohi")]) as path:
+        request = dict(indices=[0, 1], names=["Ogre", "Haylee"], merged={"name": "Haylee"})
+        server.merge_characters(server.MergeRequest(**request))
+        before = path.read_bytes()
+        try:
+            server.merge_characters(server.MergeRequest(**request))
+        except server.HTTPException as e:
+            assert e.status_code == 409, e
+        else:
+            raise AssertionError("a stale merge was applied")
+        assert path.read_bytes() == before
+        assert [c["name"] for c in json.loads(before)] == ["Haylee", "Vinney", "Kohi"]
+
+
 def test_narrator_self_heal_holds_the_lock_during_read_and_write():
     with _cast([{"name": "Alice", "voice_seed": 1234}]) as path:
         original_read = Path.read_text

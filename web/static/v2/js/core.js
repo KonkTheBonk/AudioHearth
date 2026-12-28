@@ -166,7 +166,12 @@ export function openMenu(menu, anchor, alignRight = true) {
 // openModal({title, lede, body, footer, wide}) -> the modal element. Buttons
 // with data-close close it. confirmDialog resolves true/false.
 export function openModal({ title, lede = "", body = "", footer = "", wide = false }) {
-  const el = $("#modal");
+  // A new element every time. The listeners a panel adds to it go with it: on
+  // one shared element they stayed, so the second merge also sent the first
+  // one again, by list positions that had since become other characters
+  // (2026-12-28: 4 merges ran as 15 and swallowed 11 unrelated entries).
+  const old = $("#modal"), el = old.cloneNode(false);
+  old.replaceWith(el);
   el.className = "modal" + (wide ? " wide" : "");
   el.innerHTML = html`<div class="modal-h"><div style="flex:1"><h2>${title}</h2>${lede ? html`<p>${lede}</p>` : ""}</div>
       <button class="btn sm icon ghost" data-close title="Close">✕</button></div>

@@ -266,8 +266,8 @@ export async function endpointsSetup(onChange) {
     footer: html`<button class="btn" data-close>Close</button><button class="btn primary" id="ep-save">Save addresses</button>`,
   });
   // The computers, asked again every few seconds while the panel is open.
-  // (One modal element serves every panel: open = this panel's #topo is still in it.)
-  const open = () => !!el.querySelector("#topo") && document.querySelector("#scrim")?.classList.contains("open");
+  // (Every panel gets its own element: open = this one is still on the page.)
+  const open = () => el.isConnected && document.querySelector("#scrim")?.classList.contains("open");
   // Test connection results, by computer ("" = this one): kept across redraws.
   const tests = {};
   const testLine = key => {

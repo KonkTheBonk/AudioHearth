@@ -5145,6 +5145,9 @@ def narration_audio(label: str):
 class MergeRequest(BaseModel):
     indices: list[int]  # positions in characters.json -- see note below on why not name
     merged: dict  # the final character, built client-side by the merge-diff modal (see app.js)
+    # Who the page showed at those positions. A position names whoever is there
+    # NOW: after another merge (or in a second tab) that is someone else.
+    names: list[str] | None = None
 
 
 def _backup_characters(path: Path) -> None:
@@ -5196,6 +5199,9 @@ def merge_characters(req: MergeRequest):
             bad = [i for i in req.indices if not (0 <= i < len(all_characters))]
             if bad:
                 raise HTTPException(404, f"Character index/indices out of range: {bad}")
+            if req.names is not None and req.names != [all_characters[i].get("name") or "" for i in req.indices]:
+                raise HTTPException(409, "The cast changed since this list was loaded, so nothing was merged. "
+                                         "Reload the page and pick the characters again.")
 
             indices = set(req.indices)
             merged = dict(req.merged)
