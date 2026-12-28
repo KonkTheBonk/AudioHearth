@@ -45,8 +45,26 @@ async function busy(el, promise, text) {
   }
 }
 
+// Once a setup is applied there is nothing left to press but Close: Apply
+// stayed where it was, looked unfinished, and was pressed again -- a restart
+// and a model load each time (2026-12-28). It is back with the next edit, and
+// stays when a card failed, to try again.
+function footerState(el) {
+  const apply = el.querySelector(".modal-f .btn.primary"), close = el.querySelector(".modal-f [data-close]");
+  const show = applied => {
+    apply.classList.toggle("hidden", applied);
+    close.classList.toggle("primary", applied);
+    close.textContent = applied ? "Close" : "Cancel";
+    if (applied) close.focus();
+    else el.querySelector(".setup-applied")?.remove();
+  };
+  el.addEventListener("input", () => show(false));
+  return { edited: () => show(false), applied: r => show(!r.cards.some(c => c.error && !c.offline)) };
+}
+const APPLIED = r => r.cards.some(c => c.error && !c.offline) ? "" : html`<div class="setup-applied"><b style="color:var(--ok)">✓ Applied.</b> You can close this.</div>`;
+
 // -- LLM --------------------------------------------------------------------
-export async function llmSetup(onChange) {
+export async function llmSetup(onChange, result = null) {
   let d;
   try { d = await api("/api/llm/setup"); } catch (e) { openModal({ title: "LLM setup", lede: e.message, footer: html`<button class="btn" data-close>Close</button>` }); return; }
   const lim = d.limits;
@@ -75,6 +93,7 @@ export async function llmSetup(onChange) {
     footer: html`${d.custom ? html`<button class="btn ghost" id="llm-reset">Reset to the starting setup</button>` : ""}<span class="spacer"></span>
       <button class="btn" data-close>Cancel</button><button class="btn primary" id="llm-apply">Apply</button>`,
   });
+  const footer = footerState(el);
   const update = () => {
     let workers = 0, over = false;
     for (const c of d.cards) {
@@ -104,17 +123,18 @@ export async function llmSetup(onChange) {
     update();
   });
   const report = r => {
-    el.querySelector("#setup-result").innerHTML = html`<div class="callout info"><div class="body">${joinHtml(r.cards.map(c => !c.enabled ? html`${c.label}: not used.`
+    el.querySelector("#setup-result").innerHTML = html`<div class="callout info"><div class="body">${APPLIED(r)}${joinHtml(r.cards.map(c => !c.enabled ? html`${c.label}: not used.`
       : c.offline ? offlineResult(c)
       : c.error ? html`<span style="color:var(--danger)">${c.label}: ${c.error}</span>`
       : html`${c.label}: ${c.workers} workers, measured <b>${c.measured_mib != null ? gb(c.measured_mib) : "?"} GB</b> (estimated ${gb(c.estimate_mib)} GB)${c.restarted ? "" : " -- unchanged, not restarted"}.`), html`<br>`)}</div></div>`;
+    footer.applied(r);
     onChange?.();
   };
   el.addEventListener("click", async e => {
     const chip = e.target.closest("[data-ctx]");
-    if (chip) { st.ctx = Number(chip.dataset.ctx); el.querySelector("#llm-ctx").value = st.ctx; update(); return; }
+    if (chip) { st.ctx = Number(chip.dataset.ctx); el.querySelector("#llm-ctx").value = st.ctx; update(); footer.edited(); return; }
     const on = e.target.closest("[data-llm-on]");
-    if (on) { const m = st.cards[on.dataset.llmOn]; m.enabled = !m.enabled; on.classList.toggle("on", m.enabled); update(); return; }
+    if (on) { const m = st.cards[on.dataset.llmOn]; m.enabled = !m.enabled; on.classList.toggle("on", m.enabled); update(); footer.edited(); return; }
     if (e.target.closest("#llm-apply")) {
       if (!(st.ctx >= lim.min_ctx && st.ctx <= lim.max_ctx)) { el.querySelector("#setup-result").innerHTML = html`<div class="callout warn"><div class="body">Context per worker must be between ${lim.min_ctx.toLocaleString()} and ${lim.max_ctx.toLocaleString()}.</div></div>`; return; }
       if (!Object.values(st.cards).some(c => c.enabled)) return;
@@ -125,14 +145,15 @@ export async function llmSetup(onChange) {
     }
     if (e.target.closest("#llm-reset")) {
       const r = await busy(el, () => api("/api/llm/setup/reset", { method: "POST" }), "Restoring the starting setup…");
-      if (r) report(r);
+      if (r) await llmSetup(onChange, r);           // drawn again: the fields still held the old numbers
     }
   });
   update();
+  if (result) report(result);
 }
 
 // -- TTS / Breeze / seed-vc ----------------------------------------------------
-export async function audioSetup(kind, onChange) {
+export async function audioSetup(kind, onChange, result = null) {
   const title = { tts: "TTS setup", breeze: "Breeze TTS setup", seed_vc: "seed-vc setup" }[kind];
   let d, llm;
   try { [d, llm] = await Promise.all([api(`/api/audio/setup/${kind}`), api("/api/llm/setup").catch(() => null)]); }
@@ -168,6 +189,7 @@ export async function audioSetup(kind, onChange) {
     footer: html`${d.custom ? html`<button class="btn ghost" id="au-reset">Reset to default</button>` : ""}<span class="spacer"></span>
       <button class="btn" data-close>Cancel</button><button class="btn primary" id="au-apply">Apply</button>`,
   });
+  const footer = footerState(el);
   const update = () => {
     for (const c of d.cards) {
       const mine = st[c.service], total = c.total_mib || 1;
@@ -187,16 +209,17 @@ export async function audioSetup(kind, onChange) {
     }
   };
   const report = r => {
-    el.querySelector("#setup-result").innerHTML = html`<div class="callout info"><div class="body">${joinHtml(r.cards.map(c => c.offline ? offlineResult(c)
+    el.querySelector("#setup-result").innerHTML = html`<div class="callout info"><div class="body">${APPLIED(r)}${joinHtml(r.cards.map(c => c.offline ? offlineResult(c)
       : c.error ? html`<span style="color:var(--danger)">${c.label}: ${c.error}</span>`
       : tts && c.enabled && c.peak_mib != null ? html`${c.label}: ${c.lines} lines per batch, peak <b>${gb(c.peak_mib)} GB</b> (estimated ${gb(c.estimate_mib)} GB), ${c.lines_per_second} lines/s.`
       : html`${c.label}: ${c.stopped ? "off, container stopped" : c.started ? "on, container started" : c.enabled ? "on" : "off"}${c.note ? html` -- ${c.note}` : ""}.`), html`<br>`)}</div></div>`;
+    footer.applied(r);
     onChange?.();
   };
   el.addEventListener("input", e => { const li = e.target.closest("[data-au-lines]"); if (li) { st[li.dataset.auLines].lines = parseInt(li.value, 10) || 0; update(); } });
   el.addEventListener("click", async e => {
     const on = e.target.closest("[data-au-on]");
-    if (on) { const m = st[on.dataset.auOn]; m.enabled = !m.enabled; on.classList.toggle("on", m.enabled); update(); return; }
+    if (on) { const m = st[on.dataset.auOn]; m.enabled = !m.enabled; on.classList.toggle("on", m.enabled); update(); footer.edited(); return; }
     const fail = msg => { el.querySelector("#setup-result").innerHTML = html`<div class="callout warn"><div class="body">${msg}</div></div>`; };
     if (e.target.closest("#au-apply")) {
       if (tts && Object.values(st).some(c => c.enabled && !(c.lines >= lim.min_lines && c.lines <= lim.max_lines))) { fail(`Lines per batch must be between ${lim.min_lines} and ${lim.max_lines}.`); return; }
@@ -214,10 +237,11 @@ export async function audioSetup(kind, onChange) {
     }
     if (e.target.closest("#au-reset")) {
       const r = await busy(el, () => api(`/api/audio/setup/${kind}/reset`, { method: "POST" }), "Restoring the default setup…");
-      if (r) report(r);
+      if (r) await audioSetup(kind, onChange, r);   // drawn again: the fields still held the old values
     }
   });
   update();
+  if (result) report(result);
 }
 
 // -- model servers ----------------------------------------------------------------
