@@ -2852,10 +2852,12 @@ def ingest(file: UploadFile):
 
 class CrawlRequest(BaseModel):
     url: str = ""
+    # The `checked` value a check for updates answered with: use what that check
+    # fetched instead of crawling again. See _checked_fetch.
+    checked: str = ""
 
 
-class CrawlApplyRequest(BaseModel):
-    url: str = ""
+class CrawlApplyRequest(CrawlRequest):
     # Append the genuinely-new chapters even though the upstream order moved.
     # Never the default: the alternative is purging and re-pulling, and only
     # the user can say which is cheaper for their book.
@@ -2955,6 +2957,52 @@ def _fetch(url: str, progress_callback, cancel_event) -> tuple:
     if not records:
         raise HTTPException(400, "The crawl produced no chapters with any text in them.")
     return result, artifact, text, records, report
+
+
+# project folder -> what its last check for updates fetched. In memory: after a
+# restart the page's `checked` value matches nothing and the serial is crawled.
+_checked_crawls: dict = {}
+
+
+def _artifact_stamp(path: Path) -> tuple:
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _remember_check(url: str, result: dict) -> str:
+    """Keep hold of what a check fetched; the value the page sends back to use it."""
+    token = uuid.uuid4().hex
+    _checked_crawls[str(_project_or_400())] = {
+        "token": token, "urls": {url, result["url"]}, "result": result,
+        "stamp": _artifact_stamp(result["artifact"]),
+    }
+    return token
+
+
+def _checked_fetch(token: str, url: str, progress_callback, cancel_event) -> tuple:
+    """What _fetch returns, from the check the user is acting on when it is
+    still there, else from a new crawl.
+
+    Adding the 2 chapters a check had just found walked all 86 of the serial a
+    second time (2026-12-28). It also means that what is added is what was
+    shown, not whatever the site serves by then.
+
+    The crawler keeps one artifact per novel and overwrites it, so a changed
+    file is another crawl's and is not used.
+    """
+    found = _checked_crawls.get(str(_project_or_400()))
+    if token and found and found["token"] == token and url in found["urls"]:
+        result = found["result"]
+        try:
+            if _artifact_stamp(result["artifact"]) == found["stamp"]:
+                artifact = crawler.read_artifact(result["artifact"])
+                text, records, report = crawler.assemble(artifact)
+                if records:
+                    progress_callback({"message": "Using the chapters the check just fetched."})
+                    return result, artifact, text, records, report
+        except (OSError, crawler.CrawlError):
+            pass                       # gone or unreadable: crawl again
+    return _fetch(url, progress_callback, cancel_event)
 
 
 def _store_artifact(name: str, source: Path) -> str:
@@ -3157,6 +3205,7 @@ def crawl_check(req: CrawlRequest):
         if summary["edited"]:
             progress_callback({"message": f"{len(summary['edited'])} chapter(s) edited upstream."})
         return {"book_name": name, "url": result["url"], "chapters": len(records), **summary,
+                "checked": _remember_check(url, result),
                 "flagged": report["flagged"], "skipped": report["skipped"]}
 
     return {"job_id": _start_job(run, name, kind="crawl_check")}
@@ -3179,7 +3228,7 @@ def crawl_apply(req: CrawlApplyRequest):
     _require_chapter_addresses(name)   # before the crawl, not after it
 
     def run(progress_callback, cancel_event):
-        result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
+        result, artifact, text, records, report = _checked_fetch(req.checked, url, progress_callback, cancel_event)
         plan = _update_plan(name, text, records)
         change, relabel = plan["change"], plan["relabel"]
 
@@ -3258,7 +3307,7 @@ def crawl_refresh_chapter(index: int, req: CrawlRequest):
     url = _checked_url(url)
 
     def run(progress_callback, cancel_event):
-        result, artifact, text, records, report = _fetch(url, progress_callback, cancel_event)
+        result, artifact, text, records, report = _checked_fetch(req.checked, url, progress_callback, cancel_event)
         existing_text = _book_text_path(name).read_text(encoding="utf-8")
         existing = _read_chapters(name)
         chapter = next((c for c in existing if c.get("index") == index), None)

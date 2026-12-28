@@ -11,6 +11,7 @@ let root = null;
 let st = {};                 // loaded data, see refresh()
 let update = null;           // the last "Check for updates" result
 let edited = new Set();      // chapter indices edited upstream
+let checked = "";            // names that check's fetch, so acting on it does not crawl again
 let verifyIssues = null;     // issues from the last detect with verify on
 let lastSkipPos = null, skipTimer = null, skipNote = "";
 let chapterQuery = "", chapterBook = "all";
@@ -373,6 +374,7 @@ async function crawlButton() {
     if (payload?.status === "done") {
       update = payload.result || {};
       edited = new Set((update.edited || []).map(c => c.index));
+      checked = update.checked || "";
       draw();
     }
     return;
@@ -403,7 +405,7 @@ document.addEventListener("click", async e => {
   if (hit("#verify-dismiss")) { verifyIssues = null; draw(); return; }
   if ((b = hit("#apply-update"))) {
     b.disabled = true;
-    const payload = await start("/api/crawl/apply", { ignore_reordering: !!update?.reordered }, "crawl_apply").catch(err => { toast(err.message); return null; });
+    const payload = await start("/api/crawl/apply", { ignore_reordering: !!update?.reordered, checked }, "crawl_apply").catch(err => { toast(err.message); return null; });
     if (payload?.status === "done") {
       const r = payload.result || {};
       log(r.applied ? `Added ${r.applied} chapters -- the book now has ${r.chapters}.${r.renamed ? ` ${r.renamed} files followed the re-labelled unit.` : ""}` : (r.message || "Nothing to add."), "ok");
@@ -416,7 +418,7 @@ document.addEventListener("click", async e => {
   if ((b = hit("[data-refresh-ch]"))) {
     const index = Number(b.dataset.refreshCh);
     b.disabled = true;
-    const payload = await start(`/api/crawl/chapter/${index}/refresh`, {}, "crawl_chapter", `Refreshing chapter ${index}`).catch(err => { toast(err.message); return null; });
+    const payload = await start(`/api/crawl/chapter/${index}/refresh`, { checked }, "crawl_chapter", `Refreshing chapter ${index}`).catch(err => { toast(err.message); return null; });
     if (payload?.status === "done") {
       const r = payload.result || {};
       log(r.changed ? `Updated ${r.heading}.${r.renamed ? ` ${r.renamed} files followed the re-labelled unit.` : ""}` : (r.message || "Already current."), "ok");
