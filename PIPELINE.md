@@ -145,8 +145,8 @@ The model servers see the active backend's `Voices/` and `Clips/`. A clip's path
 - **Speaker resolution** is a second pass over the lines still unplaced:
   - one call per line, with the full cast and ~2,400 characters of script on each side;
   - it is a dry run by default, and applying it is a separate step;
-  - a line it can't place narrates in a fallback voice, which is easy to spot, instead of in the wrong character's voice, which isn't.
-  - A name you merge into a character, or give to one here, stays with that character even if another one is also called that. A line nobody is given is skipped in the audio.
+  - a line it can't place is left for you rather than guessed: the wrong character's voice is hard to spot. Until someone gets it, or it is given a stand-in voice, it is skipped in the audio.
+  - A name you merge into a character, or give to one here, stays with that character even if another one is also called that.
 - A label that is a pronoun or a bare title ("SHE", "SIR") never gets a fallback voice of its own -- it stands for a different person line by line -- so only this per-line pass can place its lines. A first-person "I" is read by the Narrator.
 
 **Changing the script without changing the book.**
